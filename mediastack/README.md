@@ -900,16 +900,25 @@ the same validation.
   - Apply re-downloads it once it is a week old.
   - **P** in the menu, or **Refresh provider list** on the board, downloads it now.
   - If a download fails, the stored list is kept.
-- **Records.** **A** adds a record: pick the provider from the numbered list, then fill in its fields (required ones
-  first, Enter skips an optional one). **E** edits one, **R** removes one. A record is checked against the provider's
-  rules before it is saved, so a missing token or a non-number TTL is refused with the reason.
+- **Sample configs.** The download also keeps each provider's example config from its docs page. Picking a
+  provider shows it, so you see the exact settings that provider takes before you fill anything in.
+- **Records.** **A** adds a record: pick the provider from the numbered list, look at its example, then choose:
+  - **F) Form** (default): one prompt per field, required ones first, Enter skips an optional one.
+  - **J) Edit as JSON**: the record opens in your editor (`$EDITOR`, else nano or vi). A new record starts from the
+    provider's example; an existing one shows its values with secrets as `"<stored>"`. Replace a secret to change it,
+    leave `"<stored>"` to keep it, delete a field to remove it. The file is held in `/dev/shm` (memory, mode 600) while
+    open and removed afterwards. A whole `config.json` with one record in `settings` is accepted too.
+  - **E** edits a record (form or JSON), **R** removes one.
+  - Every record is checked against the provider's rules before it is saved. A missing token, a non-number TTL,
+    invalid JSON or a secret still set to the docs' example value is refused with the reason.
 - **Secrets.** Tokens, passwords, keys and secrets go into the encrypted vault as `DDNS_<ID>_<FIELD>`, never into
   `ddns-records.json` or the board. When editing, leave a secret blank to keep the stored one. In the managed
   override's `CONFIG`, secrets are `${MS_DDNS_…}` references that Compose fills in at start, so they are not written to
   a file. Removing a record removes its secrets.
 - **Board.** The DDNS tab shows the records and the status DDNS-Updater reports for each. Over HTTPS, signed in, it
-  can add, edit and remove records with a form built from the catalogue (secret fields are password inputs and are never
-  sent back to the browser). Changes go through the request queue (see the status board section), and the request log
+  can add, edit and remove records, with a **Form / Edit as JSON** switch and the provider's example. In the form,
+  secret fields are password inputs; in JSON, secrets show as `"<stored>"`. Stored secrets are never sent back to the
+  browser. Changes go through the request queue (see the status board section), and the request log
   never records field values.
 - **Older configs.** A `DDNS_PROVIDER=cloudflare` setup (`DDNS_RECORDS`, `DDNS_CF_ZONE_ID`, `DDNS_TTL`,
   `DDNS_PROXIED`, `DDNS_IP_VERSION`) is converted to records on the next Apply or the next visit to Settings → E. The
@@ -917,6 +926,10 @@ the same validation.
   Let's Encrypt.
 
 Status shows any problem, for example a required field that is missing.
+
+Board requests are written into `<data>/statusboard/requests`. The board runs as root with every capability dropped,
+so that folder must be owned by root; Apply resets its owner (a recursive `chown` of the data folder used to block
+every board change with "Permission denied").
 
 ## Secrets
 
@@ -1123,7 +1136,7 @@ password**.
 ## Testing
 
 ```bash
-./mediastack-installer.sh --self-test     # 107 checks, no root/Docker/network needed
+./mediastack-installer.sh --self-test     # 108 checks, no root/Docker/network needed
 ```
 
 The self-test covers:
