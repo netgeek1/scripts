@@ -3,6 +3,23 @@
 All notable changes to **mediastack-installer.sh**. Newest first.
 `SCRIPT_VERSION` in the script is the authoritative version string. Versions follow `MAJOR.MINOR.PATCH`.
 
+## v3.11.0 — 2026-11-29 — DDNS: clone, live status, log
+
+### Added
+- **Clone a DDNS record** (board: **Clone** button; menu: Settings → E → **C**). The new record of the same provider
+  starts with the original's values, in the form or as JSON. Its secrets are copied inside the vault: leaving a secret
+  blank or `"<stored>"` keeps the copy, typing one replaces it. The browser never sees them.
+- **DDNS-Updater's live status per record**, on the board's DDNS tab and in the menu's record list. It comes from
+  DDNS-Updater's own page: Success / Up to date / Failure with the reason (red), and when. The board reads it over the
+  stack network (`DDNS_INTERNAL_URL=http://ddns-updater:<port>`); if the page doesn't answer, the board says so.
+- **DDNS-Updater's log** from the DDNS menu (**L**, last 60 lines with timestamps).
+- The board's "Current public IP" card falls back to the IP DDNS-Updater shows when `updates.json` is not written yet.
+- Self-test: 110 checks (clone copies the secret and survives removing the original; duplicate refused; live status
+  parsed from DDNS-Updater's page layout).
+
+### Changed
+- A second record with the same provider and domain (and host / hostname / owner) is refused, for add, clone and edit.
+
 ## v3.10.1 — 2026-11-29 — DDNS form prompts wait for input
 
 ### Fixed
