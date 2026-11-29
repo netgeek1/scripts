@@ -3,6 +3,22 @@
 All notable changes to **mediastack-installer.sh**. Newest first.
 `SCRIPT_VERSION` in the script is the authoritative version string. Versions follow `MAJOR.MINOR.PATCH`.
 
+## v3.12.0 — 2026-11-29 — Gluetun server selection from dropdowns
+
+### Added
+- **Server selection by dropdown** on the board's Gluetun tab. Countries, regions, cities and servers (hostnames) are
+  listed from Gluetun's own server list, with the number of servers for each. Several of each can be chosen and removed
+  again (×).
+  - The lists narrow each other (a country limits the cities and servers offered). Only servers Gluetun can use are
+    counted: this provider and VPN type, and only port-forwarding servers when port forwarding is on.
+  - "N of M servers match" updates as you choose, and warns when nothing matches (Gluetun could not connect).
+  - The 10-second refresh leaves the tab alone while you choose; **Reset** goes back to the current selection.
+  - Without a readable server list the fields stay plain text.
+  - Names the installer can't store (with `'`, `=`, `#`, `/`, `[`, `]`) are not offered.
+  - Longer selections (several hostnames) are accepted: up to 1500 characters per filter (was 200).
+- **"Server list" card:** when Gluetun's periodic server-list update failed (`updater crashed`), it now says so in red:
+  the current list is still used, and Gluetun's log has the reason.
+
 ## v3.11.1 — 2026-11-29 — DDNS changes recreate only DDNS-Updater
 
 ### Changed
