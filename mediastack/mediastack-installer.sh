@@ -20,7 +20,7 @@
 set -Eeuo pipefail
 umask 022
 
-readonly SCRIPT_VERSION="3.10.0"
+readonly SCRIPT_VERSION="3.10.1"
 readonly SCRIPT_NAME="mediastack-installer"
 SCRIPT_PATH="$(readlink -f "${BASH_SOURCE[0]}")"
 readonly SCRIPT_PATH
@@ -6006,8 +6006,9 @@ ddns_catalog_refresh() {
     log_ok "DDNS: provider list updated ($n providers, DDNS-Updater ${out:-?})"
     ddns_publish_board
 }
-ddns_catalog_ensure() {   # missing, or made before samples were kept (3.9.x): download
-    grep -q '"sample"' "$(ddns_catalog_file)" 2>/dev/null || ddns_catalog_refresh
+DDNS_CATALOG_SCHEMA=2   # = CATALOG_SCHEMA in the tool
+ddns_catalog_ensure() {   # missing, or made by an older parser: download again
+    grep -q "\"schema\": ${DDNS_CATALOG_SCHEMA}[,}]" "$(ddns_catalog_file)" 2>/dev/null || ddns_catalog_refresh
 }
 ddns_catalog_info() {
     local f; f=$(ddns_catalog_file)
@@ -6129,7 +6130,7 @@ ddns_pick_provider() {   # ddns_pick_provider VAR
 # ddns_edit_record PROVIDER [ID] -- prompts every field (from the catalogue) and applies the change
 ddns_edit_record() {
     local prov=$1 id=${2:-} name req group secret type ex desc cur v fields="" msg
-    while IFS=$'\x1f' read -r name req group secret type ex desc cur; do
+    while IFS=$'\x1f' read -r -u 3 name req group secret type ex desc cur; do
         [[ -n "$name" ]] || continue
         local tag="optional"; [[ "$req" == 1 ]] && tag="required"; [[ -n "$group" ]] && tag="one of: ${group#alt:}"
         printf '\n  %s%s%s (%s%s)\n' "$B" "$name" "$NC" "$tag" "$([[ "$secret" == 1 ]] && echo ", secret, stored in the vault")"
@@ -6144,7 +6145,7 @@ ddns_edit_record() {
         fi
         [[ "$secret" == 1 && -z "$v" ]] && continue
         fields+="${fields:+,}$(json_str "$name"):$(json_str "$v")"
-    done < <(ddns_tool_input | ddns_tool fields "$prov" "$id")
+    done 3< <(ddns_tool_input | ddns_tool fields "$prov" "$id")
     if ddns_apply_request "{\"op\":\"$([[ -n "$id" ]] && echo edit || echo add)\",\"id\":$(json_str "$id"),\"provider\":$(json_str "$prov"),\"fields\":{$fields}}"; then
         log_ok "DDNS record saved ($prov); Save + apply to use it"
     else
@@ -6307,6 +6308,8 @@ def parse_doc(name, md):
                 fields[f][k] = v if k != "required" else (fields[f]["required"] or v)
     # compulsory: a top-level bullet naming fields = required; nested bullets under "one of" = alternatives
     comp = section(md, "Compulsory parameters")
+    optional_names = set(re.findall(r'`"([a-zA-Z0-9_]+)"`', "\n".join(
+        l for l in section(md, "Optional parameters").splitlines() if l.strip().startswith("-"))))
     group = None
     for line in comp.splitlines():
         if not line.strip().startswith("-"):
@@ -6315,8 +6318,13 @@ def parse_doc(name, md):
         names = re.findall(r'`"([a-zA-Z0-9_]+)"`', line)
         if not nested:
             group = "one_of" if re.search(r"one of the following|either", line, re.I) and not names else None
+            # a setting only mentioned in another's text (opendns: domain "... unless the optional "hostname" is set")
+            # is not required: it is defined under Optional parameters, or called optional right here
+            names = [f for k, f in enumerate(names)
+                     if k == 0 or not (f in optional_names or re.search(r'optional\s+`"%s"`' % f, line, re.I))]
             for f in names:
-                add(f, required=(group is None), desc=clean(line, f if len(names) == 1 else ""))
+                # "compulsory" but documented with a default (e.g. opendns hostname "defaults to the value of domain"): optional
+                add(f, required=(group is None and not re.search(r"\bdefaults? to\b", line, re.I)), desc=clean(line, f if len(names) == 1 else ""))
         elif group:
             gid = "alt%d" % (len([1 for x in fields.values() if x.get("group")]) + 1)
             for f in names:
@@ -6379,7 +6387,7 @@ def catalog(version, docs_dir=None):
             provs[n] = parse_doc(n, read(n))
         except Exception as e:                   # one unreadable page must not lose the rest
             failed.append("%s: %s" % (n, e))
-    return {"version": ref, "providers": provs, "failed": failed}
+    return {"version": ref, "schema": CATALOG_SCHEMA, "providers": provs, "failed": failed}
 
 def secret_key(eid, field):
     return "DDNS_%s_%s" % (eid.upper(), re.sub(r"[^A-Za-z0-9]", "_", field).upper())
@@ -6435,6 +6443,7 @@ def check(cat, entries):
 US = "\x1f"                                            # field separator for the menu (bash read keeps empty fields)
 FIELD_RE = re.compile(r"^[a-zA-Z0-9_]{1,40}$")
 STORED = "<stored>"                                    # JSON editing: "keep the secret in the vault"
+CATALOG_SCHEMA = 2                                     # bump when parsing changes: the installer re-downloads
 
 def sample(cat, entries, prov, eid=""):
     """The record as an editable JSON object (provider first)."""
@@ -8836,6 +8845,20 @@ FIX
 ### Optional parameters
 - `"ip_version"` can be `ipv4` (A records), or `ipv6`
 FIX
+    cat >"$t/dd/docs/opendns.md" <<'FIX'
+# OpenDNS
+### Example
+```json
+{"settings": [{"provider": "opendns", "domain": "example.com", "username": "username", "password": "password"}]}
+```
+### Compulsory parameters
+- `"domain"` is the domain name of the record. It is used as the name of the network unless the optional `"hostname"` parameter is set.
+- `"username"`
+- `"password"`
+### Optional parameters
+- `"hostname"` is the name of the network to update. It defaults to the value of `"domain"`.
+- `"ip_version"` can be `ipv4` or `ipv6`
+FIX
     cat >"$t/dd/docs/cloudflare.md" <<'FIX'
 # Cloudflare
 ### Example
@@ -8854,6 +8877,7 @@ FIX
 FIX
     st "DDNS records (any provider)"       '( command -v python3 >/dev/null || exit 0; st_prep internet jellyfin tailscale core; MS_CONF_DIR=$t/dd; MS_STATE_DIR=$t/dd; DDNS_RECORDS_FILE=$t/dd/ddns-records.json; FOLDER_FOR_DATA=$t/dd/none; save_secrets() { :; }; save_config() { :; }; ddns_tool catalog test $t/dd/docs >$t/dd/ddns-catalog.json && grep -q "\"duckdns\"" $t/dd/ddns-catalog.json && CFG[DDNS_PROVIDER]=cloudflare && CFG[DDNS_RECORDS]="example.org,*.example.org" && CFG[DDNS_CF_ZONE_ID]=0123456789abcdef0123456789abcdef && SECRETS[CLOUDFLARE_DNS_API_TOKEN]="cf\"tok" && ddns_migrate_legacy >/dev/null && [[ "${CFG[DDNS_PROVIDER]}" == records && $(ddns_record_count) == 2 ]] && [[ -z "$(ddns_tool_input | ddns_tool check)" ]] && ddns_apply_request "{\"op\":\"add\",\"provider\":\"duckdns\",\"fields\":{\"domain\":\"a\$b.duckdns.org\",\"token\":\"dk1\"}}" && [[ $(ddns_record_count) == 3 ]] && [[ "$(printf "%s\n" "${!SECRETS[@]}" | grep -c "^DDNS_E.*_TOKEN$")" == 3 ]] && ! ddns_apply_request "{\"op\":\"add\",\"provider\":\"duckdns\",\"fields\":{\"domain\":\"x.duckdns.org\"}}" >/dev/null && svc_enabled() { [[ "$1" == ddns-updater || "$1" == traefik ]]; } && ddns_render && [[ "$DDNS_CONFIG_RENDERED" == *"\"proxied\":false"* && "$DDNS_CONFIG_RENDERED" == *"\"ttl\":1"* ]] && y=$(ddns_config_yaml_value) && [[ "$y" == *"a\$\$b.duckdns.org"* && "$y" == *"\${MS_DDNS_E"*"_TOKEN:?err}"* && "$y" != *"\$\${MS_DDNS"* ]] && ( ddns_export_secrets; env | grep -q "^MS_DDNS_E[0-9A-F]*_TOKEN=cf\\\\\"tok$" ) && id=$(ddns_record_id 3) && ddns_apply_request "{\"op\":\"remove\",\"id\":\"$id\"}" && [[ $(ddns_record_count) == 2 ]] && [[ -z "$(printf "%s\n" "${!SECRETS[@]}" | grep "^DDNS_${id^^}_")" ]] )'
     st "DDNS JSON editing + board editor"  '( command -v python3 >/dev/null || exit 0; st_prep internet jellyfin tailscale core; MS_CONF_DIR=$t/dj; MS_STATE_DIR=$t/dj; mkdir -p $t/dj; DDNS_RECORDS_FILE=$t/dj/ddns-records.json; FOLDER_FOR_DATA=$t/dj/none; save_secrets() { :; }; save_config() { :; }; ddns_tool catalog test $t/dd/docs >$t/dj/ddns-catalog.json && [[ "$(ddns_tool_input | ddns_tool sample cloudflare)" == *"\"token\": \"yourtoken\""* ]] && b() { printf "%s" "$1" | base64 -w0; } && ! ddns_apply_request "{\"op\":\"add\",\"id\":\"\",\"json_b64\":\"$(b "{\"provider\":\"cloudflare\",\"zone_identifier\":\"z\",\"domain\":\"j.example.org\",\"ttl\":1,\"token\":\"yourtoken\"}")\"}" && ddns_apply_request "{\"op\":\"add\",\"id\":\"\",\"json_b64\":\"$(b "{\"provider\":\"cloudflare\",\"zone_identifier\":\"z\",\"domain\":\"j.example.org\",\"ttl\":1,\"token\":\"t\$1\",\"email\":\"a@b.c\",\"key\":\"k1\"}")\"}" && id=$(ddns_record_id 1) && [[ "${SECRETS[DDNS_${id^^}_TOKEN]}" == "t\$1" && "${SECRETS[DDNS_${id^^}_KEY]}" == k1 ]] && [[ "$(ddns_tool_input | ddns_tool sample cloudflare "$id")" == *"\"token\": \"<stored>\""* ]] && ddns_apply_request "{\"op\":\"edit\",\"id\":\"$id\",\"json_b64\":\"$(b "{\"provider\":\"cloudflare\",\"zone_identifier\":\"z\",\"domain\":\"k.example.org\",\"ttl\":1,\"token\":\"<stored>\"}")\"}" && [[ "${SECRETS[DDNS_${id^^}_TOKEN]}" == "t\$1" && -z "${SECRETS[DDNS_${id^^}_KEY]:-}" ]] && grep -q "k.example.org" $t/dj/ddns-records.json && ! grep -q "t\\\$1" $t/dj/ddns-records.json && render_statusboard_app | grep -q "/api/ddns/entry" && render_statusboard_html | grep -q "ddmj" )'
+    st "DDNS form prompts read the keyboard" '( command -v python3 >/dev/null || exit 0; st_prep internet jellyfin tailscale core; MS_CONF_DIR=$t/df; MS_STATE_DIR=$t/df; mkdir -p $t/df; DDNS_RECORDS_FILE=$t/df/ddns-records.json; FOLDER_FOR_DATA=$t/df/none; save_secrets() { :; }; save_config() { :; }; is_tty() { true; }; ASSUME_YES=0; ddns_tool catalog test $t/dd/docs >$t/df/ddns-catalog.json && grep -q "\"schema\": $DDNS_CATALOG_SCHEMA," $t/df/ddns-catalog.json && [[ "$(ddns_tool_input | ddns_tool fields opendns | awk -F"\037" "{printf \"%s=%s \", \$1, \$2}")" == "domain=1 username=1 password=1 hostname=0 ip_version=0 " ]] && ddns_edit_record opendns >/dev/null 2>&1 < <(printf "h.example.com\nmatt\np\$w\np\$w\n\n\n") && id=$(ddns_record_id 1) && grep -q "\"domain\": \"h.example.com\", \"username\": \"matt\"" $t/df/ddns-records.json && [[ "${SECRETS[DDNS_${id^^}_PASSWORD]}" == "p\$w" ]] )'
     st "WireGuard addresses + endpoint reset" '( [[ "$(wg_addresses_usable "10.2.0.2/32,2a07:b944::2:2/128")" == 10.2.0.2/32 && "$(wg_addresses_usable "10.64.1.2/32")" == 10.64.1.2/32 && "$(wg_addresses_usable "fd00::2/128")" == fd00::2/128 ]] && CFG[VPN_SERVICE_PROVIDER]=protonvpn CFG[VPN_ENDPOINT_IP]=1.2.3.4 CFG[VPN_ENDPOINT_PORT]=51820 CFG[WIREGUARD_PUBLIC_KEY]=x && vpn_normalize && [[ "${CFG[VPN_ENDPOINT_IP]}" == 1.2.3.4 && -z "$(vpn_wg_pubkey_env)" ]] && CFG[VPN_SERVICE_PROVIDER]=custom && [[ "$(vpn_wg_pubkey_env)" == x ]] && CFG[VPN_SERVICE_PROVIDER]=custom && CFG[VPN_TYPE]=wireguard && h=$(vpn_line_hints "ERROR VPN settings: provider settings: server selection: Wireguard server selection settings: endpoint IP is not set") && [[ "$h" == *"import your wg0.conf"* ]] && CFG[VPN_SERVICE_PROVIDER]=mullvad && h=$(vpn_line_hints "ERROR ... endpoint IP is not set") && [[ "$h" == *"must be blank"* ]] )'
     st "Gluetun server-list updater patch"  '( st_prep internet jellyfin tailscale core; CFG[VPN_SERVICE_PROVIDER]=mullvad; CFG[VPN_SERVERS_UPDATE_PERIOD]=480h; o=$(render_override "$t/y/docker-compose.yaml"); [[ "$o" == *"UPDATER_PERIOD=480h"* && "$o" != *PROTONVPN* ]] && CFG[VPN_SERVICE_PROVIDER]=protonvpn && o=$(render_override "$t/y/docker-compose.yaml") && [[ "$o" != *UPDATER_PERIOD* ]] && CFG[VPN_UPDATER_PROTON_EMAIL]=me@example.org && o=$(render_override "$t/y/docker-compose.yaml") && [[ "$o" == *"UPDATER_PROTONVPN_EMAIL=me@example.org"* && "$o" == *"UPDATER_PROTONVPN_PASSWORD=\${UPDATER_PROTONVPN_PASSWORD:-}"* ]] && CFG[VPN_SERVERS_UPDATE_PERIOD]=off && o=$(render_override "$t/y/docker-compose.yaml") && [[ "$o" != *UPDATER_PERIOD* && "$o" != *UPDATER_PROTONVPN* ]] && validate_key VPN_SERVERS_UPDATE_PERIOD 480h && ! validate_key VPN_SERVERS_UPDATE_PERIOD 15d && validate_key SERVER_COUNTRIES "Switzerland,Netherlands" && ! validate_key SERVER_CITIES "a=b" )'
     st "portable backup crypto round-trip"  '( printf "secret data\n" | portable_encrypt "correct horse battery" >"$t/b.msbak" && is_portable_backup "$t/b.msbak" && [[ "$(portable_decrypt "$t/b.msbak" "correct horse battery")" == "secret data" ]] && ! portable_decrypt "$t/b.msbak" "wrong passphrase!!" >/dev/null 2>&1 && ! grep -q "secret data" "$t/b.msbak" )'
