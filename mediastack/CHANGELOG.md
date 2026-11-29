@@ -3,6 +3,17 @@
 All notable changes to **mediastack-installer.sh**. Newest first.
 `SCRIPT_VERSION` in the script is the authoritative version string. Versions follow `MAJOR.MINOR.PATCH`.
 
+## v3.11.1 — 2026-11-29 — DDNS changes recreate only DDNS-Updater
+
+### Changed
+- **A DDNS record change no longer runs a full Apply.** Adding, editing, cloning or removing a record (board or menu)
+  rewrites DDNS-Updater's `CONFIG` in the managed override and recreates only that container
+  (`docker compose up -d --no-deps ddns-updater`). Nothing is pulled, no other container is restarted and the
+  dashboards are not re-synced. A board request now finishes in seconds instead of minutes.
+- Menu: leaving Settings → E after changing records asks "Use the changed records now (recreates only
+  DDNS-Updater)?". A full Save + apply is still needed when DDNS is first turned on.
+- Self-test: 111 checks (a DDNS change runs exactly one `up -d --no-deps ddns-updater`).
+
 ## v3.11.0 — 2026-11-29 — DDNS: clone, live status, log
 
 ### Added
