@@ -20,7 +20,7 @@
 set -Eeuo pipefail
 umask 022
 
-readonly SCRIPT_VERSION="3.11.1"
+readonly SCRIPT_VERSION="3.12.0"
 readonly SCRIPT_NAME="mediastack-installer"
 SCRIPT_PATH="$(readlink -f "${BASH_SOURCE[0]}")"
 readonly SCRIPT_PATH
@@ -4917,28 +4917,65 @@ def gl(method, path, body=None, timeout=TIMEOUT):
     return http_json(method, GLUETUN_URL + path, {"X-API-Key": GLUETUN_KEY}, body, timeout)
 
 
+def _servers_entry(provider):
+    """PROVIDER's entry in Gluetun's server list: servers/manifest.json (current Gluetun, one file per provider) or the
+    older single servers.json. Raises FileNotFoundError / OSError / ValueError."""
+    for name in ("servers/manifest.json", "servers.json"):
+        try:
+            with open(os.path.join(GLUETUN_DIR, name)) as f:
+                entry = (json.load(f) or {}).get(provider.lower()) or {}
+            break
+        except FileNotFoundError:
+            continue
+    else:
+        raise FileNotFoundError
+    fp = entry.get("filepath")
+    if fp:
+        rel = os.path.relpath(os.path.normpath(fp), "/gluetun")
+        if rel.startswith(".."):
+            raise ValueError("unexpected server file location")
+        with open(os.path.join(GLUETUN_DIR, rel)) as f:
+            entry = json.load(f) or {}
+    return entry
+
+
+SAFE_NAME = re.compile(r"^[^=\[\]#/'\n\r\x00,]{1,100}$")   # what the installer accepts in a filter list
+
+
+def gluetun_servers():
+    """The servers Gluetun can pick from (this provider, this VPN type; port-forwarding servers only when port
+    forwarding is on and the list says which ones can), compact: [country, region, city, hostname, pf]."""
+    prov, vt = CONFIG.get("VPN_SERVICE_PROVIDER", ""), CONFIG.get("VPN_TYPE", "")
+    if not prov or prov == "custom":
+        raise APIError("provider %s has no server list" % (prov or "?"))
+    try:
+        entry = _servers_entry(prov)
+    except FileNotFoundError:
+        raise APIError("Gluetun has not written its server list yet")
+    except (OSError, ValueError) as e:
+        raise APIError("server list: %s" % str(e)[:120])
+    srv = [x for x in entry.get("servers") or [] if not vt or not x.get("vpn") or x.get("vpn") == vt]
+    pf_only = CONFIG.get("VPN_PORT_FORWARDING") == "on" and any("port_forward" in x for x in srv)
+    if pf_only:
+        srv = [x for x in srv if x.get("port_forward")]
+    rows, seen = [], set()
+    for x in srv:
+        r = [str(x.get(k) or "") for k in ("country", "region", "city", "hostname")]
+        r = [v if SAFE_NAME.match(v) else "" for v in r]
+        r.append(1 if x.get("port_forward") else 0)
+        t = tuple(r)
+        if t not in seen:
+            seen.add(t)
+            rows.append(r)
+    return {"provider": prov, "vpn_type": vt, "pf_only": pf_only, "servers": rows}
+
+
 def servers_info(provider):
-    """Date of the server list Gluetun uses for PROVIDER, from its data folder: servers/manifest.json (current Gluetun,
-    one file per provider) or the older single servers.json."""
+    """Date and size of the server list Gluetun uses for PROVIDER."""
     if not provider or provider == "custom":
         return {}
     try:
-        for name in ("servers/manifest.json", "servers.json"):
-            try:
-                with open(os.path.join(GLUETUN_DIR, name)) as f:
-                    entry = (json.load(f) or {}).get(provider.lower()) or {}
-                break
-            except FileNotFoundError:
-                continue
-        else:
-            raise FileNotFoundError
-        fp = entry.get("filepath")
-        if fp:
-            rel = os.path.relpath(os.path.normpath(fp), "/gluetun")
-            if rel.startswith(".."):
-                return {"error": "unexpected server file location"}
-            with open(os.path.join(GLUETUN_DIR, rel)) as f:
-                entry = json.load(f) or {}
+        entry = _servers_entry(provider)
         ts = int(entry.get("timestamp") or 0)
         return {"timestamp": ts, "count": len(entry.get("servers") or [])} if ts else {"error": "no timestamp yet"}
     except FileNotFoundError:
@@ -5272,6 +5309,7 @@ def ddns_entry_request(body):
 # ---------------------------------------------------------------- requests to the installer (host side)
 REQ_ID = re.compile(r"^req-[0-9a-z-]{1,40}$")
 VALUE_OK = re.compile(r"^[^=\[\]#/\n\r\x00]{0,200}$")
+FILTER_OK = re.compile(r"^[^=\[\]#/\n\r\x00]{0,1500}$")     # server filters: several hostnames add up
 
 
 def write_request(action, fields):
@@ -5286,7 +5324,7 @@ def write_request(action, fields):
                 raise APIError("invalid value for %s" % k)
             lines.append("%s=%s" % (k, v))
             continue
-        if not VALUE_OK.match(v or ""):
+        if not (FILTER_OK if k in FILTER_KEYS else VALUE_OK).match(v or ""):
             raise APIError("invalid value for %s" % k)
         lines.append("%s=%s" % (k, ",".join(x.strip() for x in (v or "").split(",") if x.strip())))
     rid = "req-%s-%s" % (time.strftime("%Y%m%d%H%M%S"), secrets.token_hex(3))
@@ -5376,6 +5414,7 @@ class Handler(BaseHTTPRequestHandler):
             "/api/headscale": headscale_status,
             "/api/tailscale": tailscale_status,
             "/api/gluetun": gluetun_status,
+            "/api/gluetun/servers": gluetun_servers,
             "/api/crowdsec": crowdsec_status,
             "/api/crowdsec/search": lambda: crowdsec_decisions_search(
                 (self.path.split("?", 1) + [""])[1].partition("ip=")[2].split("&")[0][:64]),
@@ -5457,6 +5496,7 @@ h2 { font-size:14px; margin:20px 0 8px } table { width:100%; border-collapse:col
 th,td { text-align:left; padding:8px 10px; border-bottom:1px solid var(--line); vertical-align:top } th { color:var(--mut); font-weight:500; font-size:12px } tr:last-child td { border-bottom:0 }
 span.ok { color:var(--ok) }
 .dot { display:inline-block; width:16px; height:16px; border-radius:50%; margin-right:8px; vertical-align:-3px; background:var(--mut) } .dot.ok { background:var(--ok) } .dot.bad { background:var(--bad) }
+.chip { display:inline-block; font-size:13px; padding:2px 8px; border:1px solid var(--line); border-radius:12px; margin:0 4px 4px 0 } .chip a { color:var(--mut); text-decoration:none; margin-left:4px }
 .err { color:var(--bad) } .mut { color:var(--mut) } .tag { font-size:11px; padding:1px 6px; border:1px solid var(--line); border-radius:9px; margin-left:4px; color:var(--mut) }
 button.act { border:1px solid var(--line); background:var(--card); color:var(--fg); border-radius:6px; padding:5px 10px; cursor:pointer; font:inherit }
 button.act:hover { border-color:var(--acc) } button.act.danger:hover { border-color:var(--bad); color:var(--bad) } button:disabled { opacity:.45; cursor:not-allowed }
@@ -5602,7 +5642,46 @@ async function loadHS() {
   ${users.map(u => `<tr><td>${esc(u.name)}</td><td>${esc(u.display)}</td><td>${esc(u.email)}</td><td>${esc(nodes.filter(n => n.user === u.name).length)}</td><td class="mut">${esc(ago(u.created))}</td></tr>`).join("")}</table>` : '<div class="card mut">No users.</div>'}`;
 }
 
+// server selection: dropdowns built from Gluetun's own server list (fetched once); GLSEL holds the choice while editing
+let GLSEL = null, GLEDIT = false, SRV = null;
+const FK = ["SERVER_COUNTRIES", "SERVER_REGIONS", "SERVER_CITIES", "SERVER_HOSTNAMES"];
+const FCOL = {SERVER_COUNTRIES: 0, SERVER_REGIONS: 1, SERVER_CITIES: 2, SERVER_HOSTNAMES: 3};
+const FNAME = {SERVER_COUNTRIES: "countries", SERVER_REGIONS: "regions", SERVER_CITIES: "cities", SERVER_HOSTNAMES: "servers (hostnames)"};
+const splitList = v => (v || "").split(",").map(x => x.trim()).filter(Boolean);
+function renderSel(c) {
+  const box = $("#glsel"); if (!box) return;
+  if (!GLSEL) GLSEL = Object.fromEntries(FK.map(k => [k, splitList(c[k])]));
+  if (!SRV) {
+    box.innerHTML = '<div class="mut">Loading the server list…</div>';
+    get("/api/gluetun/servers").then(j => { SRV = j.ok ? j.data : {error: j.error || "unavailable"}; renderSel(c); });
+    return;
+  }
+  const lc = x => String(x).toLowerCase();
+  if (SRV.error) {                                   // no list to build dropdowns from: plain text fields
+    box.innerHTML = `<div class="mut">${esc(SRV.error)}: type the names (comma-separated).</div>` + FK.map(k => `<div class="row"><label style="width:150px">${esc(FNAME[k])}</label>
+      <input data-fk="${k}" value="${esc(GLSEL[k].join(", "))}" placeholder="any" style="flex:1"></div>`).join("");
+    box.querySelectorAll("[data-fk]").forEach(i => i.oninput = () => { GLEDIT = true; GLSEL[i.dataset.fk] = splitList(i.value); });
+    return;
+  }
+  const match = (r, skip) => FK.every(k => k === skip || !GLSEL[k].length || GLSEL[k].some(v => lc(v) === lc(r[FCOL[k]])));
+  const hits = SRV.servers.filter(r => match(r));
+  box.innerHTML = FK.map(k => {
+    const n = {}; SRV.servers.filter(r => match(r, k)).forEach(r => { const v = r[FCOL[k]]; if (v) n[v] = (n[v] || 0) + 1; });
+    const opts = Object.keys(n).filter(v => !GLSEL[k].some(x => lc(x) === lc(v))).sort((a, b) => a.localeCompare(b));
+    if (!opts.length && !GLSEL[k].length) return "";            // this provider's list has no such field
+    return `<div class="row" style="align-items:flex-start"><label style="width:150px">${esc(FNAME[k])}</label><div style="flex:1">
+      ${GLSEL[k].map(v => `<span class="chip">${esc(v)}<a href="#" data-rm="${k}" data-v="${esc(v)}" title="remove">×</a></span>`).join("") || '<span class="mut">any</span>'}
+      <div><select data-add="${k}" style="max-width:100%"><option value="">Add ${esc(FNAME[k].replace(/ \(.*/, ""))}…</option>${opts.map(v => `<option value="${esc(v)}">${esc(v)} (${n[v]})</option>`).join("")}</select></div></div></div>`;
+  }).join("") + `<div class="${hits.length ? "mut" : "err"}">${hits.length} of ${SRV.servers.length} ${esc(SRV.vpn_type || "")} servers match${SRV.pf_only ? " (port forwarding on: only servers that support it)" : ""}${hits.length ? "" : ": Gluetun could not connect. Remove a choice."}</div>`;
+  box.querySelectorAll("[data-add]").forEach(s => {
+    s.onfocus = () => { GLEDIT = true; };
+    s.onchange = () => { if (s.value) { GLSEL[s.dataset.add].push(s.value); GLEDIT = true; renderSel(c); } };
+  });
+  box.querySelectorAll("[data-rm]").forEach(a => a.onclick = e => { e.preventDefault(); GLEDIT = true;
+    GLSEL[a.dataset.rm] = GLSEL[a.dataset.rm].filter(v => v !== a.dataset.v); renderSel(c); });
+}
 async function loadGL() {
+  if (GLEDIT) return;                    // choosing servers: the 10 s refresh leaves the tab alone
   const j = await get("/api/gluetun"); const el = $("#gl");
   if (!j.ok) { el.innerHTML = fail(j.error); return; }
   const d = j.data, c = d.config, ip = d.public_ip || {}, vpn = d.vpn || {}, pf = d.port_forward || {}, up = d.updater || {};
@@ -5619,8 +5698,9 @@ async function loadGL() {
         c.VPN_SERVICE_PROVIDER === "custom" ? '<span class="mut">provider custom has no server list</span>' :
         (d.servers && d.servers.timestamp ? esc(d.servers.count + " servers") : '<span class="mut">' + esc((d.servers && d.servers.error) || "unknown") + "</span>") +
         '<div class="mut">' + esc(c.VPN_UPDATER === "proton-account" ? "Updates need a Proton account (a free one is enough for free servers): Settings → 8 in the installer"
-          : c.VPN_UPDATER && c.VPN_UPDATER !== "off" ? "Updated by Gluetun every " + c.VPN_UPDATER + (up.status ? " · updater " + up.status : "")
-          : "Automatic updates off (Settings → 8); the list is the one built into Gluetun") + "</div>")}
+          : c.VPN_UPDATER && c.VPN_UPDATER !== "off" ? "Updated by Gluetun every " + c.VPN_UPDATER + (up.status === "crashed" ? "" : up.status ? " · updater " + up.status : "")
+          : "Automatic updates off (Settings → 8); the list is the one built into Gluetun") + "</div>" +
+        (up.status === "crashed" ? '<div class="err">The last server-list update failed. The list above is still used; Gluetun\'s log has the reason (installer: M → gluetun → logs).</div>' : ""))}
   </div>
   <div class="row">${btn("Restart VPN", 'data-a="restart"')} ${btn("Stop VPN", 'data-a="stop"', true)} ${btn("Start VPN", 'data-a="start"')} ${c.VPN_SERVICE_PROVIDER === "custom" || c.VPN_UPDATER === "proton-account" ? "" : btn("Update server list now", 'data-a="update_servers"')}</div>
   <h2>Server selection</h2>
@@ -5629,9 +5709,8 @@ async function loadGL() {
     <div class="mut">Provider custom connects to one server. To move to another server of the same provider, copy its Endpoint and PublicKey from that server's WireGuard config.${c.VPN_TYPE === "wireguard" ? "" : " (OpenVPN: change the .ovpn file in the installer.)"}</div>
     ${c.VPN_TYPE === "wireguard" ? [["VPN_ENDPOINT_IP","server IP","203.0.113.10"],["VPN_ENDPOINT_PORT","port","51820"],["WIREGUARD_PUBLIC_KEY","server public key","44 characters ending in ="]].map(([k,l,ph]) => `<div class="row"><label style="width:150px">${l}</label>
       <input id="e_${k}" value="${esc(c[k])}" placeholder="${ph}" style="flex:1"></div>`).join("") + `<div class="row">${btn("Apply server", 'id="applye"')} ${btn("Recreate Gluetun", 'id="recreate"', true)}</div>` : `<div class="row">${btn("Recreate Gluetun", 'id="recreate"', true)}</div>`}` : `
-    ${["SERVER_COUNTRIES","SERVER_CITIES","SERVER_HOSTNAMES","SERVER_REGIONS"].map(k => `<div class="row"><label style="width:150px">${esc(k.replace("SERVER_","").toLowerCase())}</label>
-      <input id="f_${k}" value="${esc(c[k])}" placeholder="any" style="flex:1"></div>`).join("")}
-    <div class="row">${btn("Apply server selection", 'id="applyf"')} ${btn("Recreate Gluetun", 'id="recreate"', true)}</div>`}</div>
+    <div id="glsel"></div>
+    <div class="row">${btn("Apply server selection", 'id="applyf"')} <button class="act" id="resetf">Reset</button> ${btn("Recreate Gluetun", 'id="recreate"', true)}</div>`}</div>
   ${c.VPN_PF_CAPABLE === "yes" ? `<h2>Port forwarding</h2>
   <div class="card"><div class="row">${dot(c.VPN_PORT_FORWARDING === "on")} ${c.VPN_PORT_FORWARDING === "on" ? "on" : "off"}${c.VPN_PORT_FORWARDING_PROVIDER ? ' <span class="mut">(' + esc(c.VPN_PORT_FORWARDING_PROVIDER) + ")</span>" : ""}
     ${btn(c.VPN_PORT_FORWARDING === "on" ? "Turn off" : "Turn on", 'id="pftoggle"')}</div>
@@ -5639,9 +5718,12 @@ async function loadGL() {
   <h2>Recent change requests</h2><div class="reqs mut">…</div>`;
   el.querySelectorAll("[data-a]").forEach(b => b.onclick = () => post("/api/gluetun/action", {action: b.dataset.a},
       b.dataset.a === "stop" ? "Stop the VPN? The download apps lose their connection until it is started again." : null).then(() => setTimeout(loadGL, 2500)));
+  renderSel(c);
   const af = $("#applyf"); if (af) af.onclick = () => { const body = {action: "vpn_filters"};
-    ["SERVER_COUNTRIES","SERVER_CITIES","SERVER_HOSTNAMES","SERVER_REGIONS"].forEach(k => body[k] = $("#f_" + k).value);
-    post("/api/gluetun/request", body, "Apply the new server selection? Gluetun and the apps behind it restart.").then(loadReqs); };
+    FK.forEach(k => body[k] = (GLSEL ? GLSEL[k] : splitList(c[k])).join(","));
+    post("/api/gluetun/request", body, "Apply the new server selection? Gluetun and the apps behind it restart.")
+      .then(r => { if (r && r.ok) { GLEDIT = false; GLSEL = null; } loadReqs(); }); };
+  const rf = $("#resetf"); if (rf) rf.onclick = () => { GLEDIT = false; GLSEL = null; loadGL(); };
   const ae = $("#applye"); if (ae) ae.onclick = () => { const body = {action: "vpn_endpoint"};
     ["VPN_ENDPOINT_IP","VPN_ENDPOINT_PORT","WIREGUARD_PUBLIC_KEY"].forEach(k => body[k] = $("#e_" + k).value.trim());
     post("/api/gluetun/request", body, "Connect to this server? Gluetun and the apps behind it restart.").then(loadReqs); };
@@ -9069,7 +9151,7 @@ FIX
     st "DDNS records (any provider)"       '( command -v python3 >/dev/null || exit 0; st_prep internet jellyfin tailscale core; MS_CONF_DIR=$t/dd; MS_STATE_DIR=$t/dd; DDNS_RECORDS_FILE=$t/dd/ddns-records.json; FOLDER_FOR_DATA=$t/dd/none; save_secrets() { :; }; save_config() { :; }; ddns_tool catalog test $t/dd/docs >$t/dd/ddns-catalog.json && grep -q "\"duckdns\"" $t/dd/ddns-catalog.json && CFG[DDNS_PROVIDER]=cloudflare && CFG[DDNS_RECORDS]="example.org,*.example.org" && CFG[DDNS_CF_ZONE_ID]=0123456789abcdef0123456789abcdef && SECRETS[CLOUDFLARE_DNS_API_TOKEN]="cf\"tok" && ddns_migrate_legacy >/dev/null && [[ "${CFG[DDNS_PROVIDER]}" == records && $(ddns_record_count) == 2 ]] && [[ -z "$(ddns_tool_input | ddns_tool check)" ]] && ddns_apply_request "{\"op\":\"add\",\"provider\":\"duckdns\",\"fields\":{\"domain\":\"a\$b.duckdns.org\",\"token\":\"dk1\"}}" && [[ $(ddns_record_count) == 3 ]] && [[ "$(printf "%s\n" "${!SECRETS[@]}" | grep -c "^DDNS_E.*_TOKEN$")" == 3 ]] && ! ddns_apply_request "{\"op\":\"add\",\"provider\":\"duckdns\",\"fields\":{\"domain\":\"x.duckdns.org\"}}" >/dev/null && svc_enabled() { [[ "$1" == ddns-updater || "$1" == traefik ]]; } && ddns_render && [[ "$DDNS_CONFIG_RENDERED" == *"\"proxied\":false"* && "$DDNS_CONFIG_RENDERED" == *"\"ttl\":1"* ]] && y=$(ddns_config_yaml_value) && [[ "$y" == *"a\$\$b.duckdns.org"* && "$y" == *"\${MS_DDNS_E"*"_TOKEN:?err}"* && "$y" != *"\$\${MS_DDNS"* ]] && ( ddns_export_secrets; env | grep -q "^MS_DDNS_E[0-9A-F]*_TOKEN=cf\\\\\"tok$" ) && id=$(ddns_record_id 3) && ddns_apply_request "{\"op\":\"remove\",\"id\":\"$id\"}" && [[ $(ddns_record_count) == 2 ]] && [[ -z "$(printf "%s\n" "${!SECRETS[@]}" | grep "^DDNS_${id^^}_")" ]] )'
     st "DDNS JSON editing + board editor"  '( command -v python3 >/dev/null || exit 0; st_prep internet jellyfin tailscale core; MS_CONF_DIR=$t/dj; MS_STATE_DIR=$t/dj; mkdir -p $t/dj; DDNS_RECORDS_FILE=$t/dj/ddns-records.json; FOLDER_FOR_DATA=$t/dj/none; save_secrets() { :; }; save_config() { :; }; ddns_tool catalog test $t/dd/docs >$t/dj/ddns-catalog.json && [[ "$(ddns_tool_input | ddns_tool sample cloudflare)" == *"\"token\": \"yourtoken\""* ]] && b() { printf "%s" "$1" | base64 -w0; } && ! ddns_apply_request "{\"op\":\"add\",\"id\":\"\",\"json_b64\":\"$(b "{\"provider\":\"cloudflare\",\"zone_identifier\":\"z\",\"domain\":\"j.example.org\",\"ttl\":1,\"token\":\"yourtoken\"}")\"}" && ddns_apply_request "{\"op\":\"add\",\"id\":\"\",\"json_b64\":\"$(b "{\"provider\":\"cloudflare\",\"zone_identifier\":\"z\",\"domain\":\"j.example.org\",\"ttl\":1,\"token\":\"t\$1\",\"email\":\"a@b.c\",\"key\":\"k1\"}")\"}" && id=$(ddns_record_id 1) && [[ "${SECRETS[DDNS_${id^^}_TOKEN]}" == "t\$1" && "${SECRETS[DDNS_${id^^}_KEY]}" == k1 ]] && [[ "$(ddns_tool_input | ddns_tool sample cloudflare "$id")" == *"\"token\": \"<stored>\""* ]] && ddns_apply_request "{\"op\":\"edit\",\"id\":\"$id\",\"json_b64\":\"$(b "{\"provider\":\"cloudflare\",\"zone_identifier\":\"z\",\"domain\":\"k.example.org\",\"ttl\":1,\"token\":\"<stored>\"}")\"}" && [[ "${SECRETS[DDNS_${id^^}_TOKEN]}" == "t\$1" && -z "${SECRETS[DDNS_${id^^}_KEY]:-}" ]] && grep -q "k.example.org" $t/dj/ddns-records.json && ! grep -q "t\\\$1" $t/dj/ddns-records.json && render_statusboard_app | grep -q "/api/ddns/entry" && render_statusboard_html | grep -q "ddmj" )'
     st "DDNS form prompts read the keyboard" '( command -v python3 >/dev/null || exit 0; st_prep internet jellyfin tailscale core; MS_CONF_DIR=$t/df; MS_STATE_DIR=$t/df; mkdir -p $t/df; DDNS_RECORDS_FILE=$t/df/ddns-records.json; FOLDER_FOR_DATA=$t/df/none; save_secrets() { :; }; save_config() { :; }; is_tty() { true; }; ASSUME_YES=0; ddns_tool catalog test $t/dd/docs >$t/df/ddns-catalog.json && grep -q "\"schema\": $DDNS_CATALOG_SCHEMA," $t/df/ddns-catalog.json && [[ "$(ddns_tool_input | ddns_tool fields opendns | awk -F"\037" "{printf \"%s=%s \", \$1, \$2}")" == "domain=1 username=1 password=1 hostname=0 ip_version=0 " ]] && ddns_edit_record opendns >/dev/null 2>&1 < <(printf "h.example.com\nmatt\np\$w\np\$w\n\n\n") && id=$(ddns_record_id 1) && grep -q "\"domain\": \"h.example.com\", \"username\": \"matt\"" $t/df/ddns-records.json && [[ "${SECRETS[DDNS_${id^^}_PASSWORD]}" == "p\$w" ]] )'
-    st "DDNS clone + live status"          '( command -v python3 >/dev/null || exit 0; st_prep internet jellyfin tailscale core; MS_CONF_DIR=$t/dc; MS_STATE_DIR=$t/dc; mkdir -p $t/dc; DDNS_RECORDS_FILE=$t/dc/ddns-records.json; FOLDER_FOR_DATA=$t/dc/none; save_secrets() { :; }; save_config() { :; }; ddns_tool catalog test $t/dd/docs >$t/dc/ddns-catalog.json && ddns_apply_request "{\"op\":\"add\",\"provider\":\"duckdns\",\"fields\":{\"domain\":\"a.duckdns.org\",\"token\":\"t\$1\"}}" && a=$(ddns_record_id 1) && ddns_apply_request "{\"op\":\"add\",\"copy_from\":\"$a\",\"provider\":\"duckdns\",\"fields\":{\"domain\":\"b.duckdns.org\"}}" && b=$(ddns_record_id 2) && [[ "$b" != "$a" && "${SECRETS[DDNS_${b^^}_TOKEN]}" == "t\$1" ]] && ! ddns_apply_request "{\"op\":\"add\",\"copy_from\":\"$a\",\"provider\":\"duckdns\",\"fields\":{\"domain\":\"A.duckdns.org\"}}" && [[ "$DDNS_MSG" == *"already exists"* ]] && ddns_apply_request "{\"op\":\"remove\",\"id\":\"$a\"}" && [[ "${SECRETS[DDNS_${b^^}_TOKEN]}" == "t\$1" && -z "${SECRETS[DDNS_${a^^}_TOKEN]:-}" ]] && mkdir -p $t/dc/www && printf "%s\n" "<table><tr><th>Domain</th></tr><tr><td data-label=\"Domain\"><a href=\"http://b.duckdns.org\">b.duckdns.org</a></td><td data-label=\"Owner\">@</td><td data-label=\"Provider\"><a href=\"https://www.duckdns.org/\">DuckDNS</a></td><td data-label=\"IP Version\">ipv4</td><td data-label=\"Update Status\"><span class=\"error\">Failure</span> (bad token), 3m0s ago</td><td data-label=\"Current IP\">N/A</td></tr></table>" >$t/dc/www/index.html && l=$(ddns_tool live "file://$t/dc/www/index.html") && [[ "$l" == "b.duckdns.org"$'"'"'\x1f'"'"'"Failure (bad token), 3m0s ago"$'"'"'\x1f'"'"'"bad"$'"'"'\x1f'"'"'"DuckDNS" ]] && render_statusboard_app | grep -q "DDNS_INTERNAL_URL" && render_statusboard_html | grep -q "data-cl" )'
+    st "DDNS clone + live status"          '( command -v python3 >/dev/null || exit 0; st_prep internet jellyfin tailscale core; MS_CONF_DIR=$t/dc; MS_STATE_DIR=$t/dc; mkdir -p $t/dc; DDNS_RECORDS_FILE=$t/dc/ddns-records.json; FOLDER_FOR_DATA=$t/dc/none; save_secrets() { :; }; save_config() { :; }; ddns_tool catalog test $t/dd/docs >$t/dc/ddns-catalog.json && ddns_apply_request "{\"op\":\"add\",\"provider\":\"duckdns\",\"fields\":{\"domain\":\"a.duckdns.org\",\"token\":\"t\$1\"}}" && a=$(ddns_record_id 1) && ddns_apply_request "{\"op\":\"add\",\"copy_from\":\"$a\",\"provider\":\"duckdns\",\"fields\":{\"domain\":\"b.duckdns.org\"}}" && b=$(ddns_record_id 2) && [[ "$b" != "$a" && "${SECRETS[DDNS_${b^^}_TOKEN]}" == "t\$1" ]] && ! ddns_apply_request "{\"op\":\"add\",\"copy_from\":\"$a\",\"provider\":\"duckdns\",\"fields\":{\"domain\":\"A.duckdns.org\"}}" && [[ "$DDNS_MSG" == *"already exists"* ]] && ddns_apply_request "{\"op\":\"remove\",\"id\":\"$a\"}" && [[ "${SECRETS[DDNS_${b^^}_TOKEN]}" == "t\$1" && -z "${SECRETS[DDNS_${a^^}_TOKEN]:-}" ]] && mkdir -p $t/dc/www && printf "%s\n" "<table><tr><th>Domain</th></tr><tr><td data-label=\"Domain\"><a href=\"http://b.duckdns.org\">b.duckdns.org</a></td><td data-label=\"Owner\">@</td><td data-label=\"Provider\"><a href=\"https://www.duckdns.org/\">DuckDNS</a></td><td data-label=\"IP Version\">ipv4</td><td data-label=\"Update Status\"><span class=\"error\">Failure</span> (bad token), 3m0s ago</td><td data-label=\"Current IP\">N/A</td></tr></table>" >$t/dc/www/index.html && l=$(ddns_tool live "file://$t/dc/www/index.html") && [[ "$l" == "b.duckdns.org"$'"'"'\x1f'"'"'"Failure (bad token), 3m0s ago"$'"'"'\x1f'"'"'"bad"$'"'"'\x1f'"'"'"DuckDNS" ]] && render_statusboard_app | grep -q "DDNS_INTERNAL_URL" && render_statusboard_html | grep -q "data-cl" && render_statusboard_html | grep -q "data-add=" && render_statusboard_app | grep -q "/api/gluetun/servers" )'
     st "DDNS change recreates only DDNS-Updater" '( command -v python3 >/dev/null || exit 0; st_prep internet jellyfin tailscale core; MS_CONF_DIR=$t/da; MS_STATE_DIR=$t/da; mkdir -p $t/da; DDNS_RECORDS_FILE=$t/da/ddns-records.json; FOLDER_FOR_DATA=$t/da/none; save_secrets() { :; }; save_config() { :; }; require_config() { :; }; resolve_runtime() { :; }; load_secrets() { :; }; docker_up() { :; }; write_override() { echo override >>$t/da/calls; }; compose_run() { echo "compose $*" >>$t/da/calls; }; svc_enabled() { [[ "$1" == ddns-updater ]]; }; CFG[DDNS_PROVIDER]=records; ddns_tool catalog test $t/dd/docs >$t/da/ddns-catalog.json && ddns_apply_request "{\"op\":\"add\",\"provider\":\"duckdns\",\"fields\":{\"domain\":\"a.duckdns.org\",\"token\":\"t1\"}}" && ddns_apply >/dev/null && [[ "$(grep -c "^compose up" $t/da/calls)" == 1 ]] && grep -qx "compose up -d --no-deps ddns-updater" $t/da/calls && grep -qx override $t/da/calls && ! grep -qE "compose (pull|restart|stop|down)" $t/da/calls && [[ "$DDNS_CONFIG_RENDERED" == *a.duckdns.org* ]] )'
     st "WireGuard addresses + endpoint reset" '( [[ "$(wg_addresses_usable "10.2.0.2/32,2a07:b944::2:2/128")" == 10.2.0.2/32 && "$(wg_addresses_usable "10.64.1.2/32")" == 10.64.1.2/32 && "$(wg_addresses_usable "fd00::2/128")" == fd00::2/128 ]] && CFG[VPN_SERVICE_PROVIDER]=protonvpn CFG[VPN_ENDPOINT_IP]=1.2.3.4 CFG[VPN_ENDPOINT_PORT]=51820 CFG[WIREGUARD_PUBLIC_KEY]=x && vpn_normalize && [[ "${CFG[VPN_ENDPOINT_IP]}" == 1.2.3.4 && -z "$(vpn_wg_pubkey_env)" ]] && CFG[VPN_SERVICE_PROVIDER]=custom && [[ "$(vpn_wg_pubkey_env)" == x ]] && CFG[VPN_SERVICE_PROVIDER]=custom && CFG[VPN_TYPE]=wireguard && h=$(vpn_line_hints "ERROR VPN settings: provider settings: server selection: Wireguard server selection settings: endpoint IP is not set") && [[ "$h" == *"import your wg0.conf"* ]] && CFG[VPN_SERVICE_PROVIDER]=mullvad && h=$(vpn_line_hints "ERROR ... endpoint IP is not set") && [[ "$h" == *"must be blank"* ]] )'
     st "Gluetun server-list updater patch"  '( st_prep internet jellyfin tailscale core; CFG[VPN_SERVICE_PROVIDER]=mullvad; CFG[VPN_SERVERS_UPDATE_PERIOD]=480h; o=$(render_override "$t/y/docker-compose.yaml"); [[ "$o" == *"UPDATER_PERIOD=480h"* && "$o" != *PROTONVPN* ]] && CFG[VPN_SERVICE_PROVIDER]=protonvpn && o=$(render_override "$t/y/docker-compose.yaml") && [[ "$o" != *UPDATER_PERIOD* ]] && CFG[VPN_UPDATER_PROTON_EMAIL]=me@example.org && o=$(render_override "$t/y/docker-compose.yaml") && [[ "$o" == *"UPDATER_PROTONVPN_EMAIL=me@example.org"* && "$o" == *"UPDATER_PROTONVPN_PASSWORD=\${UPDATER_PROTONVPN_PASSWORD:-}"* ]] && CFG[VPN_SERVERS_UPDATE_PERIOD]=off && o=$(render_override "$t/y/docker-compose.yaml") && [[ "$o" != *UPDATER_PERIOD* && "$o" != *UPDATER_PROTONVPN* ]] && validate_key VPN_SERVERS_UPDATE_PERIOD 480h && ! validate_key VPN_SERVERS_UPDATE_PERIOD 15d && validate_key SERVER_COUNTRIES "Switzerland,Netherlands" && ! validate_key SERVER_CITIES "a=b" )'
