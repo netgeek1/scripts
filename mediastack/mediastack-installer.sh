@@ -20,7 +20,7 @@
 set -Eeuo pipefail
 umask 022
 
-readonly SCRIPT_VERSION="3.10.1"
+readonly SCRIPT_VERSION="3.11.0"
 readonly SCRIPT_NAME="mediastack-installer"
 SCRIPT_PATH="$(readlink -f "${BASH_SOURCE[0]}")"
 readonly SCRIPT_PATH
@@ -1409,6 +1409,7 @@ render_addon() {   # render_addon NAME -> service body (4-space indented, no key
       - DDNS_PROVIDER=${MS_DDNS_PROVIDER:-none}
       - DDNS_RECORDS=${MS_DDNS_RECORDS:-}
       - DDNS_URL=${MS_DDNS_URL:-}
+      - DDNS_INTERNAL_URL=http://ddns-updater:${WEBUI_PORT_DDNS_UPDATER:-8000}   # its page: live status per record
       - TS_SOCKET=/var/run/tailscale/tailscaled.sock
       - GLUETUN_URL=http://gluetun:${GLUETUN_CONTROL_PORT:?err}
       - GLUETUN_API_KEY=${STATUSBOARD_GLUETUN_KEY:?err}
@@ -4781,6 +4782,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
+from html.parser import HTMLParser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 E = os.environ.get
@@ -5151,12 +5153,63 @@ def _app_json(name, default):
         return default
 
 
+class _DDRows(HTMLParser):
+    """DDNS-Updater's own page: one <tr> per record, cells marked data-label (Domain, Update Status, ...)."""
+    def __init__(self):
+        super().__init__()
+        self.rows, self.row, self.label, self.text = [], None, None, []
+
+    def handle_starttag(self, tag, attrs):
+        a = dict(attrs)
+        if tag == "tr":
+            self.row = {}
+        elif tag == "td" and self.row is not None:
+            self.label, self.text = a.get("data-label", ""), []
+
+    def handle_endtag(self, tag):
+        if tag == "td" and self.row is not None and self.label:
+            self.row[self.label] = re.sub(r"\s+", " ", "".join(self.text)).strip()
+            self.label = None
+        elif tag == "tr" and self.row:
+            self.rows.append(self.row)
+            self.row = None
+
+    def handle_data(self, data):
+        if self.label:
+            self.text.append(data)
+
+
+DDNS_INTERNAL_URL = E("DDNS_INTERNAL_URL", "")
+
+
+def ddns_live():
+    """What DDNS-Updater shows on its page per record: Success / Failure (the reason) / Up to date, and when."""
+    if not DDNS_INTERNAL_URL or DDNS.get("DDNS_PROVIDER") in ("", "none"):
+        return None
+    try:
+        with urllib.request.urlopen(DDNS_INTERNAL_URL.rstrip("/") + "/", timeout=4) as r:
+            page = r.read(2_000_000).decode("utf-8", "replace")
+    except Exception as e:                       # stopped, starting, or crash-looping on a bad config
+        return {"error": "DDNS-Updater's page is not answering (%s). It may be stopped or restarting; its log has the reason." % e}
+    p = _DDRows()
+    p.feed(page)
+    rows = []
+    for r in p.rows:
+        st = r.get("Update Status", "")
+        rows.append({"domain": r.get("Domain", ""), "owner": r.get("Owner", ""), "provider": r.get("Provider", ""),
+                     "ip_version": r.get("IP Version", ""), "status": st, "current_ip": r.get("Current IP", ""),
+                     "state": "bad" if re.match(r"(Failure|Public IP unknown)", st) else
+                              "ok" if re.match(r"(Success|Up to date)", st) else "busy"})
+    return {"rows": rows}
+
+
 def ddns_status():
-    """Records (from the installer, no secrets), the provider catalogue (from DDNS-Updater's docs) and what
-    DDNS-Updater last did (updates.json)."""
+    """Records (from the installer, no secrets), the provider catalogue (from DDNS-Updater's docs), what
+    DDNS-Updater last did (updates.json) and its live status per record (its own page)."""
     cat = _app_json("ddns-catalog.json", {"providers": {}})
     out = {"config": DDNS, "records": [], "entries": _app_json("ddns-records.json", []),
-           "catalog": {"version": cat.get("version", ""), "providers": cat.get("providers", {})}}
+           "catalog": {"version": cat.get("version", ""), "providers": cat.get("providers", {})},
+           "live": ddns_live()}
     path = os.path.join(DDNS_DIR, "updates.json")
     try:
         with open(path) as f:
@@ -5182,6 +5235,11 @@ def ddns_entry_request(body):
     if op not in ("add", "edit", "remove") or (op != "add" and not re.fullmatch(r"e[0-9a-f]{1,12}", eid)):
         raise APIError("invalid record request")
     req = {"op": op, "id": eid}
+    src = str(body.get("copy_from", "") or "")
+    if src:                                      # clone: blank / "<stored>" secrets are copied from this record
+        if op != "add" or not re.fullmatch(r"e[0-9a-f]{1,12}", src):
+            raise APIError("invalid clone request")
+        req["copy_from"] = src
     if op != "remove" and "json" in body:          # the record as JSON (edited in the browser)
         txt = body.get("json")
         if not isinstance(txt, str) or not 2 <= len(txt) <= 2800:
@@ -5356,7 +5414,7 @@ class Handler(BaseHTTPRequestHandler):
         if p in routes:
             shown = body
             if p == "/api/ddns/entry":           # field values may be tokens/passwords: never logged
-                shown = {k: v for k, v in body.items() if k in ("op", "id", "provider")}
+                shown = {k: v for k, v in body.items() if k in ("op", "id", "provider", "copy_from")}
                 if isinstance(body.get("fields"), dict):
                     shown["fields"] = sorted(body["fields"].keys())
                 if "json" in body:                   # the record as JSON: only its field names
@@ -5397,6 +5455,7 @@ main { padding:18px 20px; max-width:1200px; margin:0 auto } section { display:no
 .k { color:var(--mut); font-size:12px; text-transform:uppercase; letter-spacing:.03em } .v { font-size:18px; font-weight:600; margin-top:4px; word-break:break-all }
 h2 { font-size:14px; margin:20px 0 8px } table { width:100%; border-collapse:collapse; background:var(--card); border:1px solid var(--line); border-radius:10px; overflow:hidden }
 th,td { text-align:left; padding:8px 10px; border-bottom:1px solid var(--line); vertical-align:top } th { color:var(--mut); font-weight:500; font-size:12px } tr:last-child td { border-bottom:0 }
+span.ok { color:var(--ok) }
 .dot { display:inline-block; width:16px; height:16px; border-radius:50%; margin-right:8px; vertical-align:-3px; background:var(--mut) } .dot.ok { background:var(--ok) } .dot.bad { background:var(--bad) }
 .err { color:var(--bad) } .mut { color:var(--mut) } .tag { font-size:11px; padding:1px 6px; border:1px solid var(--line); border-radius:9px; margin-left:4px; color:var(--mut) }
 button.act { border:1px solid var(--line); background:var(--card); color:var(--fg); border-radius:6px; padding:5px 10px; cursor:pointer; font:inherit }
@@ -5654,7 +5713,12 @@ async function loadDD() {
   const d = j.data, c = d.config, cat = d.catalog || {providers: {}}, ents = d.entries || [];
   const provs = Object.keys(cat.providers).sort();
   const status = Object.fromEntries((d.records || []).map(r => [r.name, r]));
-  const now = (d.records || [])[0] || {};
+  const live = d.live, liveRows = (live && live.rows) || [];
+  const liveFor = e => { const f = e.fields || {}, dom = (f.domain || "").toLowerCase();
+    const m = liveRows.filter(r => r.domain.toLowerCase() === dom || (f.host && r.domain.toLowerCase() === (f.host + "." + dom)));
+    return m.find(r => r.provider.toLowerCase().replace(/[^a-z0-9]/g, "").includes(e.provider.replace(/[^a-z0-9]/g, ""))) || m[0]; };
+  const liveIP = ((d.live && d.live.rows) || []).map(r => r.current_ip).find(x => x && x !== "N/A");
+  const now = (d.records || [])[0] || (liveIP ? {ip: liveIP} : {});
   el.innerHTML = `<div class="grid">${card("Mode", esc(c.DDNS_PROVIDER || "none"), c.DDNS_PROVIDER === "records" ? "records edited here or in the installer" : c.DDNS_PROVIDER === "custom" ? "your own config.json" : "DDNS-Updater off")}
     ${card("Records", esc(ents.length))}
     ${card("Current public IP", esc(now.ip || "—"), now.ip ? esc(ago(now.since)) : esc(d.note || ""))}
@@ -5662,11 +5726,14 @@ async function loadDD() {
   ${c.DDNS_URL ? `<div class="row"><span class="mut">DDNS-Updater's own status page:</span> <a href="${esc(c.DDNS_URL)}" target="_blank" rel="noopener">${esc(c.DDNS_URL)}</a></div>` : ""}
   <h2>Records</h2>
   ${c.DDNS_PROVIDER !== "records" ? `<div class="card mut">${c.DDNS_PROVIDER === "custom" ? "Records come from your own config.json." : "DDNS is off."} To edit records here, choose <b>records</b> in the installer: Settings → E.</div>` : `
-  <table><tr><th>Provider</th><th>Domain</th><th>IP version</th><th>Current IP</th><th>Changed</th><th></th></tr>
-  ${ents.map(e => { const f = e.fields || {}, r = status[f.domain] || {}, t = (cat.providers[e.provider] || {}).title || e.provider;
+  ${live && live.error ? `<div class="card"><span class="err">${esc(live.error)}</span></div>` : ""}
+  <table><tr><th>Provider</th><th>Domain</th><th>IP version</th><th>DDNS-Updater status</th><th>Current IP</th><th>Changed</th><th></th></tr>
+  ${ents.map(e => { const f = e.fields || {}, r = status[f.domain] || {}, t = (cat.providers[e.provider] || {}).title || e.provider, L = liveFor(e);
     return `<tr><td>${esc(t)}</td><td><code>${esc(f.domain || f.host || "—")}</code></td><td class="mut">${esc(f.ip_version || "default")}</td>
-    <td>${esc(r.ip || "not updated yet")}</td><td class="mut">${esc(ago(r.since))}</td>
-    <td>${btn("Edit", `data-ed="${esc(e.id)}"`)} ${btn("Remove", `data-rm="${esc(e.id)}"`, true)}</td></tr>`; }).join("") || '<tr><td colspan="6" class="mut">No records yet.</td></tr>'}</table>
+    <td>${L ? `<span class="${L.state === "bad" ? "err" : L.state === "ok" ? "ok" : "mut"}">${esc(L.status)}</span>` : '<span class="mut">not on DDNS-Updater\'s page (yet)</span>'}</td>
+    <td>${esc(r.ip || (L && L.current_ip !== "N/A" && L.current_ip) || "not updated yet")}</td><td class="mut">${esc(ago(r.since))}</td>
+    <td>${btn("Edit", `data-ed="${esc(e.id)}"`)} ${btn("Clone", `data-cl="${esc(e.id)}"`)} ${btn("Remove", `data-rm="${esc(e.id)}"`, true)}</td></tr>`; }).join("") || '<tr><td colspan="7" class="mut">No records yet.</td></tr>'}</table>
+  <div class="mut">Status is what DDNS-Updater shows on its own page; a failure shows its reason. More detail: its log, in the installer (Settings → E → L, or Containers → ddns-updater → logs).</div>
   <div class="row"><select id="ddprov" style="min-width:220px"><option value="">Add a record for…</option>${provs.map(n => `<option value="${esc(n)}">${esc(cat.providers[n].title || n)}</option>`).join("")}</select>
     ${btn("Add record", 'id="ddadd"')} ${btn("Refresh provider list", 'id="ddcat"')}</div>
   <div id="ddform"></div>
@@ -5685,24 +5752,26 @@ async function loadDD() {
     P.fields.map(f => f.name).concat(Object.keys(v).filter(k => !fd[k])).forEach(k => { if (k in v && v[k] !== "") o[k] = v[k] === STORED ? STORED : typed(fd[k], v[k]); });
     return JSON.stringify(o, null, 2);
   };
-  const open = (op, prov, ent, mode) => {
+  const open = (op, prov, ent, mode, clone) => {
     const P = cat.providers[prov]; if (!P) { toast("Unknown provider " + prov, true); return; }
-    DDFORM = {op, provider: prov, id: ent ? ent.id : "", mode: mode || "form"};
+    DDFORM = {op, provider: prov, id: ent && !clone ? ent.id : "", mode: mode || "form", copy_from: clone ? ent.id : ""};
+    const extra = clone ? {copy_from: ent.id} : {};
+    const heading = clone ? "Clone of " + ((ent.fields || {}).domain || "record") + " (" + (P.title || prov) + ")" : (op === "add" ? "New " : "Edit ") + (P.title || prov) + " record";
     const sampleBox = P.sample ? `<details class="mut" style="margin:6px 0"><summary>Example from DDNS-Updater's docs</summary><pre style="white-space:pre-wrap">${esc(JSON.stringify(Object.assign({provider: prov}, P.sample), null, 2))}</pre></details>` : "";
     const modeRow = `<div class="row">${btn("Form", 'id="ddmf"' )} ${btn("Edit as JSON", 'id="ddmj"')}<span class="mut">now: ${DDFORM.mode === "json" ? "JSON" : "form"}</span></div>`;
     if (DDFORM.mode === "json") {
-      $("#ddform").innerHTML = `<div class="card"><b>${op === "add" ? "New" : "Edit"} ${esc(P.title || prov)} record (JSON)</b>${modeRow}${sampleBox}
-        <div class="mut">One record. Secrets: type the value; <code>${esc(STORED)}</code> keeps the one in the vault. A field you delete is removed from the record.</div>
+      $("#ddform").innerHTML = `<div class="card"><b>${esc(heading)} (JSON)</b>${modeRow}${sampleBox}
+        <div class="mut">One record. Secrets: type the value; <code>${esc(STORED)}</code> keeps the one in the vault${clone ? " (copied from the original)" : ""}. A field you delete is removed from the record.${clone ? " Change the domain (or another field) so it differs from the original." : ""}</div>
         <textarea id="ddjson" spellcheck="false" style="width:100%;min-height:220px;font-family:monospace">${esc(asJSON(P, prov, ent))}</textarea>
         <div class="row">${btn(op === "add" ? "Add record" : "Save changes", 'id="ddsave"')} <button class="act" id="ddcancel">Cancel</button></div></div>`;
-      $("#ddmf").onclick = () => open(op, prov, ent, "form"); $("#ddmj").onclick = () => {};
+      $("#ddmf").onclick = () => open(op, prov, ent, "form", clone); $("#ddmj").onclick = () => {};
       $("#ddcancel").onclick = () => { DDFORM = null; loadDD(); };
       $("#ddsave").onclick = () => {
         const txt = $("#ddjson").value; let o;
         try { o = JSON.parse(txt); } catch (e) { toast("Not valid JSON: " + e.message, true); return; }
         if (!o || typeof o !== "object" || Array.isArray(o)) { toast("The JSON must be one object", true); return; }
         if (o.provider !== prov) { toast('"provider" must stay "' + prov + '" (add a new record for another provider)', true); return; }
-        post("/api/ddns/entry", {op, id: DDFORM.id, json: txt}, (op === "add" ? "Add" : "Save") + " this " + (P.title || prov) + " record? DDNS-Updater restarts with it.")
+        post("/api/ddns/entry", Object.assign({op, id: DDFORM.id, json: txt}, extra), (op === "add" ? "Add" : "Save") + " this " + (P.title || prov) + " record? DDNS-Updater restarts with it.")
           .then(r => { if (r && r.ok) { DDFORM = null; loadDD(); } });
       };
       $("#ddform").scrollIntoView({behavior: "smooth", block: "start"});
@@ -5712,17 +5781,17 @@ async function loadDD() {
     const groups = [...new Set(P.fields.filter(f => f.group).map(f => f.group))];
     const inp = f => {
       const id = "ddf_" + f.name, v = cur[f.name] ?? "";
-      if (f.secret) return `<input id="${id}" type="password" autocomplete="new-password" placeholder="${have.has(f.name) ? "stored: leave blank to keep" : f.required ? "required" : "optional"}" style="flex:1">`;
+      if (f.secret) return `<input id="${id}" type="password" autocomplete="new-password" placeholder="${have.has(f.name) ? (clone ? "copied from the original: leave blank to keep" : "stored: leave blank to keep") : f.required ? "required" : "optional"}" style="flex:1">`;
       if (f.type === "bool") return `<select id="${id}"><option value="">default</option><option value="true" ${v === "true" ? "selected" : ""}>true</option><option value="false" ${v === "false" ? "selected" : ""}>false</option></select>`;
       if (f.name === "ip_version") return `<select id="${id}">${["", "ipv4", "ipv6", "ipv4 or ipv6"].map(o => `<option value="${o}" ${v === o ? "selected" : ""}>${o || "default"}</option>`).join("")}</select>`;
       return `<input id="${id}" value="${esc(v)}" placeholder="${esc(f.example ? "e.g. " + f.example : f.required ? "required" : "optional")}" style="flex:1" ${f.type === "int" ? 'inputmode="numeric"' : ""}>`;
     };
-    $("#ddform").innerHTML = `<div class="card"><b>${op === "add" ? "New" : "Edit"} ${esc(P.title || prov)} record</b>${modeRow}${sampleBox}
+    $("#ddform").innerHTML = `<div class="card"><b>${esc(heading)}</b>${modeRow}${sampleBox}
       ${groups.length ? `<div class="mut">Fill in one of: ${groups.map(g => esc(P.fields.filter(f => f.group === g).map(f => f.name).join(" + "))).join(" <b>or</b> ")}</div>` : ""}
       ${P.fields.map(f => `<div class="row" style="align-items:flex-start"><label style="width:170px">${esc(f.name)}${f.required ? ' <span class="err">*</span>' : ""}${f.secret ? ' <span class="tag">secret</span>' : ""}</label>
         <div style="flex:1"><div class="row" style="margin:0">${inp(f)}</div>${f.desc ? `<div class="mut">${esc(f.desc)}</div>` : ""}</div></div>`).join("")}
       <div class="row">${btn(op === "add" ? "Add record" : "Save changes", 'id="ddsave"')} <button class="act" id="ddcancel">Cancel</button></div></div>`;
-    $("#ddmj").onclick = () => open(op, prov, ent, "json"); $("#ddmf").onclick = () => {};
+    $("#ddmj").onclick = () => open(op, prov, ent, "json", clone); $("#ddmf").onclick = () => {};
     $("#ddcancel").onclick = () => { DDFORM = null; loadDD(); };
     $("#ddsave").onclick = () => {
       const fields = {};
@@ -5730,7 +5799,7 @@ async function loadDD() {
       const miss = P.fields.filter(f => f.required && !f.secret && !fields[f.name]).map(f => f.name)
         .concat(P.fields.filter(f => f.required && f.secret && !fields[f.name] && !have.has(f.name)).map(f => f.name));
       if (miss.length) { toast("Required: " + miss.join(", "), true); return; }
-      post("/api/ddns/entry", {op, id: DDFORM.id, provider: prov, fields}, (op === "add" ? "Add" : "Save") + " this " + (P.title || prov) + " record? DDNS-Updater restarts with it.")
+      post("/api/ddns/entry", Object.assign({op, id: DDFORM.id, provider: prov, fields}, extra), (op === "add" ? "Add" : "Save") + " this " + (P.title || prov) + " record? DDNS-Updater restarts with it.")
         .then(r => { if (r && r.ok) { DDFORM = null; loadDD(); } });
     };
     $("#ddform").scrollIntoView({behavior: "smooth", block: "start"});
@@ -5738,6 +5807,7 @@ async function loadDD() {
   const add = $("#ddadd"); if (add) add.onclick = () => { const p = $("#ddprov").value; if (p) open("add", p); else toast("Choose a provider first", true); };
   const cr = $("#ddcat"); if (cr) cr.onclick = () => post("/api/ddns/catalog", {}, "Download DDNS-Updater's provider list again?").then(loadReqs);
   el.querySelectorAll("[data-ed]").forEach(b => b.onclick = () => { const e = ents.find(x => x.id === b.dataset.ed); if (e) open("edit", e.provider, e); });
+  el.querySelectorAll("[data-cl]").forEach(b => b.onclick = () => { const e = ents.find(x => x.id === b.dataset.cl); if (e) open("add", e.provider, e, "form", true); });
   el.querySelectorAll("[data-rm]").forEach(b => b.onclick = () => post("/api/ddns/entry", {op: "remove", id: b.dataset.rm}, "Remove this record? DDNS-Updater stops updating it.").then(loadReqs));
   loadReqs();
 }
@@ -6032,6 +6102,7 @@ ddns_apply_request() {
             SECRET) SECRETS[$k]=$(printf '%s' "$v" | base64 -d) ;;
             DROP)   for v in "${!SECRETS[@]}"; do if [[ "$v" == DDNS_"${k^^}"_* ]]; then unset "SECRETS[$v]"; fi; done ;;
             UNSET)  [[ "$k" =~ ^DDNS_E[0-9A-F]+_[A-Z0-9_]+$ ]] && unset "SECRETS[$k]" ;;
+            COPY)   [[ "$k" =~ ^DDNS_E[0-9A-F]+_[A-Z0-9_]+$ && "$v" =~ ^DDNS_E[0-9A-F]+_[A-Z0-9_]+$ && -n "${SECRETS[$v]:-}" ]] && SECRETS[$k]=${SECRETS[$v]} ;;
         esac
     done < <(tail -n +2 <<<"$out")
     save_secrets >/dev/null
@@ -6128,15 +6199,18 @@ ddns_pick_provider() {   # ddns_pick_provider VAR
 }
 
 # ddns_edit_record PROVIDER [ID] -- prompts every field (from the catalogue) and applies the change
-ddns_edit_record() {
-    local prov=$1 id=${2:-} name req group secret type ex desc cur v fields="" msg
+ddns_edit_record() {   # ddns_edit_record PROVIDER [ID] [CLONE_FROM_ID]
+    local prov=$1 id=${2:-} src=${3:-} name req group secret type ex desc cur v fields="" msg op=add xreq=""
+    [[ -n "$id" ]] && op=edit
+    [[ -n "$src" ]] && { op=add; id=""; xreq=",\"copy_from\":$(json_str "$src")"; }
     while IFS=$'\x1f' read -r -u 3 name req group secret type ex desc cur; do
         [[ -n "$name" ]] || continue
         local tag="optional"; [[ "$req" == 1 ]] && tag="required"; [[ -n "$group" ]] && tag="one of: ${group#alt:}"
         printf '\n  %s%s%s (%s%s)\n' "$B" "$name" "$NC" "$tag" "$([[ "$secret" == 1 ]] && echo ", secret, stored in the vault")"
         [[ -n "$desc" ]] && printf '  %s\n' "$desc" | fold -s -w 110 | sed '2,$s/^/  /'
         if [[ "$secret" == 1 ]]; then
-            [[ "$cur" == SET ]] && log_info "A value is stored; press Enter to keep it."
+            if [[ "$cur" == SET && -n "$src" ]]; then log_info "Copied from the original record; press Enter to keep it."
+            elif [[ "$cur" == SET ]]; then log_info "A value is stored; press Enter to keep it."; fi
             ask_secret v "$name"
         else
             [[ "$name" == ip_version ]] && log_info "ipv4, ipv6 or 'ipv4 or ipv6'"
@@ -6145,8 +6219,8 @@ ddns_edit_record() {
         fi
         [[ "$secret" == 1 && -z "$v" ]] && continue
         fields+="${fields:+,}$(json_str "$name"):$(json_str "$v")"
-    done 3< <(ddns_tool_input | ddns_tool fields "$prov" "$id")
-    if ddns_apply_request "{\"op\":\"$([[ -n "$id" ]] && echo edit || echo add)\",\"id\":$(json_str "$id"),\"provider\":$(json_str "$prov"),\"fields\":{$fields}}"; then
+    done 3< <(ddns_tool_input | ddns_tool fields "$prov" "${src:-$id}")
+    if ddns_apply_request "{\"op\":\"$op\",\"id\":$(json_str "$id"),\"provider\":$(json_str "$prov"),\"fields\":{$fields}$xreq}"; then
         log_ok "DDNS record saved ($prov); Save + apply to use it"
     else
         log_warn "Not saved: $DDNS_MSG"
@@ -6155,22 +6229,24 @@ ddns_edit_record() {
 
 # ddns_edit_json PROVIDER [ID] -- the record as JSON in an editor (the provider's sample for a new one); secrets
 #   show as "<stored>" (keep). The file lives in /dev/shm (RAM, mode 600) while open and is removed afterwards.
-ddns_edit_json() {
-    local prov=$1 id=${2:-} f dir=/dev/shm ed op=add
+ddns_edit_json() {   # ddns_edit_json PROVIDER [ID] [CLONE_FROM_ID]
+    local prov=$1 id=${2:-} src=${3:-} f dir=/dev/shm ed op=add xreq=""
     [[ -n "$id" ]] && op=edit
+    [[ -n "$src" ]] && { op=add; id=""; xreq=",\"copy_from\":$(json_str "$src")"; }
     [[ -d "$dir" && -w "$dir" ]] || dir=${TMPDIR:-/tmp}
     f=$(umask 077; mktemp -p "$dir" ddns-XXXXXX.json)
-    if ! ddns_tool_input | ddns_tool sample "$prov" "$id" >"$f" 2>/dev/null; then
+    if ! ddns_tool_input | ddns_tool sample "$prov" "${src:-$id}" >"$f" 2>/dev/null; then
         rm -f "$f"; log_warn "No sample for $prov (refresh the provider list: P)"; return 1
     fi
     ed=${VISUAL:-${EDITOR:-}}
     if [[ -z "$ed" ]]; then for ed in nano vim vi; do command -v "$ed" >/dev/null && break; done; fi
+    [[ -n "$src" ]] && log_info "This is a copy of the record: change the domain (or host). \"<stored>\" secrets are copied from the original."
     log_info "Edit the record, save and close the editor. Secrets: replace the value; \"<stored>\" keeps the stored one;"
     log_info "a field you delete is removed from the record."
     while :; do
         # shellcheck disable=SC2086  # EDITOR may carry options (e.g. "code --wait")
         $ed "$f" </dev/tty >/dev/tty 2>&1 || true
-        if ddns_apply_request "{\"op\":\"$op\",\"id\":$(json_str "$id"),\"json_b64\":\"$(base64 -w0 <"$f")\"}"; then
+        if ddns_apply_request "{\"op\":\"$op\",\"id\":$(json_str "$id"),\"json_b64\":\"$(base64 -w0 <"$f")\"$xreq}"; then
             log_ok "DDNS record saved ($prov); Save + apply to use it"; break
         fi
         log_warn "Not saved: $DDNS_MSG"
@@ -6181,26 +6257,46 @@ ddns_edit_json() {
 }
 
 # ddns_edit_choose PROVIDER [ID] -- show the provider's sample config, then edit with the form or as JSON
-ddns_edit_choose() {
-    local prov=$1 id=${2:-} how
-    printf '\n  %s example (from DDNS-Updater'"'"'s docs):\n' "$prov"
-    ddns_tool_input | ddns_tool sample "$prov" 2>/dev/null | sed 's/^/    /' || true
+ddns_edit_choose() {   # ddns_edit_choose PROVIDER [ID] [CLONE_FROM_ID]
+    local prov=$1 id=${2:-} src=${3:-} how
+    if [[ -z "$src" ]]; then
+        printf '\n  %s example (from DDNS-Updater'"'"'s docs):\n' "$prov"
+        ddns_tool_input | ddns_tool sample "$prov" 2>/dev/null | sed 's/^/    /' || true
+    else
+        log_info "Clone: the new record starts as a copy (secrets included); change the domain or host."
+    fi
     read -rp "  F) Fill in a form (one field at a time)   J) Edit as JSON   Enter = form: " how || how=""
     case "${how,,}" in
-        j) ddns_edit_json "$prov" "$id" ;;
-        *) ddns_edit_record "$prov" "$id" ;;
+        j) ddns_edit_json "$prov" "$id" "$src" ;;
+        *) ddns_edit_record "$prov" "$id" "$src" ;;
     esac
 }
 
-ddns_list_records() {   # numbered table; prints the ids in order to fd 3 when open
-    local i=0 id prov dom ipv sec
-    printf '\n   %3s  %-14s %-36s %-12s %s\n' "#" "Provider" "Domain" "IP version" "Secrets"
-    while IFS=$'\x1f' read -r id prov dom ipv sec; do
+# ddns_live -- DDNS-Updater's own page (published port on this host), one line per record: domain US status US state
+ddns_live() {
+    local port; port=$(env_get "$FOLDER_FOR_YAML/.env" WEBUI_PORT_DDNS_UPDATER 2>/dev/null) || port=""
+    [[ "$port" =~ ^[0-9]+$ ]] || return 0
+    docker ps -q --filter 'name=^ddns-updater$' --filter status=running 2>/dev/null | grep -q . || return 0
+    ddns_tool live "http://127.0.0.1:$port" 2>/dev/null | grep -v '^ERROR' || true
+}
+ddns_list_records() {   # numbered table with DDNS-Updater's live status
+    local i=0 id prov dom ipv st live="" c
+    [[ -n "${FOLDER_FOR_YAML:-}" ]] && live=$(ddns_live)
+    printf '\n   %3s  %-14s %-34s %-12s %s\n' "#" "Provider" "Domain" "IP version" "DDNS-Updater status"
+    while IFS=$'\x1f' read -r id prov dom ipv _; do
         [[ -n "$id" ]] || continue
         i=$((i + 1))
-        printf '   %3d  %-14s %-36s %-12s %s\n' "$i" "$prov" "$dom" "${ipv:-default}" "${sec:-none}"
+        st=$(awk -F'\037' -v d="${dom,,}" 'tolower($1) == d {print $2 "\037" $3; exit}' <<<"$live")
+        c=""; case "${st##*$'\x1f'}" in bad) c=$R ;; ok) c=$G ;; esac
+        st=${st%$'\x1f'*}; [[ -n "$live" ]] || st="(DDNS-Updater not running)"
+        printf '   %3d  %-14s %-34s %-12s %s%s%s\n' "$i" "$prov" "$dom" "${ipv:-default}" "$c" "${st:-not on its page yet}" "$NC"
     done < <(ddns_tool_input | ddns_tool table)
     (( i )) || printf '   (no records yet)\n'
+}
+ddns_show_log() {
+    if ! docker ps -aq --filter 'name=^ddns-updater$' 2>/dev/null | grep -q .; then log_warn "There is no ddns-updater container (Save + apply first)."; return 0; fi
+    log_info "DDNS-Updater's log (last 60 lines; a failed update shows the provider's answer here):"
+    docker logs --tail 60 --timestamps ddns-updater 2>&1 | sed 's/^/    /' || true
 }
 ddns_record_id() { ddns_tool_input | ddns_tool table | sed -n "${1}p" | cut -d$'\x1f' -f1; }
 
@@ -6220,10 +6316,13 @@ cfg_ddns() {
             while :; do
                 printf '\n  Provider list: %s\n' "$(ddns_catalog_info)"
                 ddns_list_records
-                printf '\n   A) Add a record   E) Edit   R) Remove   P) Refresh the provider list   Enter = done\n'
+                printf '\n   A) Add a record   C) Clone   E) Edit   R) Remove   L) DDNS-Updater log   P) Refresh the provider list   Enter = done\n'
                 read -rp "  Choice: " ch || ch=""
                 case "${ch,,}" in
                     a) ddns_pick_provider prov && ddns_edit_choose "$prov" ;;
+                    c) read -rp "  Record number to clone: " n || n=""; id=$([[ "$n" =~ ^[0-9]+$ ]] && ddns_record_id "$n")
+                       [[ -n "$id" ]] && ddns_edit_choose "$(ddns_tool_input | ddns_tool table | sed -n "${n}p" | cut -d$'\x1f' -f2)" "" "$id" || log_warn "No record $n" ;;
+                    l) ddns_show_log ;;
                     e) read -rp "  Record number: " n || n=""; id=$([[ "$n" =~ ^[0-9]+$ ]] && ddns_record_id "$n")
                        [[ -n "$id" ]] && ddns_edit_choose "$(ddns_tool_input | ddns_tool table | sed -n "${n}p" | cut -d$'\x1f' -f2)" "$id" || log_warn "No record $n" ;;
                     r) read -rp "  Record number: " n || n=""; id=$([[ "$n" =~ ^[0-9]+$ ]] && ddns_record_id "$n")
@@ -6255,13 +6354,17 @@ DDNS_TOOL_PY=$(cat <<'PYDDNS'
   render                      stdin {"catalog","entries"} -> CONFIG JSON for DDNS-Updater (secrets as ${MS_DDNS_..})
   check                       stdin {"catalog","entries"} -> one problem per line
   request                     stdin {"catalog","entries","request"} -> line 1: entries JSON; then SECRET<TAB>key<TAB>b64,
-                              DROP<TAB>id (all secrets of a removed record), UNSET<TAB>key (one secret no longer used).
-                              request: {op, id, provider, fields} (form) or {op, id, json | json_b64} (one record as JSON)
+                              DROP<TAB>id (all secrets of a removed record), UNSET<TAB>key (one secret no longer used),
+                              COPY<TAB>newkey<TAB>srckey (clone: the vault copies a secret).
+                              request: {op, id, provider, fields} (form) or {op, id, json | json_b64} (one record as JSON);
+                              add + copy_from=ID clones: a blank / "<stored>" secret is copied from that record
+  live URL                    DDNS-Updater's page -> domain<US>status<US>state(ok|bad|busy) per record
   sample PROV [ID]            stdin {"catalog","entries"} -> the record as editable JSON (a new one: the provider's example
                               from its docs page; an existing one: its values, secrets shown as "<stored>")
   list | table | fields PROV [ID]   stdin {"catalog","entries"} -> lines for the installer menu, fields split by \x1f
 """
 import base64, json, os, re, secrets, sys, urllib.request
+from html.parser import HTMLParser
 
 REPO = "qdm12/ddns-updater"
 SECRET_RE = re.compile(r"(token|password|passwd|secret|credential|(^|_)key$|^key$|apikey|api_key|_key_|^private)", re.I)
@@ -6518,21 +6621,30 @@ def json_to_request(cat, entries, req):
         fields[k] = str(v).lower() if isinstance(v, bool) else str(v) if k in fdef or secret else v
     return prov, fields, keep
 
+IDENT = ("domain", "host", "hostname", "owner")       # what makes two records of one provider the same record
+
 def apply_request(cat, entries, req):
     """add | edit | remove one entry; secrets returned separately (never kept in the entries).
-    Returns (entries, new_secrets, dropped_ids, unset_keys)."""
+    Returns (entries, new_secrets, dropped_ids, unset_keys, copies[(newkey, srckey)])."""
     act, eid = req.get("op"), req.get("id") or ""
-    new_secrets, unset = {}, []
+    new_secrets, unset, copies = {}, [], []
     if act == "remove":
         if not any(e["id"] == eid for e in entries):
             raise ValueError("no record %r" % eid)
-        return [e for e in entries if e["id"] != eid], new_secrets, [eid], unset   # DROP <id>: its vault entries go
+        return [e for e in entries if e["id"] != eid], new_secrets, [eid], unset, copies   # DROP <id>: its vault entries go
     as_json = "json" in req or "json_b64" in req
     keep = []
     if as_json:
         prov, given, keep = json_to_request(cat, entries, req)
     else:
         prov, given = req.get("provider", ""), (req.get("fields") or {})
+    src = None
+    if req.get("copy_from"):
+        src = next((e for e in entries if e["id"] == req["copy_from"]), None)
+        if act != "add" or not src:
+            raise ValueError("nothing to clone: no record %r" % req["copy_from"])
+        if src["provider"] != prov:
+            raise ValueError("a clone keeps the provider (%s)" % src["provider"])
     if prov not in cat["providers"]:
         raise ValueError("unknown provider %r" % prov)
     fdef = {f["name"]: f for f in cat["providers"][prov]["fields"]}
@@ -6549,6 +6661,14 @@ def apply_request(cat, entries, req):
             raise ValueError("the provider of a record can't change; remove it and add a new one")
     else:
         raise ValueError("unknown operation %r" % act)
+    if src:                            # clone: secrets left as "<stored>" (JSON) or blank (form) come from the original
+        if as_json:
+            blank = [k for k in src.get("secret_fields") or [] if k in keep]
+        else:
+            blank = [k for k in src.get("secret_fields") or [] if str(given.get(k, "")).strip() == ""]
+        for k in blank:
+            copies.append((secret_key(entry["id"], k), secret_key(src["id"], k)))
+            entry["secret_fields"].append(k)        # (JSON: they stay in keep, so they are not unset below)
     if as_json:                        # the JSON is the whole record: what it leaves out is gone
         for k in keep:
             if k not in entry["secret_fields"]:
@@ -6584,10 +6704,54 @@ def apply_request(cat, entries, req):
     probs = check(cat, [entry])
     if probs:
         raise ValueError("; ".join(probs))
-    return entries, new_secrets, [], unset
+    ident = lambda e: (e["provider"],) + tuple(str((e.get("fields") or {}).get(k, "")).lower() for k in IDENT)
+    if any(o is not entry and ident(o) == ident(entry) for o in entries):
+        raise ValueError("a %s record for %s already exists; change the domain (or host) first"
+                         % (prov, (entry.get("fields") or {}).get("domain", "?")))
+    return entries, new_secrets, [], unset, copies
+
+class DDRows(HTMLParser):
+    """DDNS-Updater's own page: one <tr> per record, cells marked data-label (Domain, Update Status, ...)."""
+    def __init__(self):
+        super().__init__()
+        self.rows, self.row, self.label, self.text = [], None, None, []
+    def handle_starttag(self, tag, attrs):
+        if tag == "tr":
+            self.row = {}
+        elif tag == "td" and self.row is not None:
+            self.label, self.text = dict(attrs).get("data-label", ""), []
+    def handle_endtag(self, tag):
+        if tag == "td" and self.row is not None and self.label:
+            self.row[self.label] = re.sub(r"\s+", " ", "".join(self.text)).strip()
+            self.label = None
+        elif tag == "tr" and self.row:
+            self.rows.append(self.row)
+            self.row = None
+    def handle_data(self, data):
+        if self.label:
+            self.text.append(data)
+
+def live(url):
+    if not url.endswith(".html"):                      # (a saved page: the self-test)
+        url = url.rstrip("/") + "/"
+    with urllib.request.urlopen(url, timeout=4) as r:
+        page = r.read(2000000).decode("utf-8", "replace")
+    p = DDRows()
+    p.feed(page)
+    for r in p.rows:
+        st = r.get("Update Status", "")
+        state = "bad" if re.match(r"(Failure|Public IP unknown)", st) else "ok" if re.match(r"(Success|Up to date)", st) else "busy"
+        print(US.join([r.get("Domain", ""), st, state, r.get("Provider", "")]))
 
 def main():
     cmd = sys.argv[1] if len(sys.argv) > 1 else ""
+    if cmd == "live":
+        try:
+            live(sys.argv[2])
+        except Exception as e:
+            print("ERROR\t%s" % e)
+            sys.exit(3)
+        return
     if cmd == "catalog":
         print(json.dumps(catalog(sys.argv[2] if len(sys.argv) > 2 else "latest", sys.argv[3] if len(sys.argv) > 3 else None)))
         return
@@ -6615,7 +6779,7 @@ def main():
                              f["type"], f.get("example", ""), f.get("desc", "").replace("\t", " "), cur]))
     elif cmd == "request":
         try:
-            ents, sec, dropped, unset = apply_request(cat, entries, doc.get("request") or {})
+            ents, sec, dropped, unset, copies = apply_request(cat, entries, doc.get("request") or {})
         except (ValueError, KeyError, TypeError) as e:
             print("ERROR\t%s" % str(e).replace("\n", " "))
             sys.exit(3)
@@ -6626,6 +6790,8 @@ def main():
             print("DROP\t%s\t-" % rid)
         for k in unset:
             print("UNSET\t%s\t-" % k)
+        for new, old in copies:
+            print("COPY\t%s\t%s" % (new, old))
     elif cmd == "sample":
         try:
             print(json.dumps(sample(cat, entries, sys.argv[2], sys.argv[3] if len(sys.argv) > 3 else ""), indent=2))
@@ -6633,7 +6799,7 @@ def main():
             print(e, file=sys.stderr)
             sys.exit(3)
     else:
-        sys.exit("usage: catalog VERSION [DOCS_DIR] | render | check | request | sample PROV [ID]")
+        sys.exit("usage: catalog VERSION [DOCS_DIR] | render | check | request | sample PROV [ID] | live URL")
 
 if __name__ == "__main__":
     main()
@@ -8878,6 +9044,7 @@ FIX
     st "DDNS records (any provider)"       '( command -v python3 >/dev/null || exit 0; st_prep internet jellyfin tailscale core; MS_CONF_DIR=$t/dd; MS_STATE_DIR=$t/dd; DDNS_RECORDS_FILE=$t/dd/ddns-records.json; FOLDER_FOR_DATA=$t/dd/none; save_secrets() { :; }; save_config() { :; }; ddns_tool catalog test $t/dd/docs >$t/dd/ddns-catalog.json && grep -q "\"duckdns\"" $t/dd/ddns-catalog.json && CFG[DDNS_PROVIDER]=cloudflare && CFG[DDNS_RECORDS]="example.org,*.example.org" && CFG[DDNS_CF_ZONE_ID]=0123456789abcdef0123456789abcdef && SECRETS[CLOUDFLARE_DNS_API_TOKEN]="cf\"tok" && ddns_migrate_legacy >/dev/null && [[ "${CFG[DDNS_PROVIDER]}" == records && $(ddns_record_count) == 2 ]] && [[ -z "$(ddns_tool_input | ddns_tool check)" ]] && ddns_apply_request "{\"op\":\"add\",\"provider\":\"duckdns\",\"fields\":{\"domain\":\"a\$b.duckdns.org\",\"token\":\"dk1\"}}" && [[ $(ddns_record_count) == 3 ]] && [[ "$(printf "%s\n" "${!SECRETS[@]}" | grep -c "^DDNS_E.*_TOKEN$")" == 3 ]] && ! ddns_apply_request "{\"op\":\"add\",\"provider\":\"duckdns\",\"fields\":{\"domain\":\"x.duckdns.org\"}}" >/dev/null && svc_enabled() { [[ "$1" == ddns-updater || "$1" == traefik ]]; } && ddns_render && [[ "$DDNS_CONFIG_RENDERED" == *"\"proxied\":false"* && "$DDNS_CONFIG_RENDERED" == *"\"ttl\":1"* ]] && y=$(ddns_config_yaml_value) && [[ "$y" == *"a\$\$b.duckdns.org"* && "$y" == *"\${MS_DDNS_E"*"_TOKEN:?err}"* && "$y" != *"\$\${MS_DDNS"* ]] && ( ddns_export_secrets; env | grep -q "^MS_DDNS_E[0-9A-F]*_TOKEN=cf\\\\\"tok$" ) && id=$(ddns_record_id 3) && ddns_apply_request "{\"op\":\"remove\",\"id\":\"$id\"}" && [[ $(ddns_record_count) == 2 ]] && [[ -z "$(printf "%s\n" "${!SECRETS[@]}" | grep "^DDNS_${id^^}_")" ]] )'
     st "DDNS JSON editing + board editor"  '( command -v python3 >/dev/null || exit 0; st_prep internet jellyfin tailscale core; MS_CONF_DIR=$t/dj; MS_STATE_DIR=$t/dj; mkdir -p $t/dj; DDNS_RECORDS_FILE=$t/dj/ddns-records.json; FOLDER_FOR_DATA=$t/dj/none; save_secrets() { :; }; save_config() { :; }; ddns_tool catalog test $t/dd/docs >$t/dj/ddns-catalog.json && [[ "$(ddns_tool_input | ddns_tool sample cloudflare)" == *"\"token\": \"yourtoken\""* ]] && b() { printf "%s" "$1" | base64 -w0; } && ! ddns_apply_request "{\"op\":\"add\",\"id\":\"\",\"json_b64\":\"$(b "{\"provider\":\"cloudflare\",\"zone_identifier\":\"z\",\"domain\":\"j.example.org\",\"ttl\":1,\"token\":\"yourtoken\"}")\"}" && ddns_apply_request "{\"op\":\"add\",\"id\":\"\",\"json_b64\":\"$(b "{\"provider\":\"cloudflare\",\"zone_identifier\":\"z\",\"domain\":\"j.example.org\",\"ttl\":1,\"token\":\"t\$1\",\"email\":\"a@b.c\",\"key\":\"k1\"}")\"}" && id=$(ddns_record_id 1) && [[ "${SECRETS[DDNS_${id^^}_TOKEN]}" == "t\$1" && "${SECRETS[DDNS_${id^^}_KEY]}" == k1 ]] && [[ "$(ddns_tool_input | ddns_tool sample cloudflare "$id")" == *"\"token\": \"<stored>\""* ]] && ddns_apply_request "{\"op\":\"edit\",\"id\":\"$id\",\"json_b64\":\"$(b "{\"provider\":\"cloudflare\",\"zone_identifier\":\"z\",\"domain\":\"k.example.org\",\"ttl\":1,\"token\":\"<stored>\"}")\"}" && [[ "${SECRETS[DDNS_${id^^}_TOKEN]}" == "t\$1" && -z "${SECRETS[DDNS_${id^^}_KEY]:-}" ]] && grep -q "k.example.org" $t/dj/ddns-records.json && ! grep -q "t\\\$1" $t/dj/ddns-records.json && render_statusboard_app | grep -q "/api/ddns/entry" && render_statusboard_html | grep -q "ddmj" )'
     st "DDNS form prompts read the keyboard" '( command -v python3 >/dev/null || exit 0; st_prep internet jellyfin tailscale core; MS_CONF_DIR=$t/df; MS_STATE_DIR=$t/df; mkdir -p $t/df; DDNS_RECORDS_FILE=$t/df/ddns-records.json; FOLDER_FOR_DATA=$t/df/none; save_secrets() { :; }; save_config() { :; }; is_tty() { true; }; ASSUME_YES=0; ddns_tool catalog test $t/dd/docs >$t/df/ddns-catalog.json && grep -q "\"schema\": $DDNS_CATALOG_SCHEMA," $t/df/ddns-catalog.json && [[ "$(ddns_tool_input | ddns_tool fields opendns | awk -F"\037" "{printf \"%s=%s \", \$1, \$2}")" == "domain=1 username=1 password=1 hostname=0 ip_version=0 " ]] && ddns_edit_record opendns >/dev/null 2>&1 < <(printf "h.example.com\nmatt\np\$w\np\$w\n\n\n") && id=$(ddns_record_id 1) && grep -q "\"domain\": \"h.example.com\", \"username\": \"matt\"" $t/df/ddns-records.json && [[ "${SECRETS[DDNS_${id^^}_PASSWORD]}" == "p\$w" ]] )'
+    st "DDNS clone + live status"          '( command -v python3 >/dev/null || exit 0; st_prep internet jellyfin tailscale core; MS_CONF_DIR=$t/dc; MS_STATE_DIR=$t/dc; mkdir -p $t/dc; DDNS_RECORDS_FILE=$t/dc/ddns-records.json; FOLDER_FOR_DATA=$t/dc/none; save_secrets() { :; }; save_config() { :; }; ddns_tool catalog test $t/dd/docs >$t/dc/ddns-catalog.json && ddns_apply_request "{\"op\":\"add\",\"provider\":\"duckdns\",\"fields\":{\"domain\":\"a.duckdns.org\",\"token\":\"t\$1\"}}" && a=$(ddns_record_id 1) && ddns_apply_request "{\"op\":\"add\",\"copy_from\":\"$a\",\"provider\":\"duckdns\",\"fields\":{\"domain\":\"b.duckdns.org\"}}" && b=$(ddns_record_id 2) && [[ "$b" != "$a" && "${SECRETS[DDNS_${b^^}_TOKEN]}" == "t\$1" ]] && ! ddns_apply_request "{\"op\":\"add\",\"copy_from\":\"$a\",\"provider\":\"duckdns\",\"fields\":{\"domain\":\"A.duckdns.org\"}}" && [[ "$DDNS_MSG" == *"already exists"* ]] && ddns_apply_request "{\"op\":\"remove\",\"id\":\"$a\"}" && [[ "${SECRETS[DDNS_${b^^}_TOKEN]}" == "t\$1" && -z "${SECRETS[DDNS_${a^^}_TOKEN]:-}" ]] && mkdir -p $t/dc/www && printf "%s\n" "<table><tr><th>Domain</th></tr><tr><td data-label=\"Domain\"><a href=\"http://b.duckdns.org\">b.duckdns.org</a></td><td data-label=\"Owner\">@</td><td data-label=\"Provider\"><a href=\"https://www.duckdns.org/\">DuckDNS</a></td><td data-label=\"IP Version\">ipv4</td><td data-label=\"Update Status\"><span class=\"error\">Failure</span> (bad token), 3m0s ago</td><td data-label=\"Current IP\">N/A</td></tr></table>" >$t/dc/www/index.html && l=$(ddns_tool live "file://$t/dc/www/index.html") && [[ "$l" == "b.duckdns.org"$'"'"'\x1f'"'"'"Failure (bad token), 3m0s ago"$'"'"'\x1f'"'"'"bad"$'"'"'\x1f'"'"'"DuckDNS" ]] && render_statusboard_app | grep -q "DDNS_INTERNAL_URL" && render_statusboard_html | grep -q "data-cl" )'
     st "WireGuard addresses + endpoint reset" '( [[ "$(wg_addresses_usable "10.2.0.2/32,2a07:b944::2:2/128")" == 10.2.0.2/32 && "$(wg_addresses_usable "10.64.1.2/32")" == 10.64.1.2/32 && "$(wg_addresses_usable "fd00::2/128")" == fd00::2/128 ]] && CFG[VPN_SERVICE_PROVIDER]=protonvpn CFG[VPN_ENDPOINT_IP]=1.2.3.4 CFG[VPN_ENDPOINT_PORT]=51820 CFG[WIREGUARD_PUBLIC_KEY]=x && vpn_normalize && [[ "${CFG[VPN_ENDPOINT_IP]}" == 1.2.3.4 && -z "$(vpn_wg_pubkey_env)" ]] && CFG[VPN_SERVICE_PROVIDER]=custom && [[ "$(vpn_wg_pubkey_env)" == x ]] && CFG[VPN_SERVICE_PROVIDER]=custom && CFG[VPN_TYPE]=wireguard && h=$(vpn_line_hints "ERROR VPN settings: provider settings: server selection: Wireguard server selection settings: endpoint IP is not set") && [[ "$h" == *"import your wg0.conf"* ]] && CFG[VPN_SERVICE_PROVIDER]=mullvad && h=$(vpn_line_hints "ERROR ... endpoint IP is not set") && [[ "$h" == *"must be blank"* ]] )'
     st "Gluetun server-list updater patch"  '( st_prep internet jellyfin tailscale core; CFG[VPN_SERVICE_PROVIDER]=mullvad; CFG[VPN_SERVERS_UPDATE_PERIOD]=480h; o=$(render_override "$t/y/docker-compose.yaml"); [[ "$o" == *"UPDATER_PERIOD=480h"* && "$o" != *PROTONVPN* ]] && CFG[VPN_SERVICE_PROVIDER]=protonvpn && o=$(render_override "$t/y/docker-compose.yaml") && [[ "$o" != *UPDATER_PERIOD* ]] && CFG[VPN_UPDATER_PROTON_EMAIL]=me@example.org && o=$(render_override "$t/y/docker-compose.yaml") && [[ "$o" == *"UPDATER_PROTONVPN_EMAIL=me@example.org"* && "$o" == *"UPDATER_PROTONVPN_PASSWORD=\${UPDATER_PROTONVPN_PASSWORD:-}"* ]] && CFG[VPN_SERVERS_UPDATE_PERIOD]=off && o=$(render_override "$t/y/docker-compose.yaml") && [[ "$o" != *UPDATER_PERIOD* && "$o" != *UPDATER_PROTONVPN* ]] && validate_key VPN_SERVERS_UPDATE_PERIOD 480h && ! validate_key VPN_SERVERS_UPDATE_PERIOD 15d && validate_key SERVER_COUNTRIES "Switzerland,Netherlands" && ! validate_key SERVER_CITIES "a=b" )'
     st "portable backup crypto round-trip"  '( printf "secret data\n" | portable_encrypt "correct horse battery" >"$t/b.msbak" && is_portable_backup "$t/b.msbak" && [[ "$(portable_decrypt "$t/b.msbak" "correct horse battery")" == "secret data" ]] && ! portable_decrypt "$t/b.msbak" "wrong passphrase!!" >/dev/null 2>&1 && ! grep -q "secret data" "$t/b.msbak" )'
