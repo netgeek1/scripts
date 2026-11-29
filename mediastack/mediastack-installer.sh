@@ -20,7 +20,7 @@
 set -Eeuo pipefail
 umask 022
 
-readonly SCRIPT_VERSION="3.11.0"
+readonly SCRIPT_VERSION="3.11.1"
 readonly SCRIPT_NAME="mediastack-installer"
 SCRIPT_PATH="$(readlink -f "${BASH_SOURCE[0]}")"
 readonly SCRIPT_PATH
@@ -5737,7 +5737,7 @@ async function loadDD() {
   <div class="row"><select id="ddprov" style="min-width:220px"><option value="">Add a record for…</option>${provs.map(n => `<option value="${esc(n)}">${esc(cat.providers[n].title || n)}</option>`).join("")}</select>
     ${btn("Add record", 'id="ddadd"')} ${btn("Refresh provider list", 'id="ddcat"')}</div>
   <div id="ddform"></div>
-  <div class="mut">Changes are applied by the installer on the host (DDNS-Updater is recreated). Tokens and passwords go into the installer's vault.</div>`}
+  <div class="mut">Changes are applied by the installer on the host: only DDNS-Updater is recreated, nothing else restarts. Tokens and passwords go into the installer's vault.</div>`}
   <h2>Recent change requests</h2><div class="reqs mut">…</div>`;
   const STORED = "<stored>";
   const typed = (f, v) => f && f.type === "int" && /^-?\d+$/.test(v) ? Number(v) : f && f.type === "bool" && /^(true|false)$/.test(v) ? v === "true" : v;
@@ -5970,10 +5970,9 @@ process_requests() {
                 if [[ "$v" != \{* ]] || ! ddns_apply_request "$v"; then
                     req_result "$dir/$id.res" error "Not saved: ${DDNS_MSG:-not a valid request}" "$action"; rm -f "$dir/$id.run"; continue
                 fi
-                ( stack_apply nopull ) >>"$LOG_FILE" 2>&1 || rc=$?
                 msg=saved; [[ "$v" =~ \"op\"[[:space:]]*:[[:space:]]*\"remove\" ]] && msg=removed
-                if (( rc == 0 )); then req_result "$dir/$id.res" ok "DDNS record $msg; DDNS-Updater recreated." "$action"
-                else req_result "$dir/$id.res" error "Saved, but Apply failed (rc=$rc); see $LOG_FILE on the host." "$action"; fi ;;
+                if ddns_apply >>"$LOG_FILE" 2>&1; then req_result "$dir/$id.res" ok "DDNS record $msg; DDNS-Updater recreated (nothing else restarted)." "$action"
+                else req_result "$dir/$id.res" error "DDNS record $msg, but DDNS-Updater was not updated: ${DDNS_MSG:-see $LOG_FILE on the host}." "$action"; fi ;;
             ddns_catalog)
                 if ddns_catalog_refresh quiet >>"$LOG_FILE" 2>&1; then req_result "$dir/$id.res" ok "Provider list updated: $(ddns_catalog_info)." "$action"
                 else req_result "$dir/$id.res" error "Could not download the provider list (no internet, or GitHub's API limit)." "$action"; fi ;;
@@ -6058,6 +6057,27 @@ ddns_publish_board() {
     [[ -n "${FOLDER_FOR_DATA:-}" && -d "$d" ]] && ! (( DRY_RUN )) || return 0
     [[ -s "$(ddns_catalog_file)" ]] && install -m 644 "$(ddns_catalog_file)" "$d/ddns-catalog.json"
     ddns_records_json >"$d/ddns-records.json"; chmod 644 "$d/ddns-records.json"
+}
+
+# ddns_apply -- DDNS records changed: rewrite DDNS-Updater's CONFIG in the managed override and recreate only that
+#   container (no full Apply: nothing else is pulled, restarted or re-synced). rc 1 with the reason in DDNS_MSG.
+ddns_apply() {
+    DDNS_MSG=""
+    require_config; resolve_runtime; load_secrets
+    if [[ "${CFG[DDNS_PROVIDER]}" != records ]] || ! svc_enabled ddns-updater; then
+        DDNS_MSG="DDNS-Updater is not on in this setup; run Save + apply"; return 1
+    fi
+    (( DRY_RUN )) && { log_info "[dry-run] would update DDNS-Updater's records and recreate it"; return 0; }
+    docker_up || { DDNS_MSG="Docker is not running"; return 1; }
+    ddns_render
+    [[ -n "$DDNS_CONFIG_RENDERED" ]] || log_warn "DDNS: no records to send; DDNS-Updater starts with none."
+    write_override
+    ddns_publish_board
+    compose_run config --quiet >/dev/null 2>&1 || { DDNS_MSG="docker compose config failed (run Apply for details)"; return 1; }
+    if ! compose_run up -d --no-deps ddns-updater >>"${LOG_FILE:-/dev/null}" 2>&1; then
+        DDNS_MSG="DDNS-Updater could not be started (Settings -> E -> L shows its log)"; return 1
+    fi
+    log_ok "DDNS-Updater updated with $(ddns_record_count) record(s); no other container was touched"
 }
 
 # ddns_catalog_refresh [quiet] -- download DDNS-Updater's provider docs and build the catalogue
@@ -6221,7 +6241,7 @@ ddns_edit_record() {   # ddns_edit_record PROVIDER [ID] [CLONE_FROM_ID]
         fields+="${fields:+,}$(json_str "$name"):$(json_str "$v")"
     done 3< <(ddns_tool_input | ddns_tool fields "$prov" "${src:-$id}")
     if ddns_apply_request "{\"op\":\"$op\",\"id\":$(json_str "$id"),\"provider\":$(json_str "$prov"),\"fields\":{$fields}$xreq}"; then
-        log_ok "DDNS record saved ($prov); Save + apply to use it"
+        log_ok "DDNS record saved ($prov)"
     else
         log_warn "Not saved: $DDNS_MSG"
     fi
@@ -6247,7 +6267,7 @@ ddns_edit_json() {   # ddns_edit_json PROVIDER [ID] [CLONE_FROM_ID]
         # shellcheck disable=SC2086  # EDITOR may carry options (e.g. "code --wait")
         $ed "$f" </dev/tty >/dev/tty 2>&1 || true
         if ddns_apply_request "{\"op\":\"$op\",\"id\":$(json_str "$id"),\"json_b64\":\"$(base64 -w0 <"$f")\"$xreq}"; then
-            log_ok "DDNS record saved ($prov); Save + apply to use it"; break
+            log_ok "DDNS record saved ($prov)"; break
         fi
         log_warn "Not saved: $DDNS_MSG"
         confirm "Edit it again?" y || break
@@ -6312,7 +6332,7 @@ cfg_ddns() {
             [[ -f "$SECRETS_FILE" ]] && load_secrets || SECRETS_LOADED=1
             [[ -n "${FOLDER_FOR_DATA:-}" ]] || resolve_runtime
             ddns_catalog_ensure || true
-            local ch n id prov
+            local ch n id prov before; before=$(ddns_records_json)
             while :; do
                 printf '\n  Provider list: %s\n' "$(ddns_catalog_info)"
                 ddns_list_records
@@ -6327,13 +6347,18 @@ cfg_ddns() {
                        [[ -n "$id" ]] && ddns_edit_choose "$(ddns_tool_input | ddns_tool table | sed -n "${n}p" | cut -d$'\x1f' -f2)" "$id" || log_warn "No record $n" ;;
                     r) read -rp "  Record number: " n || n=""; id=$([[ "$n" =~ ^[0-9]+$ ]] && ddns_record_id "$n")
                        if [[ -n "$id" ]] && confirm "Remove record $n?" n; then
-                           if ddns_apply_request "{\"op\":\"remove\",\"id\":$(json_str "$id")}"; then log_ok "Record removed; Save + apply to use it"
+                           if ddns_apply_request "{\"op\":\"remove\",\"id\":$(json_str "$id")}"; then log_ok "Record removed"
                            else log_warn "Not removed: $DDNS_MSG"; fi
                        fi ;;
                     p) ddns_catalog_refresh || true ;;
                     "") break ;;
                 esac
-            done ;;
+            done
+            if [[ "$(ddns_records_json)" != "$before" ]] && docker ps -aq --filter 'name=^ddns-updater$' 2>/dev/null | grep -q . \
+                && confirm "Use the changed records now (recreates only DDNS-Updater)?" y; then
+                save_config
+                if ddns_apply; then :; else log_warn "Not applied: $DDNS_MSG"; fi
+            fi ;;
         custom)
             ask_valid "CFG[DDNS_CONFIG_FILE]" "Your ddns-updater config.json (path)" "${CFG[DDNS_CONFIG_FILE]}" v_file "an existing file" ;;
     esac
@@ -9045,6 +9070,7 @@ FIX
     st "DDNS JSON editing + board editor"  '( command -v python3 >/dev/null || exit 0; st_prep internet jellyfin tailscale core; MS_CONF_DIR=$t/dj; MS_STATE_DIR=$t/dj; mkdir -p $t/dj; DDNS_RECORDS_FILE=$t/dj/ddns-records.json; FOLDER_FOR_DATA=$t/dj/none; save_secrets() { :; }; save_config() { :; }; ddns_tool catalog test $t/dd/docs >$t/dj/ddns-catalog.json && [[ "$(ddns_tool_input | ddns_tool sample cloudflare)" == *"\"token\": \"yourtoken\""* ]] && b() { printf "%s" "$1" | base64 -w0; } && ! ddns_apply_request "{\"op\":\"add\",\"id\":\"\",\"json_b64\":\"$(b "{\"provider\":\"cloudflare\",\"zone_identifier\":\"z\",\"domain\":\"j.example.org\",\"ttl\":1,\"token\":\"yourtoken\"}")\"}" && ddns_apply_request "{\"op\":\"add\",\"id\":\"\",\"json_b64\":\"$(b "{\"provider\":\"cloudflare\",\"zone_identifier\":\"z\",\"domain\":\"j.example.org\",\"ttl\":1,\"token\":\"t\$1\",\"email\":\"a@b.c\",\"key\":\"k1\"}")\"}" && id=$(ddns_record_id 1) && [[ "${SECRETS[DDNS_${id^^}_TOKEN]}" == "t\$1" && "${SECRETS[DDNS_${id^^}_KEY]}" == k1 ]] && [[ "$(ddns_tool_input | ddns_tool sample cloudflare "$id")" == *"\"token\": \"<stored>\""* ]] && ddns_apply_request "{\"op\":\"edit\",\"id\":\"$id\",\"json_b64\":\"$(b "{\"provider\":\"cloudflare\",\"zone_identifier\":\"z\",\"domain\":\"k.example.org\",\"ttl\":1,\"token\":\"<stored>\"}")\"}" && [[ "${SECRETS[DDNS_${id^^}_TOKEN]}" == "t\$1" && -z "${SECRETS[DDNS_${id^^}_KEY]:-}" ]] && grep -q "k.example.org" $t/dj/ddns-records.json && ! grep -q "t\\\$1" $t/dj/ddns-records.json && render_statusboard_app | grep -q "/api/ddns/entry" && render_statusboard_html | grep -q "ddmj" )'
     st "DDNS form prompts read the keyboard" '( command -v python3 >/dev/null || exit 0; st_prep internet jellyfin tailscale core; MS_CONF_DIR=$t/df; MS_STATE_DIR=$t/df; mkdir -p $t/df; DDNS_RECORDS_FILE=$t/df/ddns-records.json; FOLDER_FOR_DATA=$t/df/none; save_secrets() { :; }; save_config() { :; }; is_tty() { true; }; ASSUME_YES=0; ddns_tool catalog test $t/dd/docs >$t/df/ddns-catalog.json && grep -q "\"schema\": $DDNS_CATALOG_SCHEMA," $t/df/ddns-catalog.json && [[ "$(ddns_tool_input | ddns_tool fields opendns | awk -F"\037" "{printf \"%s=%s \", \$1, \$2}")" == "domain=1 username=1 password=1 hostname=0 ip_version=0 " ]] && ddns_edit_record opendns >/dev/null 2>&1 < <(printf "h.example.com\nmatt\np\$w\np\$w\n\n\n") && id=$(ddns_record_id 1) && grep -q "\"domain\": \"h.example.com\", \"username\": \"matt\"" $t/df/ddns-records.json && [[ "${SECRETS[DDNS_${id^^}_PASSWORD]}" == "p\$w" ]] )'
     st "DDNS clone + live status"          '( command -v python3 >/dev/null || exit 0; st_prep internet jellyfin tailscale core; MS_CONF_DIR=$t/dc; MS_STATE_DIR=$t/dc; mkdir -p $t/dc; DDNS_RECORDS_FILE=$t/dc/ddns-records.json; FOLDER_FOR_DATA=$t/dc/none; save_secrets() { :; }; save_config() { :; }; ddns_tool catalog test $t/dd/docs >$t/dc/ddns-catalog.json && ddns_apply_request "{\"op\":\"add\",\"provider\":\"duckdns\",\"fields\":{\"domain\":\"a.duckdns.org\",\"token\":\"t\$1\"}}" && a=$(ddns_record_id 1) && ddns_apply_request "{\"op\":\"add\",\"copy_from\":\"$a\",\"provider\":\"duckdns\",\"fields\":{\"domain\":\"b.duckdns.org\"}}" && b=$(ddns_record_id 2) && [[ "$b" != "$a" && "${SECRETS[DDNS_${b^^}_TOKEN]}" == "t\$1" ]] && ! ddns_apply_request "{\"op\":\"add\",\"copy_from\":\"$a\",\"provider\":\"duckdns\",\"fields\":{\"domain\":\"A.duckdns.org\"}}" && [[ "$DDNS_MSG" == *"already exists"* ]] && ddns_apply_request "{\"op\":\"remove\",\"id\":\"$a\"}" && [[ "${SECRETS[DDNS_${b^^}_TOKEN]}" == "t\$1" && -z "${SECRETS[DDNS_${a^^}_TOKEN]:-}" ]] && mkdir -p $t/dc/www && printf "%s\n" "<table><tr><th>Domain</th></tr><tr><td data-label=\"Domain\"><a href=\"http://b.duckdns.org\">b.duckdns.org</a></td><td data-label=\"Owner\">@</td><td data-label=\"Provider\"><a href=\"https://www.duckdns.org/\">DuckDNS</a></td><td data-label=\"IP Version\">ipv4</td><td data-label=\"Update Status\"><span class=\"error\">Failure</span> (bad token), 3m0s ago</td><td data-label=\"Current IP\">N/A</td></tr></table>" >$t/dc/www/index.html && l=$(ddns_tool live "file://$t/dc/www/index.html") && [[ "$l" == "b.duckdns.org"$'"'"'\x1f'"'"'"Failure (bad token), 3m0s ago"$'"'"'\x1f'"'"'"bad"$'"'"'\x1f'"'"'"DuckDNS" ]] && render_statusboard_app | grep -q "DDNS_INTERNAL_URL" && render_statusboard_html | grep -q "data-cl" )'
+    st "DDNS change recreates only DDNS-Updater" '( command -v python3 >/dev/null || exit 0; st_prep internet jellyfin tailscale core; MS_CONF_DIR=$t/da; MS_STATE_DIR=$t/da; mkdir -p $t/da; DDNS_RECORDS_FILE=$t/da/ddns-records.json; FOLDER_FOR_DATA=$t/da/none; save_secrets() { :; }; save_config() { :; }; require_config() { :; }; resolve_runtime() { :; }; load_secrets() { :; }; docker_up() { :; }; write_override() { echo override >>$t/da/calls; }; compose_run() { echo "compose $*" >>$t/da/calls; }; svc_enabled() { [[ "$1" == ddns-updater ]]; }; CFG[DDNS_PROVIDER]=records; ddns_tool catalog test $t/dd/docs >$t/da/ddns-catalog.json && ddns_apply_request "{\"op\":\"add\",\"provider\":\"duckdns\",\"fields\":{\"domain\":\"a.duckdns.org\",\"token\":\"t1\"}}" && ddns_apply >/dev/null && [[ "$(grep -c "^compose up" $t/da/calls)" == 1 ]] && grep -qx "compose up -d --no-deps ddns-updater" $t/da/calls && grep -qx override $t/da/calls && ! grep -qE "compose (pull|restart|stop|down)" $t/da/calls && [[ "$DDNS_CONFIG_RENDERED" == *a.duckdns.org* ]] )'
     st "WireGuard addresses + endpoint reset" '( [[ "$(wg_addresses_usable "10.2.0.2/32,2a07:b944::2:2/128")" == 10.2.0.2/32 && "$(wg_addresses_usable "10.64.1.2/32")" == 10.64.1.2/32 && "$(wg_addresses_usable "fd00::2/128")" == fd00::2/128 ]] && CFG[VPN_SERVICE_PROVIDER]=protonvpn CFG[VPN_ENDPOINT_IP]=1.2.3.4 CFG[VPN_ENDPOINT_PORT]=51820 CFG[WIREGUARD_PUBLIC_KEY]=x && vpn_normalize && [[ "${CFG[VPN_ENDPOINT_IP]}" == 1.2.3.4 && -z "$(vpn_wg_pubkey_env)" ]] && CFG[VPN_SERVICE_PROVIDER]=custom && [[ "$(vpn_wg_pubkey_env)" == x ]] && CFG[VPN_SERVICE_PROVIDER]=custom && CFG[VPN_TYPE]=wireguard && h=$(vpn_line_hints "ERROR VPN settings: provider settings: server selection: Wireguard server selection settings: endpoint IP is not set") && [[ "$h" == *"import your wg0.conf"* ]] && CFG[VPN_SERVICE_PROVIDER]=mullvad && h=$(vpn_line_hints "ERROR ... endpoint IP is not set") && [[ "$h" == *"must be blank"* ]] )'
     st "Gluetun server-list updater patch"  '( st_prep internet jellyfin tailscale core; CFG[VPN_SERVICE_PROVIDER]=mullvad; CFG[VPN_SERVERS_UPDATE_PERIOD]=480h; o=$(render_override "$t/y/docker-compose.yaml"); [[ "$o" == *"UPDATER_PERIOD=480h"* && "$o" != *PROTONVPN* ]] && CFG[VPN_SERVICE_PROVIDER]=protonvpn && o=$(render_override "$t/y/docker-compose.yaml") && [[ "$o" != *UPDATER_PERIOD* ]] && CFG[VPN_UPDATER_PROTON_EMAIL]=me@example.org && o=$(render_override "$t/y/docker-compose.yaml") && [[ "$o" == *"UPDATER_PROTONVPN_EMAIL=me@example.org"* && "$o" == *"UPDATER_PROTONVPN_PASSWORD=\${UPDATER_PROTONVPN_PASSWORD:-}"* ]] && CFG[VPN_SERVERS_UPDATE_PERIOD]=off && o=$(render_override "$t/y/docker-compose.yaml") && [[ "$o" != *UPDATER_PERIOD* && "$o" != *UPDATER_PROTONVPN* ]] && validate_key VPN_SERVERS_UPDATE_PERIOD 480h && ! validate_key VPN_SERVERS_UPDATE_PERIOD 15d && validate_key SERVER_COUNTRIES "Switzerland,Netherlands" && ! validate_key SERVER_CITIES "a=b" )'
     st "portable backup crypto round-trip"  '( printf "secret data\n" | portable_encrypt "correct horse battery" >"$t/b.msbak" && is_portable_backup "$t/b.msbak" && [[ "$(portable_decrypt "$t/b.msbak" "correct horse battery")" == "secret data" ]] && ! portable_decrypt "$t/b.msbak" "wrong passphrase!!" >/dev/null 2>&1 && ! grep -q "secret data" "$t/b.msbak" )'
