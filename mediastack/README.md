@@ -912,6 +912,8 @@ the same validation.
     copied inside the vault (Enter / `"<stored>"` keeps the copy). Change the domain or host: a second record with the
     same provider and domain is refused.
   - **E** edits a record (form or JSON), **R** removes one.
+  - Leaving the records screen after a change offers to use it right away: only DDNS-Updater is recreated, no other
+    container restarts (no full Apply needed). Board changes do the same automatically.
   - **L** shows DDNS-Updater's log (last 60 lines). A failed update shows the provider's answer there.
   - The list shows each record's **DDNS-Updater status**, read from its own page: Success, Up to date, or Failure with
     the reason (for example `Failure (HTTP status 403: Authentication error), 2m ago`).
@@ -1156,7 +1158,7 @@ password**.
 ## Testing
 
 ```bash
-./mediastack-installer.sh --self-test     # 110 checks, no root/Docker/network needed
+./mediastack-installer.sh --self-test     # 111 checks, no root/Docker/network needed
 ```
 
 The self-test covers:
