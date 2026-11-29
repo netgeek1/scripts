@@ -908,7 +908,13 @@ the same validation.
     provider's example; an existing one shows its values with secrets as `"<stored>"`. Replace a secret to change it,
     leave `"<stored>"` to keep it, delete a field to remove it. The file is held in `/dev/shm` (memory, mode 600) while
     open and removed afterwards. A whole `config.json` with one record in `settings` is accepted too.
+  - **C** clones a record: a new record of the same provider, prefilled with the original's values. Its secrets are
+    copied inside the vault (Enter / `"<stored>"` keeps the copy). Change the domain or host: a second record with the
+    same provider and domain is refused.
   - **E** edits a record (form or JSON), **R** removes one.
+  - **L** shows DDNS-Updater's log (last 60 lines). A failed update shows the provider's answer there.
+  - The list shows each record's **DDNS-Updater status**, read from its own page: Success, Up to date, or Failure with
+    the reason (for example `Failure (HTTP status 403: Authentication error), 2m ago`).
   - Every record is checked against the provider's rules before it is saved. A missing token, a non-number TTL,
     invalid JSON or a secret still set to the docs' example value is refused with the reason.
 - **Secrets.** Tokens, passwords, keys and secrets go into the encrypted vault as `DDNS_<ID>_<FIELD>`, never into
@@ -916,7 +922,9 @@ the same validation.
   override's `CONFIG`, secrets are `${MS_DDNS_…}` references that Compose fills in at start, so they are not written to
   a file. Removing a record removes its secrets.
 - **Board.** The DDNS tab shows the records and the status DDNS-Updater reports for each. Over HTTPS, signed in, it
-  can add, edit and remove records, with a **Form / Edit as JSON** switch and the provider's example. In the form,
+  can add, edit, **clone** and remove records, with a **Form / Edit as JSON** switch and the provider's example. Each
+  record shows DDNS-Updater's live status (failures in red, with the reason); the board reads it from DDNS-Updater's
+  page over the stack network (`DDNS_INTERNAL_URL`). In the form,
   secret fields are password inputs; in JSON, secrets show as `"<stored>"`. Stored secrets are never sent back to the
   browser. Changes go through the request queue (see the status board section), and the request log
   never records field values.
@@ -926,6 +934,18 @@ the same validation.
   Let's Encrypt.
 
 Status shows any problem, for example a required field that is missing.
+
+**Why did an update fail?** DDNS-Updater keeps no log file and has no API. Its reason is in two places, both reachable
+from the installer and the board:
+
+| Where | What it shows |
+|---|---|
+| Status board → DDNS, or Settings → E (status column) | DDNS-Updater's own "Update Status" per record, e.g. `Failure (bad token), 3m ago` |
+| Settings → E → **L**, Containers → ddns-updater → logs, or `sudo docker logs --tail 60 ddns-updater` | the full log: config errors at start (a record it rejects), each provider's answer |
+| DDNS-Updater's own page (link on the board) | the same status table |
+
+If the status says DDNS-Updater's page is not answering, it is stopped or restarting (usually a record it rejects at
+start); the log has the reason.
 
 Board requests are written into `<data>/statusboard/requests`. The board runs as root with every capability dropped,
 so that folder must be owned by root; Apply resets its owner (a recursive `chown` of the data folder used to block
@@ -1136,7 +1156,7 @@ password**.
 ## Testing
 
 ```bash
-./mediastack-installer.sh --self-test     # 109 checks, no root/Docker/network needed
+./mediastack-installer.sh --self-test     # 110 checks, no root/Docker/network needed
 ```
 
 The self-test covers:
