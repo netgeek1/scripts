@@ -20,7 +20,7 @@
 set -Eeuo pipefail
 umask 022
 
-readonly SCRIPT_VERSION="3.14.0"
+readonly SCRIPT_VERSION="3.15.0"
 readonly SCRIPT_NAME="mediastack-installer"
 SCRIPT_PATH="$(readlink -f "${BASH_SOURCE[0]}")"
 readonly SCRIPT_PATH
@@ -2838,18 +2838,32 @@ vpn_update_servers() {
     local pub=""
     if vpn_fetch_published_list "$p"; then log_ok "Server list: $VPN_PUB_INFO (github.com/qdm12/gluetun-servers)"; pub=$VPN_PUB_INFO
     else log_info "Server list: $VPN_PUB_INFO"; fi
-    # 2) the provider's own API, through Gluetun's updater (ProtonVPN: needs the account)
-    local out="" rc=0 tmpo line url why="" result=ok
-    if [[ "$p" == protonvpn && ( -z "$e" || -z "$pw" ) ]]; then
-        rc=0; out="(no Proton account set: provider API not asked)"
+    # 2) the provider's own API, through Gluetun's updater. ProtonVPN: needs the account, and Proton may ask for a
+    #    CAPTCHA that Gluetun gives 20 seconds to solve, so it is only asked from the menu, with someone there.
+    local out="" rc=0 tmpo line url why="" result=ok ask_api=1
+    if [[ "$p" == protonvpn ]]; then
+        if [[ -z "$e" || -z "$pw" ]]; then
+            ask_api=0; out="(no Proton account set: Proton's API not asked)"
+        elif ! is_tty; then
+            ask_api=0; out="(unattended: the published list only; Proton sign-in runs from the installer menu, 8 -> 5)"
+        elif confirm "Also sign in to Proton for its newest list? (Proton may ask for a CAPTCHA)" y; then
+            log_info "Have a browser ready. If a CAPTCHA link appears, open it right away: Gluetun retries after 20 seconds."
+            read -rp "  Press Enter to start..." _ || true
+        else
+            ask_api=0; out="(Proton sign-in skipped)"
+        fi
+    fi
+    if (( ! ask_api )); then
+        rc=0
     else
-        tmpo=$(mktemp); local live=0; is_tty && live=1     # (inside the loop stdin is the pipe)
+        tmpo=$(mktemp); local live=0
+        if is_tty; then live=1; fi                         # (inside the loop stdin is the pipe)
         # credentials travel as environment variables, never on this host's docker command line. The output is shown
         # live in a terminal: Proton may ask for a CAPTCHA, and Gluetun waits only 20 seconds for it to be solved.
         { PE=$e PP=$pw docker run --rm -e PE -e PP -e PROV="$p" -v "$FOLDER_FOR_DATA/gluetun:/gluetun" \
             --entrypoint /bin/sh "$img" -c 'set -- update -providers "$PROV"
                 [ -n "$PE" ] && set -- "$@" -proton-email "$PE" -proton-password "$PP"
-                exec /gluetun-entrypoint "$@"' 2>&1; echo "MS_RC=$?"; } | while IFS= read -r line; do
+                exec /gluetun-entrypoint "$@"' 2>&1 && echo "MS_RC=0" || echo "MS_RC=$?"; } | while IFS= read -r line; do
             printf '%s\n' "$line" >>"$tmpo"
             [[ "$line" == MS_RC=* ]] && continue
             if [[ "$line" == *"human verification"* ]]; then
@@ -2867,7 +2881,7 @@ vpn_update_servers() {
     printf '%s\n' "$out" >>"${LOG_FILE:-/dev/null}"
     if (( rc )); then
         if grep -qiE 'captcha|human verification|code 12087|code 9001' <<<"$out"; then
-            why="Proton asked for a CAPTCHA (human verification). Run the update from the installer menu (8 -> 5) and open the link it shows within 20 seconds; afterwards Proton usually lets this host sign in without one."
+            why="Proton asked for a CAPTCHA (human verification) and it was not solved within Gluetun's 20 seconds. Try again (8 -> 5) with a browser ready; afterwards Proton usually lets this host sign in without one."
         else
             why=$(grep -E 'ERROR|error' <<<"$out" | tail -n 1 | sed -E 's/^[0-9TZ:.-]+ //' | cut -c1-240)
             why=${why:-the updater exited with code $rc}
@@ -2877,7 +2891,9 @@ vpn_update_servers() {
         result=failed
     fi
     after=$(find "$FOLDER_FOR_DATA/gluetun" -maxdepth 2 -name '*.json' -print0 2>/dev/null | sort -z | xargs -0r sed -E 's/"timestamp": ?[0-9]+//g' | md5sum)
-    if [[ "$result" == ok ]]; then
+    if [[ "$result" == ok ]] && (( ! ask_api )); then
+        vpn_update_status ok "${pub:-$VPN_PUB_INFO} (published list; no Proton sign-in)"
+    elif [[ "$result" == ok ]]; then
         log_ok "Server list updated in $FOLDER_FOR_DATA/gluetun (servers/ or servers.json, depending on the Gluetun version)"
         vpn_update_status ok "$(grep -oE '[0-9]+ servers' <<<"$out" | tail -n 1 || true)${pub:+; $pub}"
     elif [[ -n "$pub" ]]; then
@@ -2895,7 +2911,7 @@ vpn_update_servers() {
             log_warn "Gluetun could not be restarted; it uses the new list from its next start."
         fi
     fi
-    [[ "$result" == ok ]] || return 1
+    return 0    # the outcome (ok / partial / failed, with the reason) is in the status file and was printed above
 }
 
 # vpn_server_units -- ProtonVPN: a timer runs the host-side server-list update every VPN_SERVERS_UPDATE_PERIOD
@@ -5828,15 +5844,17 @@ function renderSel(c) {
     box.querySelectorAll("[data-fk]").forEach(i => i.oninput = () => { GLEDIT = true; GLSEL[i.dataset.fk] = splitList(i.value); });
     return;
   }
-  const match = (r, skip) => FK.every(k => k === skip || !GLSEL[k].length || GLSEL[k].some(v => lc(v) === lc(r[FCOL[k]])));
-  const hits = SRV.servers.filter(r => match(r));
+  // a list is narrowed only by the choices above it (country → region → city → server), never by those below
+  const match = (r, upto) => FK.every((k, i) => (upto !== undefined && i >= FK.indexOf(upto)) || !GLSEL[k].length || GLSEL[k].some(v => lc(v) === lc(r[FCOL[k]])));
+  const hits = SRV.servers.filter(r => match(r));      // what Gluetun will choose from: every filter applies
   box.innerHTML = FK.map(k => {
     const n = {}; SRV.servers.filter(r => match(r, k)).forEach(r => { const v = r[FCOL[k]]; if (v) n[v] = (n[v] || 0) + 1; });
     const opts = Object.keys(n).filter(v => !GLSEL[k].some(x => lc(x) === lc(v))).sort((a, b) => a.localeCompare(b));
     if (!opts.length && !GLSEL[k].length) return "";            // this provider's list has no such field
     return `<div class="row" style="align-items:flex-start"><label style="width:150px">${esc(FNAME[k])}</label><div style="flex:1">
-      ${GLSEL[k].map(v => `<span class="chip">${esc(v)}<a href="#" data-rm="${k}" data-v="${esc(v)}" title="remove">×</a></span>`).join("") || '<span class="mut">any</span>'}
-      <div><select data-add="${k}" style="max-width:100%"><option value="">Add ${esc(FNAME[k].replace(/ \(.*/, ""))}…</option>${opts.map(v => `<option value="${esc(v)}">${esc(v)} (${n[v]})</option>`).join("")}</select></div></div></div>`;
+      ${GLSEL[k].map(v => { const z = !hits.some(r => lc(r[FCOL[k]]) === lc(v)); return `<span class="chip${z ? " err" : ""}" title="${z ? "No server matches this together with the other choices" : ""}">${esc(v)}${z ? " (0 match)" : ""}<a href="#" data-rm="${k}" data-v="${esc(v)}" title="remove">×</a></span>`; }).join("") || '<span class="mut">any</span>'}
+      <div>${opts.length ? `<select data-add="${k}" style="max-width:100%"><option value="">Add ${esc(FNAME[k].replace(/ \(.*/, ""))}…</option>${opts.map(v => `<option value="${esc(v)}">${esc(v)} (${n[v]})</option>`).join("")}</select>`
+        : `<span class="mut">no other ${esc(FNAME[k].replace(/ \(.*/, ""))}${FK.indexOf(k) ? " for the choices above" : ""}</span>`}</div></div></div>`;
   }).join("") + `<div class="${hits.length ? "mut" : "err"}">${hits.length} of ${SRV.servers.length} ${esc(SRV.vpn_type || "")} servers match${SRV.pf_only ? " (port forwarding on: only servers that support it)" : ""}${hits.length ? "" : ": Gluetun could not connect. Remove a choice."}</div>`;
   box.querySelectorAll("[data-add]").forEach(s => {
     s.onfocus = () => { GLEDIT = true; };
@@ -5863,7 +5881,7 @@ async function loadGL() {
         c.VPN_SERVICE_PROVIDER === "custom" ? '<span class="mut">provider custom has no server list</span>' :
         (d.servers && d.servers.timestamp ? esc(d.servers.count + " servers") : '<span class="mut">' + esc((d.servers && d.servers.error) || "unknown") + "</span>") +
         '<div class="mut">' + esc(c.VPN_UPDATER === "proton-account" ? "Updates need a Proton account (a free one is enough for free servers): Settings → 8 in the installer"
-          : c.VPN_UPDATER && c.VPN_UPDATER !== "off" && c.VPN_UPDATER_MODE === "host" ? "Updated by the installer every " + c.VPN_UPDATER + ", from this host (outside the VPN)"
+          : c.VPN_UPDATER && c.VPN_UPDATER !== "off" && c.VPN_UPDATER_MODE === "host" ? "Updated by the installer every " + c.VPN_UPDATER + " from Gluetun's published list (no Proton sign-in; for Proton's newest list run 8 → 5 in the installer)"
           : c.VPN_UPDATER && c.VPN_UPDATER !== "off" ? "Updated by Gluetun every " + c.VPN_UPDATER + (up.status === "crashed" ? "" : up.status ? " · updater " + up.status : "")
           : "Automatic updates off (Settings → 8); the list is the one built into Gluetun") + "</div>" +
         (c.VPN_UPDATER_MODE === "host" && d.host_update && d.host_update.result ? '<div class="' + (/failed|partial/.test(d.host_update.result) ? "err" : "mut") + '">Last update ' +
@@ -6263,11 +6281,12 @@ process_requests() {
                 if pf_qbt_resync >>"$LOG_FILE" 2>&1; then req_result "$dir/$id.res" ok "qBittorrent is being set to Gluetun's forwarded port; the card shows the result." "$action"
                 else req_result "$dir/$id.res" error "Nothing to send: port forwarding or the qBittorrent hook is off, or Gluetun has no port yet." "$action"; fi ;;
             vpn_update_servers)
-                if ( vpn_update_servers ) >>"$LOG_FILE" 2>&1; then
-                    req_result "$dir/$id.res" ok "Server list updated: $(sed -n 's/^detail=//p' "$FOLDER_FOR_DATA/gluetun/mediastack-servers-update.status" 2>/dev/null)" "$action"
-                else
-                    req_result "$dir/$id.res" error "Server-list update failed: $(sed -n 's/^detail=//p' "$FOLDER_FOR_DATA/gluetun/mediastack-servers-update.status" 2>/dev/null)" "$action"
-                fi ;;
+                ( vpn_update_servers ) >>"$LOG_FILE" 2>&1 || rc=$?
+                k=$(sed -n 's/^result=//p' "$FOLDER_FOR_DATA/gluetun/mediastack-servers-update.status" 2>/dev/null || true)
+                v=$(sed -n 's/^detail=//p' "$FOLDER_FOR_DATA/gluetun/mediastack-servers-update.status" 2>/dev/null || true)
+                if (( rc == 0 )) && [[ "$k" == ok ]]; then req_result "$dir/$id.res" ok "Server list updated: $v" "$action"
+                elif (( rc == 0 )) && [[ "$k" == partial ]]; then req_result "$dir/$id.res" error "Partly done: $v" "$action"
+                else req_result "$dir/$id.res" error "Server-list update failed: ${v:-see $LOG_FILE on the host}" "$action"; fi ;;
             gluetun_recreate)
                 { compose_run up -d --force-recreate gluetun && compose_run up -d --remove-orphans; } >>"$LOG_FILE" 2>&1 || rc=$?
                 if (( rc == 0 )); then req_result "$dir/$id.res" ok "Gluetun and the apps behind it were recreated." "$action"
