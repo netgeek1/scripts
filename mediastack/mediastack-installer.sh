@@ -20,7 +20,7 @@
 set -Eeuo pipefail
 umask 022
 
-readonly SCRIPT_VERSION="3.18.1"
+readonly SCRIPT_VERSION="3.19.0"
 readonly SCRIPT_NAME="mediastack-installer"
 SCRIPT_PATH="$(readlink -f "${BASH_SOURCE[0]}")"
 readonly SCRIPT_PATH
@@ -2491,7 +2491,55 @@ cfg_vpn_apps() {
             log_info "$(homepage_title "$a") goes through the VPN: same LAN port and hostname (published on gluetun); it stops when the VPN is down."
         fi
     done
-    log_info "Save + apply to use the change (the moved apps and Gluetun are recreated)."
+}
+
+# vpn_apps_apply -- put VPN_ROUTING into effect without a full Apply: rewrite the managed override, then recreate only
+#   Gluetun, the apps in its network (they are tied to the Gluetun container) and the apps that moved out of it
+vpn_apps_apply() {
+    require_config; resolve_runtime; load_secrets
+    local before after a mv_on mv_off
+    local -a targets=()
+    VPN_COMPOSE=""
+    (( DRY_RUN )) || docker_up || die "Docker is not running."
+    vpn_net_members() { compose_run config 2>/dev/null | awk '/^  [A-Za-z0-9_.-]+:[[:space:]]*$/ {s = $1; sub(/:$/, "", s)} /^    network_mode: service:gluetun/ {print s}' || true; }
+    before=$(vpn_net_members)
+    write_override
+    compose_run config --quiet || die "docker compose config failed (run Apply to see why)."
+    after=$(vpn_net_members)
+    # Gluetun + everything in its network now, as deployed before, or as running (an app moved off needs its own network
+    # back) + the moved apps themselves
+    local running="" c
+    for c in $(docker ps --filter "label=com.docker.compose.project=$PROJECT_NAME" --format '{{.Names}}' 2>/dev/null || true); do
+        [[ "$(docker inspect -f '{{.HostConfig.NetworkMode}}' "$c" 2>/dev/null || true)" == container:* ]] && running+=" $c"
+    done
+    local svcs; svcs=$(compose_run config --services 2>/dev/null || true)
+    for a in gluetun $after $before $running $(vpn_moved_off) $(vpn_moved_on); do
+        grep -qx "$a" <<<"$svcs" || continue
+        in_list "$a" "${targets[@]}" || targets+=("$a")
+    done
+    log_step "Applying the VPN choice: recreating ${#targets[@]} container(s): ${targets[*]} (nothing else is touched)"
+    if (( DRY_RUN )); then run compose_run up -d --no-deps --force-recreate "${targets[@]}"; return 0; fi
+    compose_stream up -d --no-deps --force-recreate "${targets[@]}" || die "Recreating failed (see above); a full Apply (menu 5) repairs it."
+    write_board_network
+    write_homepage_config 2>/dev/null || true
+    mv_on=$(vpn_moved_on | xargs); mv_off=$(vpn_moved_off | xargs)
+    if [[ -n "$mv_on$mv_off" ]]; then log_ok "VPN: ${mv_on:+on $mv_on}${mv_on:+${mv_off:+; }}${mv_off:+off $mv_off}"
+    else log_ok "VPN: upstream's layout"; fi
+}
+
+# menu_vpn_apps -- main menu V
+menu_vpn_apps() {
+    menu_prep || return 0
+    svc_enabled gluetun || { log_warn "Gluetun (the VPN) is not on in this setup."; return 0; }
+    local was=${CFG[VPN_ROUTING]:-} wasc=${CFG[CHROMIUM_VIA_VPN]:-yes}
+    cfg_vpn_apps
+    if [[ "${CFG[VPN_ROUTING]:-}" == "$was" && "${CFG[CHROMIUM_VIA_VPN]:-yes}" == "$wasc" ]]; then log_info "No change."; return 0; fi
+    save_config
+    if confirm "Apply now? (recreates only Gluetun, the apps in its network and the moved apps)" y; then
+        menu_action vpn_apps_apply
+    else
+        log_info "Saved; it takes effect with the next Apply (or here, later)."
+    fi
 }
 
 # chromium_via_vpn -- upstream gives the browser its own network (it browses from your home IP); this moves it
@@ -3377,7 +3425,7 @@ cfg_vpn() {
         fi
     fi
     cfg_vpn_pf
-    svc_enabled gluetun && cfg_vpn_apps
+    svc_enabled gluetun && log_info "Which apps use the VPN: main menu -> V."
     local probs l; probs=$(vpn_problems)
     if [[ -n "$probs" ]]; then while IFS= read -r l; do log_warn "VPN: $l"; done <<<"$probs"; else log_ok "VPN settings complete"; fi
 }
@@ -9718,6 +9766,7 @@ services:
   homepage:
     image: h
 FIX
+    st "VPN choice recreates only what it must" '( require_config() { :; }; resolve_runtime() { :; }; load_secrets() { :; }; docker_up() { :; }; write_board_network() { :; }; write_homepage_config() { :; }; vpn_moved_on() { :; }; vpn_moved_off() { echo plex; }; DRY_RUN=0; n=0; write_override() { n=1; }; compose_run() { case "$*" in "config --services") printf "gluetun\nsonarr\nplex\ntraefik\nauthentik\n" ;; "config --quiet") ;; config) if (( n )); then printf "services:\n  gluetun:\n    image: g\n  sonarr:\n    network_mode: service:gluetun\n  plex:\n    image: p\n"; else printf "services:\n  sonarr:\n    network_mode: service:gluetun\n  plex:\n    network_mode: service:gluetun\n"; fi ;; esac; }; docker() { :; }; compose_stream() { echo "$*" >$t/vpnup; }; vpn_apps_apply >/dev/null && [[ "$(cat $t/vpnup)" == "up -d --no-deps --force-recreate gluetun sonarr plex" ]] && m=$(declare -f main_menu) && [[ "$m" == *menu_vpn_apps* ]] )'
     st "per-app VPN routing"               '( st_prep internet both tailscale core; svc_enabled() { true; }; f=$t/vr/docker-compose.yaml; VPN_COMPOSE=$f; CFG[VPN_ROUTING]="plex=direct tdarr=direct qbittorrent=direct homepage=vpn audiobookshelf=vpn"; CFG[CHROMIUM_VIA_VPN]=no; o=$(render_override "$f"); b() { awk -v s="  $1:" "\$0==s{f=1;next} /^  [a-z]/{f=0} f" <<<"$o"; }; g=$(b gluetun); [[ "$(vpn_moved_off | xargs)" == "plex tdarr tdarr-node" && "$(vpn_moved_on | xargs)" == "audiobookshelf" ]] && [[ "$g" == *"ports: !override"* && "$g" == *":8989"* && "$g" == *":8096"* && "$g" != *":32400"* && "$g" != *"32410"* && "$g" != *TDARR_SERVER_PORT* && "$g" == *"QBIT_PORT"* && "$g" == *"WEBUI_PORT_AUDIOBOOKSHELF:?err}:80"* && "$g" != *WEBUI_PORT_CHROMIUM* ]] && [[ "$(b plex)" == *"network_mode: !reset null"*"- mediastack"*":32400"*"32410:32410/udp"*"depends_on: !reset {}"* && "$(b tdarr-node)" == *"serverIP=tdarr"* && "$(b audiobookshelf)" == *"network_mode: \"service:gluetun\""* && "$(b audiobookshelf)" != *"WEBUI_PORT_AUDIOBOOKSHELF"* ]] && [[ -z "$(b qbittorrent)" && -z "$(b homepage | grep network_mode)" ]] && [[ "$(gluetun_port_owner "      - 32410:32410/udp   # Plex Network Port")" == plex && "$(gluetun_port_owner "      - \${QBIT_PORT:?err}:6881")" == qbittorrent ]] && CFG[VPN_ROUTING]=""; CFG[CHROMIUM_VIA_VPN]=yes; o=$(render_override "$f") && [[ "$(vpn_moved_on | xargs)" == "chromium" && -z "$(vpn_moved_off)" ]] && g=$(b gluetun) && [[ "$g" == *"    ports:"* && "$g" != *"!override"* && "$g" == *WEBUI_PORT_CHROMIUM* ]] && validate_key VPN_ROUTING "plex=direct abs=vpn" && ! validate_key VPN_ROUTING "plex=off" )'
     st "board: which apps use the VPN"     '( FOLDER_FOR_DATA=$t/nw; mkdir -p $t/nw/statusboard/app; svc_enabled() { true; }; compose_run() { printf "services:\n  sonarr:\n    network_mode: service:gluetun\n  ddns-updater:\n    networks:\n      mediastack: null\n  tailscale:\n    network_mode: host\nnetworks: {}\n"; }; write_board_network && f=$t/nw/statusboard/app/network.json && grep -q "\"name\":\"sonarr\",\"title\":\"Sonarr\",\"via\":\"vpn\"" $f && grep -q "\"name\":\"ddns-updater\",[^}]*\"via\":\"direct\",\"why\":\"must see your real home IP" $f && grep -q "\"name\":\"tailscale\",[^}]*\"via\":\"host\"" $f && render_statusboard_html | grep -q "function netTable" )'
     st "VPN published server list fallback" '( FOLDER_FOR_DATA=$t/vp; mkdir -p $t/vp/gluetun/servers; printf "{\"protonvpn\":{\"filepath\":\"/gluetun/servers/protonvpn.json\"}}" >$t/vp/gluetun/servers/manifest.json; printf "{\n  \"version\": 4,\n  \"timestamp\": 1790000000,\n  \"servers\": []}" >$t/vp/gluetun/servers/protonvpn.json; TS=1793528514; curl() { local o; while (( $# )); do [[ $1 == -o ]] && o=$2; shift; done; printf "{\n  \"version\": 4,\n  \"timestamp\": $TS,\n  \"servers\": []}" >"$o"; }; vpn_fetch_published_list protonvpn && grep -q "\"timestamp\": 1793528514" $t/vp/gluetun/servers/protonvpn.json && [[ "$VPN_PUB_INFO" == *2026-11-01* ]] && TS=1793000000 && ! vpn_fetch_published_list protonvpn && [[ "$VPN_PUB_INFO" == *"not newer"* ]] && grep -q 1793528514 $t/vp/gluetun/servers/protonvpn.json && ! vpn_fetch_published_list "../etc" )'
@@ -9806,6 +9855,7 @@ main_menu() {
         printf '   6) Stop stack             (containers down, data kept)\n'
         printf '   R) Restart containers     (all; no converge)\n'
         printf '   M) Containers             (one at a time: restart, stop, start, recreate, logs)\n'
+        printf '   V) VPN apps               (which apps use the VPN)\n'
         printf '   A) Automatic updates      (%s)\n' "$(auto_update_desc)"
         printf '   7) Status\n   8) Post-install helpers\n   9) Logs\n   K) Certificate          (refresh, show, fetch key, push receiver)\n'
         printf '   L) URLs, ports and DNS names\n'
@@ -9826,6 +9876,7 @@ main_menu() {
             l) menu_action show_urls ;;
             r) menu_action stack_restart ;;
             m) menu_containers ;;
+            v) menu_vpn_apps ;;
             a) menu_auto_update ;;
             b) menu_backup ;;
             c) menu_action show_config ;;
