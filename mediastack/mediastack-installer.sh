@@ -20,7 +20,7 @@
 set -Eeuo pipefail
 umask 022
 
-readonly SCRIPT_VERSION="3.12.0"
+readonly SCRIPT_VERSION="3.13.0"
 readonly SCRIPT_NAME="mediastack-installer"
 SCRIPT_PATH="$(readlink -f "${BASH_SOURCE[0]}")"
 readonly SCRIPT_PATH
@@ -1175,6 +1175,7 @@ render_env() {
     else
         env_set "$envf" MS_VPN_UPDATER "$(vpn_update_period || true)"
     fi
+    env_set "$envf" MS_VPN_UPDATER_MODE "$(vpn_updates_on_host && echo host || echo gluetun)"
     vpn_normalize
     # Endpoint: only provider 'custom' takes it (for listed providers it pins a server that is often not in
     # Gluetun's list: "target IP address not found"). Upstream passes the deprecated VPN_ENDPOINT_IP/PORT names,
@@ -1431,6 +1432,7 @@ render_addon() {   # render_addon NAME -> service body (4-space indented, no key
       - VPN_PORT_FORWARDING_PROVIDER=${MS_VPN_PORT_FORWARDING_PROVIDER:-}
       - VPN_PF_CAPABLE=${MS_VPN_PF_CAPABLE:-no}
       - VPN_UPDATER=${MS_VPN_UPDATER:-off}
+      - VPN_UPDATER_MODE=${MS_VPN_UPDATER_MODE:-gluetun}
       - TS_ENABLED=${MS_TS_ENABLED:-yes}
       - HS_ENABLED=${MS_HS_ENABLED:-no}
       - HEADSCALE_URL=http://headscale:8080
@@ -1549,14 +1551,11 @@ EOF
             ;;
         gluetun)
             printf '    # Gluetun: server-list updates / custom WireGuard endpoint / port forwarding / status board key\n    environment:\n'
-            [[ -n "$(vpn_update_period)" ]] && printf '      - UPDATER_PERIOD=%s\n' "$(vpn_update_period)"
+            [[ -n "$(vpn_gluetun_update_period)" ]] && printf '      - UPDATER_PERIOD=%s\n' "$(vpn_gluetun_update_period)"
             if vpn_custom_wg_endpoint; then
                 printf '      - WIREGUARD_ENDPOINT_IP=%s\n      - WIREGUARD_ENDPOINT_PORT=%s\n' "${CFG[VPN_ENDPOINT_IP]}" "${CFG[VPN_ENDPOINT_PORT]}"
             fi
-            if [[ -n "$(vpn_update_period)" && "${CFG[VPN_SERVICE_PROVIDER]}" == protonvpn && -n "${CFG[VPN_UPDATER_PROTON_EMAIL]}" ]]; then
-                printf '      - UPDATER_PROTONVPN_EMAIL=%s\n' "${CFG[VPN_UPDATER_PROTON_EMAIL]}"
-                printf '      - UPDATER_PROTONVPN_PASSWORD=${UPDATER_PROTONVPN_PASSWORD:-}\n'
-            fi
+            # (ProtonVPN account credentials are no longer given to Gluetun: the host-side update uses them per run)
             if vpn_pf_on; then
                 printf '      - VPN_PORT_FORWARDING=on\n'
                 [[ "${CFG[VPN_SERVICE_PROVIDER]}" == custom ]] && printf "      - 'VPN_PORT_FORWARDING_PROVIDER=%s'\n" "${CFG[VPN_PORT_FORWARDING_PROVIDER]}"
@@ -2627,7 +2626,7 @@ wg_addresses_usable() {
 vpn_custom_wg_endpoint() {
     [[ "${CFG[VPN_SERVICE_PROVIDER]:-}" == custom && "${CFG[VPN_TYPE]:-}" == wireguard && -n "${CFG[VPN_ENDPOINT_IP]:-}" ]]
 }
-# vpn_update_period -> UPDATER_PERIOD value, blank when periodic updates are off/impossible
+# vpn_update_period -> how often the server list is refreshed (blank: off / impossible)
 vpn_update_period() {
     local p=${CFG[VPN_SERVERS_UPDATE_PERIOD]:-off}
     [[ "$p" == off || "${CFG[VPN_SERVICE_PROVIDER]:-}" == custom || -z "${CFG[VPN_SERVICE_PROVIDER]:-}" ]] && return 0
@@ -2635,6 +2634,13 @@ vpn_update_period() {
     [[ "${CFG[VPN_SERVICE_PROVIDER]}" == protonvpn && -z "${CFG[VPN_UPDATER_PROTON_EMAIL]}" ]] && return 0
     printf '%s' "$p"
 }
+# vpn_updates_on_host -> rc 0 when the installer updates the list from the host instead of Gluetun's own updater.
+#   ProtonVPN: Gluetun's updater first asks GitHub's API (unauthenticated) for Proton's app version, from the VPN's
+#   shared exit IP, where GitHub's 60-requests-an-hour limit is always used up ("API rate limit exceeded"), so it
+#   never succeeds inside the tunnel. The host's own IP is not shared.
+vpn_updates_on_host() { [[ "${CFG[VPN_SERVICE_PROVIDER]:-}" == protonvpn && -n "$(vpn_update_period)" ]]; }
+# vpn_gluetun_update_period -> UPDATER_PERIOD for Gluetun itself (blank when off or done by the host)
+vpn_gluetun_update_period() { vpn_updates_on_host || vpn_update_period; }
 gluetun_image() {
     local img=""
     [[ -f "$FOLDER_FOR_YAML/docker-compose.yaml" ]] && \
@@ -2787,21 +2793,91 @@ vpn_update_servers() {
             [[ -n "$e" && -n "$pw" ]] || die "Both are required."
         fi
     fi
+    local st="$FOLDER_FOR_DATA/gluetun/mediastack-servers-update.status" before after
+    vpn_update_status() {   # result detail -- read by the status board (Gluetun's folder is mounted there)
+        (( DRY_RUN )) && return 0
+        install -d "$FOLDER_FOR_DATA/gluetun"
+        printf 'time=%s\nresult=%s\ndetail=%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$1" "${2//$'\n'/ }" >"$st.tmp" && mv -f "$st.tmp" "$st"
+    }
     log_step "Updating Gluetun's $p server list"
     log_warn "This runs outside the VPN: your public IP is visible to the provider's API and the DNS-over-HTTPS resolver."
     if (( DRY_RUN )); then run docker run --rm -v "$FOLDER_FOR_DATA/gluetun:/gluetun" "$img" update -providers "$p"; return 0; fi
     install -d "$FOLDER_FOR_DATA/gluetun"
+    vpn_update_status running "updating the $p server list"
+    before=$(find "$FOLDER_FOR_DATA/gluetun" -maxdepth 2 -name '*.json' -print0 2>/dev/null | sort -z | xargs -0r sed -E 's/"timestamp": ?[0-9]+//g' | md5sum)
+    local out rc=0
     # credentials travel as environment variables, never on this host's docker command line
-    if ! PE=$e PP=$pw run_logged docker run --rm -e PE -e PP -e PROV="$p" -v "$FOLDER_FOR_DATA/gluetun:/gluetun" \
+    out=$(PE=$e PP=$pw docker run --rm -e PE -e PP -e PROV="$p" -v "$FOLDER_FOR_DATA/gluetun:/gluetun" \
             --entrypoint /bin/sh "$img" -c 'set -- update -providers "$PROV"
                 [ -n "$PE" ] && set -- "$@" -proton-email "$PE" -proton-password "$PP"
-                exec /gluetun-entrypoint "$@"'; then
+                exec /gluetun-entrypoint "$@"' 2>&1) || rc=$?
+    printf '%s\n' "$out" >>"${LOG_FILE:-/dev/null}"
+    if (( rc )); then
+        local why; why=$(grep -E 'ERROR|error' <<<"$out" | tail -n 1 | sed -E 's/^[0-9TZ:.-]+ //' | cut -c1-240)
+        printf '%s\n' "$out" | tail -n 8 | sed 's/^/    /'
+        vpn_update_status failed "${why:-the updater exited with code $rc}"
         die "The server-list update failed (see above)."
     fi
+    after=$(find "$FOLDER_FOR_DATA/gluetun" -maxdepth 2 -name '*.json' -print0 2>/dev/null | sort -z | xargs -0r sed -E 's/"timestamp": ?[0-9]+//g' | md5sum)
     log_ok "Server list updated in $FOLDER_FOR_DATA/gluetun (servers/ or servers.json, depending on the Gluetun version)"
-    if docker ps -q --filter 'name=^gluetun$' | grep -q .; then
-        run docker restart gluetun >/dev/null && log_ok "Gluetun restarted with the new list"
+    vpn_update_status ok "$(grep -oE '[0-9]+ servers' <<<"$out" | tail -n 1 || true)"
+    if [[ "$before" == "$after" ]]; then
+        log_info "The list did not change; Gluetun keeps running."
+    elif docker ps -q --filter 'name=^gluetun$' | grep -q .; then
+        # Gluetun reads the list at start; recreating it (and the apps that share its network) keeps them connected
+        if { compose_run up -d --force-recreate gluetun && compose_run up -d; } >>"${LOG_FILE:-/dev/null}" 2>&1; then
+            log_ok "Gluetun restarted with the new list (and the apps behind it)"
+        else
+            log_warn "Gluetun could not be restarted; it uses the new list from its next start."
+        fi
     fi
+}
+
+# vpn_server_units -- ProtonVPN: a timer runs the host-side server-list update every VPN_SERVERS_UPDATE_PERIOD
+readonly UNIT_VPNSRV="mediastack-vpn-servers"
+vpn_server_units() {
+    local ud=${MS_UNIT_DIR:-/etc/systemd/system} svc timer chg=0 per
+    command -v systemctl >/dev/null 2>&1 || return 0
+    if ! vpn_updates_on_host || ! svc_enabled gluetun; then
+        if [[ -f "$ud/$UNIT_VPNSRV.timer" ]]; then
+            run systemctl disable --now "$UNIT_VPNSRV.timer" 2>/dev/null || true
+            run rm -f "$ud/$UNIT_VPNSRV.timer" "$ud/$UNIT_VPNSRV.service"
+            run systemctl daemon-reload 2>/dev/null || true
+            log_ok "VPN server-list timer removed ($UNIT_VPNSRV.timer)"
+        fi
+        return 0
+    fi
+    per=$(vpn_update_period)
+    svc="[Unit]
+Description=mediastack-installer: update Gluetun's ${CFG[VPN_SERVICE_PROVIDER]} server list (outside the VPN)
+After=docker.service network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=$MS_INSTALL_BIN --helper vpn-servers --yes
+TimeoutStartSec=30min"
+    timer="[Unit]
+Description=mediastack-installer: Gluetun server list every $per
+
+[Timer]
+OnBootSec=1h
+OnUnitActiveSec=$per
+RandomizedDelaySec=15min
+
+[Install]
+WantedBy=timers.target"
+    if [[ "$(cat "$ud/$UNIT_VPNSRV.service" 2>/dev/null)" != "$svc" ]]; then printf '%s\n' "$svc" | write_file "$ud/$UNIT_VPNSRV.service" 644 root:root; chg=1; fi
+    if [[ "$(cat "$ud/$UNIT_VPNSRV.timer" 2>/dev/null)" != "$timer" ]]; then printf '%s\n' "$timer" | write_file "$ud/$UNIT_VPNSRV.timer" 644 root:root; chg=1; fi
+    if (( chg )); then
+        run systemctl daemon-reload
+        run systemctl enable "$UNIT_VPNSRV.timer"
+        run systemctl restart "$UNIT_VPNSRV.timer"
+        log_ok "VPN server list: updated from this host every $per ($UNIT_VPNSRV.timer; Gluetun's own updater is rate-limited by GitHub inside the VPN)"
+    elif ! systemctl is-active --quiet "$UNIT_VPNSRV.timer" 2>/dev/null; then
+        run systemctl enable --now "$UNIT_VPNSRV.timer"
+    fi
+    return 0
 }
 
 # wg_dump_eval DUMP -> "PUBKEY ENDPOINT HANDSHAKE RX TX PEERKEY LISTENPORT" from 'wg show all dump' (first interface + first peer)
@@ -3821,6 +3897,7 @@ stack_apply() {
     write_qbt_init
     cert_units
     update_units
+    vpn_server_units
     requests_units
     report_dependencies die
     log_step "Starting MediaStack ($mode)"
@@ -3842,6 +3919,7 @@ stack_apply() {
         diagnose_start_failure
         die "Some containers could not start (causes above). Fix them, then run Apply again."
     fi
+    [[ "${CFG[DDNS_PROVIDER]:-none}" == records ]] && svc_enabled ddns-updater && ddns_mark_applied
     verify_services 240 || true
     traefik_ensure_middlewares
     ensure_app_hostnames
@@ -4802,7 +4880,7 @@ APP_DIR = os.path.dirname(os.path.abspath(__file__))
 FILTER_KEYS = ("SERVER_COUNTRIES", "SERVER_CITIES", "SERVER_HOSTNAMES", "SERVER_REGIONS")
 ENDPOINT_KEYS = ("VPN_ENDPOINT_IP", "VPN_ENDPOINT_PORT", "WIREGUARD_PUBLIC_KEY")
 CONFIG = {k: E(k, "") for k in ("VPN_SERVICE_PROVIDER", "VPN_TYPE", "DOMAIN", "VPN_PORT_FORWARDING",
-                                "VPN_PORT_FORWARDING_PROVIDER", "VPN_PF_CAPABLE", "VPN_UPDATER") + FILTER_KEYS + ENDPOINT_KEYS}
+                                "VPN_PORT_FORWARDING_PROVIDER", "VPN_PF_CAPABLE", "VPN_UPDATER", "VPN_UPDATER_MODE") + FILTER_KEYS + ENDPOINT_KEYS}
 GLUETUN_DIR = E("GLUETUN_DIR", "/gluetun")
 HEADSCALE_URL = E("HEADSCALE_URL", "http://headscale:8080").rstrip("/")
 HEADSCALE_KEY = E("HEADSCALE_API_KEY", "")
@@ -4811,7 +4889,8 @@ FEATURES = {"tailscale": E("TS_ENABLED", "yes") == "yes", "headscale": E("HS_ENA
 DDNS_DIR = E("DDNS_DIR", "/ddns")
 DDNS = {k: E(k, "") for k in ("DDNS_PROVIDER", "DDNS_RECORDS", "DDNS_URL", "DOMAIN")}
 REQUEST_KEYS = {"vpn_filters": FILTER_KEYS, "gluetun_recreate": (), "ddns_entry": ("REQ",), "ddns_catalog": (),
-                "vpn_endpoint": ENDPOINT_KEYS, "vpn_portforward": ("VPN_PORT_FORWARDING",), "pf_resync": ()}
+                "vpn_endpoint": ENDPOINT_KEYS, "vpn_portforward": ("VPN_PORT_FORWARDING",), "pf_resync": (),
+                "vpn_update_servers": (), "ddns_apply": ()}
 # values that need more than VALUE_OK allows (a WireGuard key has / + =); the installer validates every value again
 KEY_RE = {"VPN_ENDPOINT_IP": re.compile(r"^((25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)$"),
           "VPN_ENDPOINT_PORT": re.compile(r"^([1-9]\d{0,3}|[1-5]\d{4}|6[0-4]\d{3}|65[0-4]\d{2}|655[0-2]\d|6553[0-5])$"),
@@ -4984,6 +5063,20 @@ def servers_info(provider):
         return {"error": str(e)[:120]}
 
 
+def host_update_status():
+    """Last server-list update made by the installer on the host (ProtonVPN), from Gluetun's folder."""
+    out = {}
+    try:
+        with open(os.path.join(GLUETUN_DIR, "mediastack-servers-update.status")) as f:
+            for line in f:
+                k, _, v = line.rstrip("\n").partition("=")
+                if k in ("time", "result", "detail"):
+                    out[k] = v[:240]
+    except OSError:
+        pass
+    return out
+
+
 def pf_qbt_status():
     """Outcome of the installer's port hook (qBittorrent listening port), written by the hook in Gluetun's folder."""
     out = {}
@@ -4999,7 +5092,8 @@ def pf_qbt_status():
 
 
 def gluetun_status():
-    out = {"config": CONFIG, "servers": servers_info(CONFIG.get("VPN_SERVICE_PROVIDER", "")), "qbt": pf_qbt_status()}
+    out = {"config": CONFIG, "servers": servers_info(CONFIG.get("VPN_SERVICE_PROVIDER", "")), "qbt": pf_qbt_status(),
+           "host_update": host_update_status()}
     for key, path in (("vpn", "/v1/vpn/status"), ("public_ip", "/v1/publicip/ip"), ("port_forward", "/v1/portforward"),
                       ("updater", "/v1/updater/status"), ("dns", "/v1/dns/status")):
         try:
@@ -5050,6 +5144,8 @@ def gluetun_action(action):
         time.sleep(2)
         return gl("PUT", "/v1/vpn/status", {"status": "running"}, 30)
     if action == "update_servers":
+        if CONFIG.get("VPN_UPDATER_MODE") == "host":     # ProtonVPN: the installer updates from the host (see there)
+            return write_request("vpn_update_servers", {})
         return gl("PUT", "/v1/updater/status", {"status": "running"}, 30)
     raise APIError("unknown action")
 
@@ -5246,7 +5342,7 @@ def ddns_status():
     cat = _app_json("ddns-catalog.json", {"providers": {}})
     out = {"config": DDNS, "records": [], "entries": _app_json("ddns-records.json", []),
            "catalog": {"version": cat.get("version", ""), "providers": cat.get("providers", {})},
-           "live": ddns_live()}
+           "live": ddns_live(), "state": _app_json("ddns-state.json", {"pending": 0})}
     path = os.path.join(DDNS_DIR, "updates.json")
     try:
         with open(path) as f:
@@ -5447,6 +5543,7 @@ class Handler(BaseHTTPRequestHandler):
                                                            if k in body}),
             "/api/ddns/entry": lambda: ddns_entry_request(body),
             "/api/ddns/catalog": lambda: write_request("ddns_catalog", {}),
+            "/api/ddns/apply": lambda: write_request("ddns_apply", {}),
             "/api/crowdsec/ban": lambda: crowdsec_ban(s("ip"), s("duration") or "4h", s("reason")),
             "/api/crowdsec/unban": lambda: crowdsec_unban(s("ip")),
         }
@@ -5569,7 +5666,7 @@ async function post(p, body, confirmText) {
   if (confirmText && !confirm(confirmText)) return null;
   const what = b ? b.textContent.trim() : "Action", label = b ? b.innerHTML : "";
   if (b) { b.disabled = true; b.innerHTML = '<span class="spin"></span>Working…'; }
-  const isReq = /\/(request|entry|catalog)$/.test(p);      // handed to the installer on the host
+  const isReq = /\/(request|entry|catalog|apply)$/.test(p);      // handed to the installer on the host
   status(what, isReq ? "Sending the change request…" : "Working…", "busy");
   let j;
   try {
@@ -5698,9 +5795,13 @@ async function loadGL() {
         c.VPN_SERVICE_PROVIDER === "custom" ? '<span class="mut">provider custom has no server list</span>' :
         (d.servers && d.servers.timestamp ? esc(d.servers.count + " servers") : '<span class="mut">' + esc((d.servers && d.servers.error) || "unknown") + "</span>") +
         '<div class="mut">' + esc(c.VPN_UPDATER === "proton-account" ? "Updates need a Proton account (a free one is enough for free servers): Settings → 8 in the installer"
+          : c.VPN_UPDATER && c.VPN_UPDATER !== "off" && c.VPN_UPDATER_MODE === "host" ? "Updated by the installer every " + c.VPN_UPDATER + ", from this host (outside the VPN)"
           : c.VPN_UPDATER && c.VPN_UPDATER !== "off" ? "Updated by Gluetun every " + c.VPN_UPDATER + (up.status === "crashed" ? "" : up.status ? " · updater " + up.status : "")
           : "Automatic updates off (Settings → 8); the list is the one built into Gluetun") + "</div>" +
-        (up.status === "crashed" ? '<div class="err">The last server-list update failed. The list above is still used; Gluetun\'s log has the reason (installer: M → gluetun → logs).</div>' : ""))}
+        (c.VPN_UPDATER_MODE === "host" && d.host_update && d.host_update.result ? '<div class="' + (d.host_update.result === "failed" ? "err" : "mut") + '">Last update ' +
+          esc(d.host_update.result === "ok" ? "succeeded" : d.host_update.result) + (d.host_update.time ? " " + esc(ago(d.host_update.time)) : "") +
+          (d.host_update.detail ? ": " + esc(d.host_update.detail) : "") + "</div>" : "") +
+        (c.VPN_UPDATER_MODE !== "host" && up.status === "crashed" ? '<div class="err">The last server-list update failed. The list above is still used; Gluetun\'s log has the reason (installer: M → gluetun → logs).</div>' : ""))}
   </div>
   <div class="row">${btn("Restart VPN", 'data-a="restart"')} ${btn("Stop VPN", 'data-a="stop"', true)} ${btn("Start VPN", 'data-a="start"')} ${c.VPN_SERVICE_PROVIDER === "custom" || c.VPN_UPDATER === "proton-account" ? "" : btn("Update server list now", 'data-a="update_servers"')}</div>
   <h2>Server selection</h2>
@@ -5809,6 +5910,9 @@ async function loadDD() {
   <h2>Records</h2>
   ${c.DDNS_PROVIDER !== "records" ? `<div class="card mut">${c.DDNS_PROVIDER === "custom" ? "Records come from your own config.json." : "DDNS is off."} To edit records here, choose <b>records</b> in the installer: Settings → E.</div>` : `
   ${live && live.error ? `<div class="card"><span class="err">${esc(live.error)}</span></div>` : ""}
+  ${(d.state || {}).pending ? `<div class="card" style="border-left:4px solid var(--warn, #d97706)"><div class="row" style="margin:0"><b>${esc(d.state.pending)} change(s) not applied yet.</b>
+    <span class="mut">DDNS-Updater still runs with the records it had${d.state.applied_at ? " at " + esc(d.state.applied_at) : ""}.</span>
+    ${btn("Apply changes", 'id="ddapply"')}</div><div class="mut">Applying recreates only DDNS-Updater; nothing else restarts.</div></div>` : ""}
   <table><tr><th>Provider</th><th>Domain</th><th>IP version</th><th>DDNS-Updater status</th><th>Current IP</th><th>Changed</th><th></th></tr>
   ${ents.map(e => { const f = e.fields || {}, r = status[f.domain] || {}, t = (cat.providers[e.provider] || {}).title || e.provider, L = liveFor(e);
     return `<tr><td>${esc(t)}</td><td><code>${esc(f.domain || f.host || "—")}</code></td><td class="mut">${esc(f.ip_version || "default")}</td>
@@ -5819,7 +5923,7 @@ async function loadDD() {
   <div class="row"><select id="ddprov" style="min-width:220px"><option value="">Add a record for…</option>${provs.map(n => `<option value="${esc(n)}">${esc(cat.providers[n].title || n)}</option>`).join("")}</select>
     ${btn("Add record", 'id="ddadd"')} ${btn("Refresh provider list", 'id="ddcat"')}</div>
   <div id="ddform"></div>
-  <div class="mut">Changes are applied by the installer on the host: only DDNS-Updater is recreated, nothing else restarts. Tokens and passwords go into the installer's vault.</div>`}
+  <div class="mut">Save as many changes as you like, then press <b>Apply changes</b>: the installer recreates only DDNS-Updater, once. Tokens and passwords go into the installer's vault.</div>`}
   <h2>Recent change requests</h2><div class="reqs mut">…</div>`;
   const STORED = "<stored>";
   const typed = (f, v) => f && f.type === "int" && /^-?\d+$/.test(v) ? Number(v) : f && f.type === "bool" && /^(true|false)$/.test(v) ? v === "true" : v;
@@ -5853,7 +5957,7 @@ async function loadDD() {
         try { o = JSON.parse(txt); } catch (e) { toast("Not valid JSON: " + e.message, true); return; }
         if (!o || typeof o !== "object" || Array.isArray(o)) { toast("The JSON must be one object", true); return; }
         if (o.provider !== prov) { toast('"provider" must stay "' + prov + '" (add a new record for another provider)', true); return; }
-        post("/api/ddns/entry", Object.assign({op, id: DDFORM.id, json: txt}, extra), (op === "add" ? "Add" : "Save") + " this " + (P.title || prov) + " record? DDNS-Updater restarts with it.")
+        post("/api/ddns/entry", Object.assign({op, id: DDFORM.id, json: txt}, extra), (op === "add" ? "Add" : "Save") + " this " + (P.title || prov) + " record? It is used once you press Apply changes.")
           .then(r => { if (r && r.ok) { DDFORM = null; loadDD(); } });
       };
       $("#ddform").scrollIntoView({behavior: "smooth", block: "start"});
@@ -5881,16 +5985,17 @@ async function loadDD() {
       const miss = P.fields.filter(f => f.required && !f.secret && !fields[f.name]).map(f => f.name)
         .concat(P.fields.filter(f => f.required && f.secret && !fields[f.name] && !have.has(f.name)).map(f => f.name));
       if (miss.length) { toast("Required: " + miss.join(", "), true); return; }
-      post("/api/ddns/entry", Object.assign({op, id: DDFORM.id, provider: prov, fields}, extra), (op === "add" ? "Add" : "Save") + " this " + (P.title || prov) + " record? DDNS-Updater restarts with it.")
+      post("/api/ddns/entry", Object.assign({op, id: DDFORM.id, provider: prov, fields}, extra), (op === "add" ? "Add" : "Save") + " this " + (P.title || prov) + " record? It is used once you press Apply changes.")
         .then(r => { if (r && r.ok) { DDFORM = null; loadDD(); } });
     };
     $("#ddform").scrollIntoView({behavior: "smooth", block: "start"});
   };
   const add = $("#ddadd"); if (add) add.onclick = () => { const p = $("#ddprov").value; if (p) open("add", p); else toast("Choose a provider first", true); };
+  const ap = $("#ddapply"); if (ap) ap.onclick = () => post("/api/ddns/apply", {}, "Apply the DDNS changes? DDNS-Updater is recreated with the new records.").then(() => setTimeout(loadDD, 1500));
   const cr = $("#ddcat"); if (cr) cr.onclick = () => post("/api/ddns/catalog", {}, "Download DDNS-Updater's provider list again?").then(loadReqs);
   el.querySelectorAll("[data-ed]").forEach(b => b.onclick = () => { const e = ents.find(x => x.id === b.dataset.ed); if (e) open("edit", e.provider, e); });
   el.querySelectorAll("[data-cl]").forEach(b => b.onclick = () => { const e = ents.find(x => x.id === b.dataset.cl); if (e) open("add", e.provider, e, "form", true); });
-  el.querySelectorAll("[data-rm]").forEach(b => b.onclick = () => post("/api/ddns/entry", {op: "remove", id: b.dataset.rm}, "Remove this record? DDNS-Updater stops updating it.").then(loadReqs));
+  el.querySelectorAll("[data-rm]").forEach(b => b.onclick = () => post("/api/ddns/entry", {op: "remove", id: b.dataset.rm}, "Remove this record? DDNS-Updater stops updating it once you press Apply changes.").then(loadReqs));
   loadReqs();
 }
 
@@ -6053,8 +6158,11 @@ process_requests() {
                     req_result "$dir/$id.res" error "Not saved: ${DDNS_MSG:-not a valid request}" "$action"; rm -f "$dir/$id.run"; continue
                 fi
                 msg=saved; [[ "$v" =~ \"op\"[[:space:]]*:[[:space:]]*\"remove\" ]] && msg=removed
-                if ddns_apply >>"$LOG_FILE" 2>&1; then req_result "$dir/$id.res" ok "DDNS record $msg; DDNS-Updater recreated (nothing else restarted)." "$action"
-                else req_result "$dir/$id.res" error "DDNS record $msg, but DDNS-Updater was not updated: ${DDNS_MSG:-see $LOG_FILE on the host}." "$action"; fi ;;
+                ddns_publish_board
+                req_result "$dir/$id.res" ok "DDNS record $msg. Not in use yet: Apply changes when you are done ($(ddns_pending_count) waiting)." "$action" ;;
+            ddns_apply)
+                if ddns_apply >>"$LOG_FILE" 2>&1; then req_result "$dir/$id.res" ok "DDNS-Updater recreated with $(ddns_record_count) record(s); nothing else restarted." "$action"
+                else req_result "$dir/$id.res" error "DDNS-Updater was not updated: ${DDNS_MSG:-see $LOG_FILE on the host}." "$action"; fi ;;
             ddns_catalog)
                 if ddns_catalog_refresh quiet >>"$LOG_FILE" 2>&1; then req_result "$dir/$id.res" ok "Provider list updated: $(ddns_catalog_info)." "$action"
                 else req_result "$dir/$id.res" error "Could not download the provider list (no internet, or GitHub's API limit)." "$action"; fi ;;
@@ -6086,6 +6194,12 @@ process_requests() {
             pf_resync)
                 if pf_qbt_resync >>"$LOG_FILE" 2>&1; then req_result "$dir/$id.res" ok "qBittorrent is being set to Gluetun's forwarded port; the card shows the result." "$action"
                 else req_result "$dir/$id.res" error "Nothing to send: port forwarding or the qBittorrent hook is off, or Gluetun has no port yet." "$action"; fi ;;
+            vpn_update_servers)
+                if ( vpn_update_servers ) >>"$LOG_FILE" 2>&1; then
+                    req_result "$dir/$id.res" ok "Server list updated: $(sed -n 's/^detail=//p' "$FOLDER_FOR_DATA/gluetun/mediastack-servers-update.status" 2>/dev/null)" "$action"
+                else
+                    req_result "$dir/$id.res" error "Server-list update failed: $(sed -n 's/^detail=//p' "$FOLDER_FOR_DATA/gluetun/mediastack-servers-update.status" 2>/dev/null)" "$action"
+                fi ;;
             gluetun_recreate)
                 { compose_run up -d --force-recreate gluetun && compose_run up -d --remove-orphans; } >>"$LOG_FILE" 2>&1 || rc=$?
                 if (( rc == 0 )); then req_result "$dir/$id.res" ok "Gluetun and the apps behind it were recreated." "$action"
@@ -6135,10 +6249,40 @@ ddns_save_records() {   # ddns_save_records JSON
 }
 # the board reads the catalogue and the records (no secrets) from its app folder
 ddns_publish_board() {
-    local d="$FOLDER_FOR_DATA/statusboard/app"
+    local d="$FOLDER_FOR_DATA/statusboard/app" n
     [[ -n "${FOLDER_FOR_DATA:-}" && -d "$d" ]] && ! (( DRY_RUN )) || return 0
     [[ -s "$(ddns_catalog_file)" ]] && install -m 644 "$(ddns_catalog_file)" "$d/ddns-catalog.json"
     ddns_records_json >"$d/ddns-records.json"; chmod 644 "$d/ddns-records.json"
+    n=$(ddns_pending_count)
+    printf '{"pending": %s, "applied_at": %s}\n' "$n" "$(json_str "$(date -r "$(ddns_applied_file)" '+%F %T' 2>/dev/null)")" >"$d/ddns-state.json"
+    chmod 644 "$d/ddns-state.json"
+}
+# what DDNS-Updater runs with: a copy of the records (and the secret names' fingerprint) at the last apply
+ddns_applied_file() { printf '%s/ddns-applied.json' "$MS_STATE_DIR"; }
+ddns_fingerprint() {   # line 1: the records; line 2: {"<id>": hash of that record's secret values} (a new token is a change)
+    local id k h m=""
+    while IFS= read -r id; do
+        [[ -n "$id" ]] || continue
+        h=""; for k in $(printf '%s\n' "${!SECRETS[@]}" | grep -E "^DDNS_${id^^}_" | sort); do h+="$k=${SECRETS[$k]}"$'\n'; done
+        m+="${m:+,}\"$id\":\"$(printf '%s' "$h" | sha256sum | cut -c1-16)\""
+    done < <(ddns_tool_input | ddns_tool table | cut -d$'\x1f' -f1)
+    printf '%s\n{%s}\n' "$(ddns_records_json)" "$m"
+}
+ddns_mark_applied() {
+    (( DRY_RUN )) && return 0
+    install -d -m 755 "$MS_STATE_DIR"
+    local f; f=$(ddns_applied_file)
+    ddns_fingerprint >"$f.tmp" && chmod 600 "$f.tmp" && mv -f "$f.tmp" "$f"
+    ddns_publish_board
+}
+# ddns_pending_count -> how many records differ from what DDNS-Updater runs with (0 when nothing is waiting)
+ddns_pending_count() {
+    [[ "${CFG[DDNS_PROVIDER]:-none}" == records ]] || { echo 0; return 0; }
+    # never applied with this version: every record counts as waiting (Apply is harmless)
+    [[ -f "$(ddns_applied_file)" ]] || { ddns_record_count; return 0; }
+    local f; f=$(ddns_fingerprint)
+    printf '{"entries":%s,"secrets":%s,"old":%s,"old_secrets":%s}' "$(head -n 1 <<<"$f")" "$(sed -n 2p <<<"$f")" \
+        "$(head -n 1 "$(ddns_applied_file)")" "$(sed -n 2p "$(ddns_applied_file)" | grep . || echo '{}')" | ddns_tool diff 2>/dev/null || echo 1
 }
 
 # ddns_apply -- DDNS records changed: rewrite DDNS-Updater's CONFIG in the managed override and recreate only that
@@ -6159,6 +6303,7 @@ ddns_apply() {
     if ! compose_run up -d --no-deps ddns-updater >>"${LOG_FILE:-/dev/null}" 2>&1; then
         DDNS_MSG="DDNS-Updater could not be started (Settings -> E -> L shows its log)"; return 1
     fi
+    ddns_mark_applied
     log_ok "DDNS-Updater updated with $(ddns_record_count) record(s); no other container was touched"
 }
 
@@ -6414,10 +6559,12 @@ cfg_ddns() {
             [[ -f "$SECRETS_FILE" ]] && load_secrets || SECRETS_LOADED=1
             [[ -n "${FOLDER_FOR_DATA:-}" ]] || resolve_runtime
             ddns_catalog_ensure || true
-            local ch n id prov before; before=$(ddns_records_json)
+            local ch n id prov pend
             while :; do
                 printf '\n  Provider list: %s\n' "$(ddns_catalog_info)"
                 ddns_list_records
+                pend=$(ddns_pending_count)
+                (( pend )) && printf '   %s%s change(s) not applied yet%s (DDNS-Updater still runs with the previous records)\n' "$Y" "$pend" "$NC"
                 printf '\n   A) Add a record   C) Clone   E) Edit   R) Remove   L) DDNS-Updater log   P) Refresh the provider list   Enter = done\n'
                 read -rp "  Choice: " ch || ch=""
                 case "${ch,,}" in
@@ -6436,8 +6583,8 @@ cfg_ddns() {
                     "") break ;;
                 esac
             done
-            if [[ "$(ddns_records_json)" != "$before" ]] && docker ps -aq --filter 'name=^ddns-updater$' 2>/dev/null | grep -q . \
-                && confirm "Use the changed records now (recreates only DDNS-Updater)?" y; then
+            if (( $(ddns_pending_count) )) && docker ps -aq --filter 'name=^ddns-updater$' 2>/dev/null | grep -q . \
+                && confirm "Apply the $(ddns_pending_count) DDNS change(s) now (recreates only DDNS-Updater)?" y; then
                 save_config
                 if ddns_apply; then :; else log_warn "Not applied: $DDNS_MSG"; fi
             fi ;;
@@ -6899,6 +7046,13 @@ def main():
             print("UNSET\t%s\t-" % k)
         for new, old in copies:
             print("COPY\t%s\t%s" % (new, old))
+    elif cmd == "diff":                                  # records changed since the last apply (a changed secret: 1)
+        new = {e["id"]: e for e in entries}
+        old = {e["id"]: e for e in (doc.get("old") or [])}
+        ns, os_ = doc.get("secrets") or {}, doc.get("old_secrets") or {}
+        changed = set(new) ^ set(old)
+        changed |= {k for k in set(new) & set(old) if new[k] != old[k] or ns.get(k) != os_.get(k)}
+        print(len(changed))
     elif cmd == "sample":
         try:
             print(json.dumps(sample(cat, entries, sys.argv[2], sys.argv[3] if len(sys.argv) > 3 else ""), indent=2))
@@ -9152,9 +9306,9 @@ FIX
     st "DDNS JSON editing + board editor"  '( command -v python3 >/dev/null || exit 0; st_prep internet jellyfin tailscale core; MS_CONF_DIR=$t/dj; MS_STATE_DIR=$t/dj; mkdir -p $t/dj; DDNS_RECORDS_FILE=$t/dj/ddns-records.json; FOLDER_FOR_DATA=$t/dj/none; save_secrets() { :; }; save_config() { :; }; ddns_tool catalog test $t/dd/docs >$t/dj/ddns-catalog.json && [[ "$(ddns_tool_input | ddns_tool sample cloudflare)" == *"\"token\": \"yourtoken\""* ]] && b() { printf "%s" "$1" | base64 -w0; } && ! ddns_apply_request "{\"op\":\"add\",\"id\":\"\",\"json_b64\":\"$(b "{\"provider\":\"cloudflare\",\"zone_identifier\":\"z\",\"domain\":\"j.example.org\",\"ttl\":1,\"token\":\"yourtoken\"}")\"}" && ddns_apply_request "{\"op\":\"add\",\"id\":\"\",\"json_b64\":\"$(b "{\"provider\":\"cloudflare\",\"zone_identifier\":\"z\",\"domain\":\"j.example.org\",\"ttl\":1,\"token\":\"t\$1\",\"email\":\"a@b.c\",\"key\":\"k1\"}")\"}" && id=$(ddns_record_id 1) && [[ "${SECRETS[DDNS_${id^^}_TOKEN]}" == "t\$1" && "${SECRETS[DDNS_${id^^}_KEY]}" == k1 ]] && [[ "$(ddns_tool_input | ddns_tool sample cloudflare "$id")" == *"\"token\": \"<stored>\""* ]] && ddns_apply_request "{\"op\":\"edit\",\"id\":\"$id\",\"json_b64\":\"$(b "{\"provider\":\"cloudflare\",\"zone_identifier\":\"z\",\"domain\":\"k.example.org\",\"ttl\":1,\"token\":\"<stored>\"}")\"}" && [[ "${SECRETS[DDNS_${id^^}_TOKEN]}" == "t\$1" && -z "${SECRETS[DDNS_${id^^}_KEY]:-}" ]] && grep -q "k.example.org" $t/dj/ddns-records.json && ! grep -q "t\\\$1" $t/dj/ddns-records.json && render_statusboard_app | grep -q "/api/ddns/entry" && render_statusboard_html | grep -q "ddmj" )'
     st "DDNS form prompts read the keyboard" '( command -v python3 >/dev/null || exit 0; st_prep internet jellyfin tailscale core; MS_CONF_DIR=$t/df; MS_STATE_DIR=$t/df; mkdir -p $t/df; DDNS_RECORDS_FILE=$t/df/ddns-records.json; FOLDER_FOR_DATA=$t/df/none; save_secrets() { :; }; save_config() { :; }; is_tty() { true; }; ASSUME_YES=0; ddns_tool catalog test $t/dd/docs >$t/df/ddns-catalog.json && grep -q "\"schema\": $DDNS_CATALOG_SCHEMA," $t/df/ddns-catalog.json && [[ "$(ddns_tool_input | ddns_tool fields opendns | awk -F"\037" "{printf \"%s=%s \", \$1, \$2}")" == "domain=1 username=1 password=1 hostname=0 ip_version=0 " ]] && ddns_edit_record opendns >/dev/null 2>&1 < <(printf "h.example.com\nmatt\np\$w\np\$w\n\n\n") && id=$(ddns_record_id 1) && grep -q "\"domain\": \"h.example.com\", \"username\": \"matt\"" $t/df/ddns-records.json && [[ "${SECRETS[DDNS_${id^^}_PASSWORD]}" == "p\$w" ]] )'
     st "DDNS clone + live status"          '( command -v python3 >/dev/null || exit 0; st_prep internet jellyfin tailscale core; MS_CONF_DIR=$t/dc; MS_STATE_DIR=$t/dc; mkdir -p $t/dc; DDNS_RECORDS_FILE=$t/dc/ddns-records.json; FOLDER_FOR_DATA=$t/dc/none; save_secrets() { :; }; save_config() { :; }; ddns_tool catalog test $t/dd/docs >$t/dc/ddns-catalog.json && ddns_apply_request "{\"op\":\"add\",\"provider\":\"duckdns\",\"fields\":{\"domain\":\"a.duckdns.org\",\"token\":\"t\$1\"}}" && a=$(ddns_record_id 1) && ddns_apply_request "{\"op\":\"add\",\"copy_from\":\"$a\",\"provider\":\"duckdns\",\"fields\":{\"domain\":\"b.duckdns.org\"}}" && b=$(ddns_record_id 2) && [[ "$b" != "$a" && "${SECRETS[DDNS_${b^^}_TOKEN]}" == "t\$1" ]] && ! ddns_apply_request "{\"op\":\"add\",\"copy_from\":\"$a\",\"provider\":\"duckdns\",\"fields\":{\"domain\":\"A.duckdns.org\"}}" && [[ "$DDNS_MSG" == *"already exists"* ]] && ddns_apply_request "{\"op\":\"remove\",\"id\":\"$a\"}" && [[ "${SECRETS[DDNS_${b^^}_TOKEN]}" == "t\$1" && -z "${SECRETS[DDNS_${a^^}_TOKEN]:-}" ]] && mkdir -p $t/dc/www && printf "%s\n" "<table><tr><th>Domain</th></tr><tr><td data-label=\"Domain\"><a href=\"http://b.duckdns.org\">b.duckdns.org</a></td><td data-label=\"Owner\">@</td><td data-label=\"Provider\"><a href=\"https://www.duckdns.org/\">DuckDNS</a></td><td data-label=\"IP Version\">ipv4</td><td data-label=\"Update Status\"><span class=\"error\">Failure</span> (bad token), 3m0s ago</td><td data-label=\"Current IP\">N/A</td></tr></table>" >$t/dc/www/index.html && l=$(ddns_tool live "file://$t/dc/www/index.html") && [[ "$l" == "b.duckdns.org"$'"'"'\x1f'"'"'"Failure (bad token), 3m0s ago"$'"'"'\x1f'"'"'"bad"$'"'"'\x1f'"'"'"DuckDNS" ]] && render_statusboard_app | grep -q "DDNS_INTERNAL_URL" && render_statusboard_html | grep -q "data-cl" && render_statusboard_html | grep -q "data-add=" && render_statusboard_app | grep -q "/api/gluetun/servers" )'
-    st "DDNS change recreates only DDNS-Updater" '( command -v python3 >/dev/null || exit 0; st_prep internet jellyfin tailscale core; MS_CONF_DIR=$t/da; MS_STATE_DIR=$t/da; mkdir -p $t/da; DDNS_RECORDS_FILE=$t/da/ddns-records.json; FOLDER_FOR_DATA=$t/da/none; save_secrets() { :; }; save_config() { :; }; require_config() { :; }; resolve_runtime() { :; }; load_secrets() { :; }; docker_up() { :; }; write_override() { echo override >>$t/da/calls; }; compose_run() { echo "compose $*" >>$t/da/calls; }; svc_enabled() { [[ "$1" == ddns-updater ]]; }; CFG[DDNS_PROVIDER]=records; ddns_tool catalog test $t/dd/docs >$t/da/ddns-catalog.json && ddns_apply_request "{\"op\":\"add\",\"provider\":\"duckdns\",\"fields\":{\"domain\":\"a.duckdns.org\",\"token\":\"t1\"}}" && ddns_apply >/dev/null && [[ "$(grep -c "^compose up" $t/da/calls)" == 1 ]] && grep -qx "compose up -d --no-deps ddns-updater" $t/da/calls && grep -qx override $t/da/calls && ! grep -qE "compose (pull|restart|stop|down)" $t/da/calls && [[ "$DDNS_CONFIG_RENDERED" == *a.duckdns.org* ]] )'
+    st "DDNS change recreates only DDNS-Updater" '( command -v python3 >/dev/null || exit 0; st_prep internet jellyfin tailscale core; MS_CONF_DIR=$t/da; MS_STATE_DIR=$t/da; mkdir -p $t/da; DDNS_RECORDS_FILE=$t/da/ddns-records.json; FOLDER_FOR_DATA=$t/da/none; save_secrets() { :; }; save_config() { :; }; require_config() { :; }; resolve_runtime() { :; }; load_secrets() { :; }; docker_up() { :; }; write_override() { echo override >>$t/da/calls; }; compose_run() { echo "compose $*" >>$t/da/calls; }; svc_enabled() { [[ "$1" == ddns-updater ]]; }; CFG[DDNS_PROVIDER]=records; ddns_tool catalog test $t/dd/docs >$t/da/ddns-catalog.json && ddns_apply_request "{\"op\":\"add\",\"provider\":\"duckdns\",\"fields\":{\"domain\":\"a.duckdns.org\",\"token\":\"t1\"}}" && ddns_apply >/dev/null && [[ "$(grep -c "^compose up" $t/da/calls)" == 1 ]] && grep -qx "compose up -d --no-deps ddns-updater" $t/da/calls && grep -qx override $t/da/calls && ! grep -qE "compose (pull|restart|stop|down)" $t/da/calls && [[ "$DDNS_CONFIG_RENDERED" == *a.duckdns.org* ]] && [[ $(ddns_pending_count) == 0 ]] && ddns_apply_request "{\"op\":\"add\",\"provider\":\"duckdns\",\"fields\":{\"domain\":\"b.duckdns.org\",\"token\":\"t2\"}}" && ddns_apply_request "{\"op\":\"add\",\"provider\":\"duckdns\",\"fields\":{\"domain\":\"c.duckdns.org\",\"token\":\"t3\"}}" && [[ $(ddns_pending_count) == 2 && "$(grep -c "^compose up" $t/da/calls)" == 1 ]] && id=$(ddns_record_id 1) && SECRETS[DDNS_${id^^}_TOKEN]=changed && [[ $(ddns_pending_count) == 3 ]] && ddns_apply >/dev/null && [[ $(ddns_pending_count) == 0 && "$(grep -c "^compose up" $t/da/calls)" == 2 ]] )'
     st "WireGuard addresses + endpoint reset" '( [[ "$(wg_addresses_usable "10.2.0.2/32,2a07:b944::2:2/128")" == 10.2.0.2/32 && "$(wg_addresses_usable "10.64.1.2/32")" == 10.64.1.2/32 && "$(wg_addresses_usable "fd00::2/128")" == fd00::2/128 ]] && CFG[VPN_SERVICE_PROVIDER]=protonvpn CFG[VPN_ENDPOINT_IP]=1.2.3.4 CFG[VPN_ENDPOINT_PORT]=51820 CFG[WIREGUARD_PUBLIC_KEY]=x && vpn_normalize && [[ "${CFG[VPN_ENDPOINT_IP]}" == 1.2.3.4 && -z "$(vpn_wg_pubkey_env)" ]] && CFG[VPN_SERVICE_PROVIDER]=custom && [[ "$(vpn_wg_pubkey_env)" == x ]] && CFG[VPN_SERVICE_PROVIDER]=custom && CFG[VPN_TYPE]=wireguard && h=$(vpn_line_hints "ERROR VPN settings: provider settings: server selection: Wireguard server selection settings: endpoint IP is not set") && [[ "$h" == *"import your wg0.conf"* ]] && CFG[VPN_SERVICE_PROVIDER]=mullvad && h=$(vpn_line_hints "ERROR ... endpoint IP is not set") && [[ "$h" == *"must be blank"* ]] )'
-    st "Gluetun server-list updater patch"  '( st_prep internet jellyfin tailscale core; CFG[VPN_SERVICE_PROVIDER]=mullvad; CFG[VPN_SERVERS_UPDATE_PERIOD]=480h; o=$(render_override "$t/y/docker-compose.yaml"); [[ "$o" == *"UPDATER_PERIOD=480h"* && "$o" != *PROTONVPN* ]] && CFG[VPN_SERVICE_PROVIDER]=protonvpn && o=$(render_override "$t/y/docker-compose.yaml") && [[ "$o" != *UPDATER_PERIOD* ]] && CFG[VPN_UPDATER_PROTON_EMAIL]=me@example.org && o=$(render_override "$t/y/docker-compose.yaml") && [[ "$o" == *"UPDATER_PROTONVPN_EMAIL=me@example.org"* && "$o" == *"UPDATER_PROTONVPN_PASSWORD=\${UPDATER_PROTONVPN_PASSWORD:-}"* ]] && CFG[VPN_SERVERS_UPDATE_PERIOD]=off && o=$(render_override "$t/y/docker-compose.yaml") && [[ "$o" != *UPDATER_PERIOD* && "$o" != *UPDATER_PROTONVPN* ]] && validate_key VPN_SERVERS_UPDATE_PERIOD 480h && ! validate_key VPN_SERVERS_UPDATE_PERIOD 15d && validate_key SERVER_COUNTRIES "Switzerland,Netherlands" && ! validate_key SERVER_CITIES "a=b" )'
+    st "Gluetun server-list updater patch"  '( st_prep internet jellyfin tailscale core; CFG[VPN_SERVICE_PROVIDER]=mullvad; CFG[VPN_SERVERS_UPDATE_PERIOD]=480h; o=$(render_override "$t/y/docker-compose.yaml"); [[ "$o" == *"UPDATER_PERIOD=480h"* && "$o" != *PROTONVPN* ]] && CFG[VPN_SERVICE_PROVIDER]=protonvpn && o=$(render_override "$t/y/docker-compose.yaml") && [[ "$o" != *UPDATER_PERIOD* ]] && CFG[VPN_UPDATER_PROTON_EMAIL]=me@example.org && o=$(render_override "$t/y/docker-compose.yaml") && [[ "$o" != *UPDATER_PROTONVPN* && "$o" != *UPDATER_PERIOD* ]] && vpn_updates_on_host && mkdir -p $t/vs && MS_UNIT_DIR=$t/vs && systemctl() { :; }; run() { "$@"; }; write_file() { cat >"$1"; }; svc_enabled() { true; }; vpn_server_units >/dev/null && grep -qx "OnUnitActiveSec=480h" $t/vs/mediastack-vpn-servers.timer && grep -q -- "--helper vpn-servers --yes$" $t/vs/mediastack-vpn-servers.service && CFG[VPN_SERVERS_UPDATE_PERIOD]=off && o=$(render_override "$t/y/docker-compose.yaml") && [[ "$o" != *UPDATER_PERIOD* && "$o" != *UPDATER_PROTONVPN* ]] && validate_key VPN_SERVERS_UPDATE_PERIOD 480h && ! validate_key VPN_SERVERS_UPDATE_PERIOD 15d && validate_key SERVER_COUNTRIES "Switzerland,Netherlands" && ! validate_key SERVER_CITIES "a=b" )'
     st "portable backup crypto round-trip"  '( printf "secret data\n" | portable_encrypt "correct horse battery" >"$t/b.msbak" && is_portable_backup "$t/b.msbak" && [[ "$(portable_decrypt "$t/b.msbak" "correct horse battery")" == "secret data" ]] && ! portable_decrypt "$t/b.msbak" "wrong passphrase!!" >/dev/null 2>&1 && ! grep -q "secret data" "$t/b.msbak" )'
     st "--set validation"                   'validate_key CERT_MODE selfsigned && ! validate_key CERT_MODE self && validate_key ACCESS_MODE lan && ! validate_key DATA_STORAGE smb && validate_key MEDIA_REMOTE "//nas/media" && validate_key BACKUP_KEEP 7 && ! validate_key BACKUP_KEEP x && ! validate_key NOPE 1 && ! validate_key DOMAIN "a b"'
     st "v1.x config keeps old behaviour"    '( MS_CONF_DIR="$t/c3"; CONF_FILE="$t/c3/m.conf"; mkdir -p "$t/c3"; printf "%s\n" "DOMAIN='"'"'x.org'"'"'" >"$CONF_FILE"; REF_OVERRIDE=""; load_config; [[ ${CFG[ACCESS_MODE]} == internet && ${CFG[CERT_MODE]} == letsencrypt && ${CFG[SERVICE_PRESET]} == custom && ${CFG[TAILSCALE_CONTROL]} == headscale ]] )'
