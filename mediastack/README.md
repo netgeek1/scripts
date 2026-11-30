@@ -870,8 +870,13 @@ Every HTTPS router upstream uses the `traefik-bouncer@file` middleware, which is
 
 - **Own LAPI key.** Upstream ships a sample `crowdsecLapiKey` that no CrowdSec knows; with it the bouncer refuses
   requests. The installer generates `CROWDSEC_BOUNCER_KEY` (vault) and writes it into Traefik's `dynamic.yaml` on
-  every apply. CrowdSec registers it at start (`BOUNCER_KEY_traefik`), and also installs the
-  `crowdsecurity/traefik` and `crowdsecurity/http-cve` collections (`COLLECTIONS`).
+  every apply. CrowdSec registers it at start (`BOUNCER_KEY_traefik`). The status board reads decisions with its own
+  key (`STATUSBOARD_CROWDSEC_KEY`, shown as `statusboard` in `cscli bouncers list`).
+- **Parsers.** `<data>/crowdsec` is mounted over CrowdSec's `/etc/crowdsec`, so only the collections in `COLLECTIONS`
+  are installed: `crowdsecurity/linux` (the base parsers: without it no log line passes the first stage and nothing is
+  detected), `crowdsecurity/traefik` and `crowdsecurity/http-cve`. After each Apply the installer runs the latest
+  Traefik log line through `cscli explain` and warns if it is not parsed; the board's CrowdSec tab shows the same
+  warning when lines are read but none parsed.
 - **Plugin download retry.** Traefik downloads the plugin from plugins.traefik.io when it starts. If that fails
   (no internet yet, a timeout, an integrity-check error), plugins stay off. The middleware then doesn't exist and
   every hostname answers **404** ("middleware traefik-bouncer@file does not exist"). After starting, Apply checks
@@ -879,6 +884,15 @@ Every HTTPS router upstream uses the `traefik-bouncer@file` middleware, which is
   fails too.
 
 Enrolling in the CrowdSec console (`cscli console enroll …`) is optional and stays a manual step.
+
+**Is it working?**
+
+| Check | Healthy |
+|---|---|
+| `sudo docker exec crowdsec cscli metrics show acquisition` | "Lines parsed" grows with "Lines read" |
+| `sudo docker exec crowdsec cscli bouncers list` | `traefik@<Traefik's IP>` with a recent "Last API pull" once internet visitors arrived (LAN clients are trusted and never checked) |
+| `sudo docker exec crowdsec cscli alerts list` | your own detections over time |
+| Ban a phone's mobile-data IP for 5 minutes (board or `cscli decisions add --ip … --duration 5m`) | that phone gets **403** on your HTTPS addresses |
 
 ### Tailscale
 
