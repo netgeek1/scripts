@@ -927,7 +927,7 @@ With `TAILSCALE_CONTROL=tailscale`, only `TS_EXTRA_ARGS` is overridden: the same
 | Image | `ghcr.io/advplyr/audiobookshelf:latest` (official) |
 | Runs as | `user: PUID:PGID`, the service account. ABS does not support PUID/PGID environment variables |
 | Web UI | `http://<host>:13378` (`WEBUI_PORT_AUDIOBOOKSHELF` in `.env`, added once and then yours to change) and `https://audiobookshelf.<domain>` via Traefik |
-| Network | `mediastack` bridge, not behind Gluetun. It serves media and needs no VPN |
+| Network | `mediastack` bridge, not behind Gluetun (it serves media and needs no VPN); main menu V can move it behind Gluetun |
 | `/config`, `/metadata` | `<FOLDER_FOR_DATA>/audiobookshelf/{config,metadata}`. `/config` is SQLite and ABS warns against network storage, so the installer warns if app data isn't local |
 | `/audiobooks` | `<FOLDER_FOR_MEDIA>/media/audio`, upstream's audiobook folder, so downloads land where ABS reads them |
 | `/podcasts` | `<FOLDER_FOR_MEDIA>/media/podcasts` (created) |
@@ -937,6 +937,25 @@ In ABS, create libraries pointing at `/audiobooks`, `/podcasts` and/or `/books`.
 
 The Traefik route deliberately has **no Authentik forward-auth**. ABS has its own login, and its mobile apps call
 the API directly, which forward-auth would break. It keeps upstream's security headers and CrowdSec bouncer.
+
+**Sign in with Authentik (OpenID Connect).** Instead of forward-auth, ABS signs in through Authentik itself, which its
+web page and mobile apps both support:
+
+- **Authentik side, every Apply:** a blueprint (`<data>/authentik/blueprints/mediastack-audiobookshelf.yaml`) creates
+  the OAuth2 provider and the "Audiobookshelf" application.
+  - The client secret (`ABS_OIDC_CLIENT_SECRET`, generated) stays in the vault; Authentik reads it from its containers'
+    environment (`!Env`), so it is not in the file.
+  - Callbacks are allowed for `https://audiobookshelf.<domain>` and the LAN address, plus the ABS app (`audiobookshelf://oauth`).
+- **ABS side, once:** Post-install helpers → **A**. Paste an ABS admin API key (ABS: Settings → API Keys); it goes to the
+  vault (`ABS_API_KEY`). The installer sets ABS's authentication settings through its API (the key and the settings
+  travel in a curl config held in memory, never on a command line). Every later Apply checks them and corrects them if
+  they changed.
+- **Result:** ABS's login page shows **Login with Authentik**. An Authentik user signs in as the ABS user with the same
+  username. No accounts are created automatically, so add the user in ABS first. The local login stays available as a
+  fallback.
+- **Reaching Authentik:** ABS calls Authentik server to server. Its container (or Gluetun's, when ABS is behind the
+  VPN) maps `auth.<domain>` to Traefik's address on the stack network, so no port forwarding is needed. Authentik's
+  certificate must be trusted: a real certificate, as with Let's Encrypt or your own.
 
 ---
 
@@ -1222,7 +1241,7 @@ password**.
 ## Testing
 
 ```bash
-./mediastack-installer.sh --self-test     # 116 checks, no root/Docker/network needed
+./mediastack-installer.sh --self-test     # 117 checks, no root/Docker/network needed
 ```
 
 The self-test covers:
