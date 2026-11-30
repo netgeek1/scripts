@@ -23,7 +23,7 @@ After installation it handles day-2 operations:
 - uninstall
 
 > Version: see `SCRIPT_VERSION` in the script. History: [CHANGELOG.md](CHANGELOG.md).
-> How this stack differs from setting up upstream by hand: [DIFFERENCES.md](DIFFERENCES.md).
+> What this all-in-one script does, and how it differs from upstream: [DIFFERENCES.md](DIFFERENCES.md).
 > This is an independent helper, not part of the upstream MediaStack project.
 
 ---
