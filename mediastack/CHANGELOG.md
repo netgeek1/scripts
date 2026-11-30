@@ -3,6 +3,30 @@
 All notable changes to **mediastack-installer.sh**. Newest first.
 `SCRIPT_VERSION` in the script is the authoritative version string. Versions follow `MAJOR.MINOR.PATCH`.
 
+## v3.15.0 — 2026-11-29 — ProtonVPN: published list unattended, Proton sign-in from the menu
+
+### Changed
+- **Unattended ProtonVPN server-list updates (the timer, the board's button) use the published list only**
+  (github.com/qdm12/gluetun-servers). There is no Proton sign-in, so no CAPTCHA to fail on. The board's Server list
+  card says so.
+- **Proton's newest list: installer menu 8 → 5.** After the published list it asks "Also sign in to Proton for its
+  newest list?". It then asks you to have a browser ready and waits for Enter, because Gluetun gives a Proton CAPTCHA
+  only 20 seconds before it retries.
+
+## v3.14.1 — 2026-11-29 — Quiet server-list update; clearer server dropdowns
+
+### Fixed
+- Running the server-list update from the menu printed `[FAIL] rc=1 … docker run …`, `[FAIL] … live=1` and "Action
+  'vpn_update_servers' ended with rc=1" when Proton refused the sign-in. The failure was already handled and explained;
+  the extra lines are gone. The outcome (ok / partly done / failed, with the reason) is in the status file, which the
+  board request also reads now.
+- Board, server selection: a list was narrowed by every other choice, so with Zurich chosen no other country was
+  offered. Lists now narrow only top-down (country → region → city → server). "N servers match" still counts every
+  choice.
+  - A chosen value that no server matches together with the other choices shows "(0 match)" in red, for example a
+    second country before one of its cities is added.
+  - An empty list says "no other cities for the choices above" instead of showing an empty dropdown.
+
 ## v3.14.0 — 2026-11-29 — ProtonVPN CAPTCHA, published server list, dropdown retry
 
 ### Added
