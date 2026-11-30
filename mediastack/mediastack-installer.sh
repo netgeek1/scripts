@@ -20,7 +20,7 @@
 set -Eeuo pipefail
 umask 022
 
-readonly SCRIPT_VERSION="3.15.0"
+readonly SCRIPT_VERSION="3.15.1"
 readonly SCRIPT_NAME="mediastack-installer"
 SCRIPT_PATH="$(readlink -f "${BASH_SOURCE[0]}")"
 readonly SCRIPT_PATH
@@ -5367,6 +5367,16 @@ def _app_json(name, default):
         return default
 
 
+def page_version():
+    """The board version on disk (the installer writes it into index.html): a page showing another one is out of date."""
+    try:
+        with open(os.path.join(APP_DIR, "index.html"), encoding="utf-8") as f:
+            m = re.search(r'const PAGE_VERSION = "([0-9.]+)"', f.read(20000))
+        return m.group(1) if m else ""
+    except OSError:
+        return ""
+
+
 class _DDRows(HTMLParser):
     """DDNS-Updater's own page: one <tr> per record, cells marked data-label (Domain, Update Status, ...)."""
     def __init__(self):
@@ -5587,7 +5597,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, f.read(), "text/html; charset=utf-8")
         routes = {
             "/api/health": lambda: "ok",
-            "/api/whoami": lambda: {"user": self._user(), "can_act": self._can_act(), "features": FEATURES},
+            "/api/whoami": lambda: {"user": self._user(), "can_act": self._can_act(), "features": FEATURES,
+                                    "version": page_version()},
             "/api/headscale": headscale_status,
             "/api/tailscale": tailscale_status,
             "/api/gluetun": gluetun_status,
@@ -5721,6 +5732,7 @@ function status(title, detail, state) {
   t.style.display = "block";
   if (state !== "busy") t._h = setTimeout(() => t.style.display = "none", state === "bad" ? 12000 : 7000);
 }
+const PAGE_VERSION = "__MS_VERSION__";
 let lastBtn = null;
 document.addEventListener("click", e => { const b = e.target.closest && e.target.closest("button.act"); if (b) lastBtn = b; }, true);
 const REQ_STATE = {queued: "Queued: waiting for the installer on the host", running: "The installer is applying it (Gluetun restarts; up to a few minutes)"};
@@ -5866,6 +5878,7 @@ function renderSel(c) {
 async function loadGL() {
   if (GLEDIT) return;                    // choosing servers: the 10 s refresh leaves the tab alone
   const j = await get("/api/gluetun"); const el = $("#gl");
+  if (GLEDIT) return;                    // editing started while this refresh was on its way
   if (!j.ok) { el.innerHTML = fail(j.error); return; }
   const d = j.data, c = d.config, ip = d.public_ip || {}, vpn = d.vpn || {}, pf = d.port_forward || {}, up = d.updater || {};
   const running = vpn.status === "running";
@@ -6093,7 +6106,7 @@ async function refresh() { const el = $("#" + TAB); if (!el.innerHTML) el.innerH
   try { await loaders[TAB](); } catch (e) { el.innerHTML = fail(e); } }
 document.querySelectorAll("nav button").forEach(b => b.onclick = () => show(b.dataset.t));
 get("/api/whoami").then(j => { CAN = !!(j.ok && j.data.can_act); const u = j.ok ? j.data.user : "";
-  $("#who").textContent = u ? u + (CAN ? "" : " (read-only)") : CAN ? "changes enabled on the LAN port" : "read-only: open https://status.<domain> to make changes";
+  $("#who").textContent = (u ? u + (CAN ? "" : " (read-only)") : CAN ? "changes enabled on the LAN port" : "read-only: open https://status.<domain> to make changes") + " · v" + PAGE_VERSION;
   // tabs for what is installed: Tailscale (the node container), Headscale (the control server), or both
   const f = (j.ok && j.data.features) || {tailscale: true};
   const tabOn = {ts: f.tailscale !== false, hs: !!f.headscale};
@@ -6101,6 +6114,14 @@ get("/api/whoami").then(j => { CAN = !!(j.ok && j.data.can_act); const u = j.ok 
   const avail = [...document.querySelectorAll("nav button")].filter(b => !b.hidden).map(b => b.dataset.t);
   let t = avail[0]; try { const saved = localStorage.getItem("tab"); if (avail.includes(saved)) t = saved; } catch (e) {} show(t); });
 setInterval(refresh, 10000);
+// the installer rewrote the board while this page was open: its code here is old until it is reloaded
+setInterval(() => get("/api/whoami").then(j => {
+  if (j.ok && j.data.version && j.data.version !== PAGE_VERSION && !$("#newver")) {
+    const d = document.createElement("div"); d.id = "newver"; d.className = "card";
+    d.style.cssText = "margin:12px auto;max-width:1160px;border-left:4px solid var(--warn)";
+    d.innerHTML = 'The status board was updated to v' + esc(j.data.version) + ' (this page is v' + esc(PAGE_VERSION) + '). <button class="act" onclick="location.reload()">Reload</button>';
+    document.querySelector("main").prepend(d);
+  } }), 60000);
 </script>
 </body>
 </html>
@@ -6114,7 +6135,7 @@ write_statusboard_app() {
     (( DRY_RUN )) && { log_info "[dry-run] would write the status board app to $d"; return 0; }
     for f in app.py index.html; do
         tmp=$(mktemp)
-        if [[ $f == app.py ]]; then render_statusboard_app >"$tmp"; else render_statusboard_html >"$tmp"; fi
+        if [[ $f == app.py ]]; then render_statusboard_app >"$tmp"; else render_statusboard_html | sed "s/__MS_VERSION__/$SCRIPT_VERSION/" >"$tmp"; fi
         if ! cmp -s "$tmp" "$d/$f"; then install -m 644 -o root -g root "$tmp" "$d/$f"; chg=1; fi
         rm -f "$tmp"
     done
@@ -9392,7 +9413,7 @@ FIX
     st "DDNS records (any provider)"       '( command -v python3 >/dev/null || exit 0; st_prep internet jellyfin tailscale core; MS_CONF_DIR=$t/dd; MS_STATE_DIR=$t/dd; DDNS_RECORDS_FILE=$t/dd/ddns-records.json; FOLDER_FOR_DATA=$t/dd/none; save_secrets() { :; }; save_config() { :; }; ddns_tool catalog test $t/dd/docs >$t/dd/ddns-catalog.json && grep -q "\"duckdns\"" $t/dd/ddns-catalog.json && CFG[DDNS_PROVIDER]=cloudflare && CFG[DDNS_RECORDS]="example.org,*.example.org" && CFG[DDNS_CF_ZONE_ID]=0123456789abcdef0123456789abcdef && SECRETS[CLOUDFLARE_DNS_API_TOKEN]="cf\"tok" && ddns_migrate_legacy >/dev/null && [[ "${CFG[DDNS_PROVIDER]}" == records && $(ddns_record_count) == 2 ]] && [[ -z "$(ddns_tool_input | ddns_tool check)" ]] && ddns_apply_request "{\"op\":\"add\",\"provider\":\"duckdns\",\"fields\":{\"domain\":\"a\$b.duckdns.org\",\"token\":\"dk1\"}}" && [[ $(ddns_record_count) == 3 ]] && [[ "$(printf "%s\n" "${!SECRETS[@]}" | grep -c "^DDNS_E.*_TOKEN$")" == 3 ]] && ! ddns_apply_request "{\"op\":\"add\",\"provider\":\"duckdns\",\"fields\":{\"domain\":\"x.duckdns.org\"}}" >/dev/null && svc_enabled() { [[ "$1" == ddns-updater || "$1" == traefik ]]; } && ddns_render && [[ "$DDNS_CONFIG_RENDERED" == *"\"proxied\":false"* && "$DDNS_CONFIG_RENDERED" == *"\"ttl\":1"* ]] && y=$(ddns_config_yaml_value) && [[ "$y" == *"a\$\$b.duckdns.org"* && "$y" == *"\${MS_DDNS_E"*"_TOKEN:?err}"* && "$y" != *"\$\${MS_DDNS"* ]] && ( ddns_export_secrets; env | grep -q "^MS_DDNS_E[0-9A-F]*_TOKEN=cf\\\\\"tok$" ) && id=$(ddns_record_id 3) && ddns_apply_request "{\"op\":\"remove\",\"id\":\"$id\"}" && [[ $(ddns_record_count) == 2 ]] && [[ -z "$(printf "%s\n" "${!SECRETS[@]}" | grep "^DDNS_${id^^}_")" ]] )'
     st "DDNS JSON editing + board editor"  '( command -v python3 >/dev/null || exit 0; st_prep internet jellyfin tailscale core; MS_CONF_DIR=$t/dj; MS_STATE_DIR=$t/dj; mkdir -p $t/dj; DDNS_RECORDS_FILE=$t/dj/ddns-records.json; FOLDER_FOR_DATA=$t/dj/none; save_secrets() { :; }; save_config() { :; }; ddns_tool catalog test $t/dd/docs >$t/dj/ddns-catalog.json && [[ "$(ddns_tool_input | ddns_tool sample cloudflare)" == *"\"token\": \"yourtoken\""* ]] && b() { printf "%s" "$1" | base64 -w0; } && ! ddns_apply_request "{\"op\":\"add\",\"id\":\"\",\"json_b64\":\"$(b "{\"provider\":\"cloudflare\",\"zone_identifier\":\"z\",\"domain\":\"j.example.org\",\"ttl\":1,\"token\":\"yourtoken\"}")\"}" && ddns_apply_request "{\"op\":\"add\",\"id\":\"\",\"json_b64\":\"$(b "{\"provider\":\"cloudflare\",\"zone_identifier\":\"z\",\"domain\":\"j.example.org\",\"ttl\":1,\"token\":\"t\$1\",\"email\":\"a@b.c\",\"key\":\"k1\"}")\"}" && id=$(ddns_record_id 1) && [[ "${SECRETS[DDNS_${id^^}_TOKEN]}" == "t\$1" && "${SECRETS[DDNS_${id^^}_KEY]}" == k1 ]] && [[ "$(ddns_tool_input | ddns_tool sample cloudflare "$id")" == *"\"token\": \"<stored>\""* ]] && ddns_apply_request "{\"op\":\"edit\",\"id\":\"$id\",\"json_b64\":\"$(b "{\"provider\":\"cloudflare\",\"zone_identifier\":\"z\",\"domain\":\"k.example.org\",\"ttl\":1,\"token\":\"<stored>\"}")\"}" && [[ "${SECRETS[DDNS_${id^^}_TOKEN]}" == "t\$1" && -z "${SECRETS[DDNS_${id^^}_KEY]:-}" ]] && grep -q "k.example.org" $t/dj/ddns-records.json && ! grep -q "t\\\$1" $t/dj/ddns-records.json && render_statusboard_app | grep -q "/api/ddns/entry" && render_statusboard_html | grep -q "ddmj" )'
     st "DDNS form prompts read the keyboard" '( command -v python3 >/dev/null || exit 0; st_prep internet jellyfin tailscale core; MS_CONF_DIR=$t/df; MS_STATE_DIR=$t/df; mkdir -p $t/df; DDNS_RECORDS_FILE=$t/df/ddns-records.json; FOLDER_FOR_DATA=$t/df/none; save_secrets() { :; }; save_config() { :; }; is_tty() { true; }; ASSUME_YES=0; ddns_tool catalog test $t/dd/docs >$t/df/ddns-catalog.json && grep -q "\"schema\": $DDNS_CATALOG_SCHEMA," $t/df/ddns-catalog.json && [[ "$(ddns_tool_input | ddns_tool fields opendns | awk -F"\037" "{printf \"%s=%s \", \$1, \$2}")" == "domain=1 username=1 password=1 hostname=0 ip_version=0 " ]] && ddns_edit_record opendns >/dev/null 2>&1 < <(printf "h.example.com\nmatt\np\$w\np\$w\n\n\n") && id=$(ddns_record_id 1) && grep -q "\"domain\": \"h.example.com\", \"username\": \"matt\"" $t/df/ddns-records.json && [[ "${SECRETS[DDNS_${id^^}_PASSWORD]}" == "p\$w" ]] )'
-    st "DDNS clone + live status"          '( command -v python3 >/dev/null || exit 0; st_prep internet jellyfin tailscale core; MS_CONF_DIR=$t/dc; MS_STATE_DIR=$t/dc; mkdir -p $t/dc; DDNS_RECORDS_FILE=$t/dc/ddns-records.json; FOLDER_FOR_DATA=$t/dc/none; save_secrets() { :; }; save_config() { :; }; ddns_tool catalog test $t/dd/docs >$t/dc/ddns-catalog.json && ddns_apply_request "{\"op\":\"add\",\"provider\":\"duckdns\",\"fields\":{\"domain\":\"a.duckdns.org\",\"token\":\"t\$1\"}}" && a=$(ddns_record_id 1) && ddns_apply_request "{\"op\":\"add\",\"copy_from\":\"$a\",\"provider\":\"duckdns\",\"fields\":{\"domain\":\"b.duckdns.org\"}}" && b=$(ddns_record_id 2) && [[ "$b" != "$a" && "${SECRETS[DDNS_${b^^}_TOKEN]}" == "t\$1" ]] && ! ddns_apply_request "{\"op\":\"add\",\"copy_from\":\"$a\",\"provider\":\"duckdns\",\"fields\":{\"domain\":\"A.duckdns.org\"}}" && [[ "$DDNS_MSG" == *"already exists"* ]] && ddns_apply_request "{\"op\":\"remove\",\"id\":\"$a\"}" && [[ "${SECRETS[DDNS_${b^^}_TOKEN]}" == "t\$1" && -z "${SECRETS[DDNS_${a^^}_TOKEN]:-}" ]] && mkdir -p $t/dc/www && printf "%s\n" "<table><tr><th>Domain</th></tr><tr><td data-label=\"Domain\"><a href=\"http://b.duckdns.org\">b.duckdns.org</a></td><td data-label=\"Owner\">@</td><td data-label=\"Provider\"><a href=\"https://www.duckdns.org/\">DuckDNS</a></td><td data-label=\"IP Version\">ipv4</td><td data-label=\"Update Status\"><span class=\"error\">Failure</span> (bad token), 3m0s ago</td><td data-label=\"Current IP\">N/A</td></tr></table>" >$t/dc/www/index.html && l=$(ddns_tool live "file://$t/dc/www/index.html") && [[ "$l" == "b.duckdns.org"$'"'"'\x1f'"'"'"Failure (bad token), 3m0s ago"$'"'"'\x1f'"'"'"bad"$'"'"'\x1f'"'"'"DuckDNS" ]] && render_statusboard_app | grep -q "DDNS_INTERNAL_URL" && render_statusboard_html | grep -q "data-cl" && render_statusboard_html | grep -q "data-add=" && render_statusboard_app | grep -q "/api/gluetun/servers" )'
+    st "DDNS clone + live status"          '( command -v python3 >/dev/null || exit 0; st_prep internet jellyfin tailscale core; MS_CONF_DIR=$t/dc; MS_STATE_DIR=$t/dc; mkdir -p $t/dc; DDNS_RECORDS_FILE=$t/dc/ddns-records.json; FOLDER_FOR_DATA=$t/dc/none; save_secrets() { :; }; save_config() { :; }; ddns_tool catalog test $t/dd/docs >$t/dc/ddns-catalog.json && ddns_apply_request "{\"op\":\"add\",\"provider\":\"duckdns\",\"fields\":{\"domain\":\"a.duckdns.org\",\"token\":\"t\$1\"}}" && a=$(ddns_record_id 1) && ddns_apply_request "{\"op\":\"add\",\"copy_from\":\"$a\",\"provider\":\"duckdns\",\"fields\":{\"domain\":\"b.duckdns.org\"}}" && b=$(ddns_record_id 2) && [[ "$b" != "$a" && "${SECRETS[DDNS_${b^^}_TOKEN]}" == "t\$1" ]] && ! ddns_apply_request "{\"op\":\"add\",\"copy_from\":\"$a\",\"provider\":\"duckdns\",\"fields\":{\"domain\":\"A.duckdns.org\"}}" && [[ "$DDNS_MSG" == *"already exists"* ]] && ddns_apply_request "{\"op\":\"remove\",\"id\":\"$a\"}" && [[ "${SECRETS[DDNS_${b^^}_TOKEN]}" == "t\$1" && -z "${SECRETS[DDNS_${a^^}_TOKEN]:-}" ]] && mkdir -p $t/dc/www && printf "%s\n" "<table><tr><th>Domain</th></tr><tr><td data-label=\"Domain\"><a href=\"http://b.duckdns.org\">b.duckdns.org</a></td><td data-label=\"Owner\">@</td><td data-label=\"Provider\"><a href=\"https://www.duckdns.org/\">DuckDNS</a></td><td data-label=\"IP Version\">ipv4</td><td data-label=\"Update Status\"><span class=\"error\">Failure</span> (bad token), 3m0s ago</td><td data-label=\"Current IP\">N/A</td></tr></table>" >$t/dc/www/index.html && l=$(ddns_tool live "file://$t/dc/www/index.html") && [[ "$l" == "b.duckdns.org"$'"'"'\x1f'"'"'"Failure (bad token), 3m0s ago"$'"'"'\x1f'"'"'"bad"$'"'"'\x1f'"'"'"DuckDNS" ]] && render_statusboard_app | grep -q "DDNS_INTERNAL_URL" && render_statusboard_html | grep -q "data-cl" && render_statusboard_html | grep -q "data-add=" && render_statusboard_html | grep -q "const PAGE_VERSION = \"__MS_VERSION__\"" && render_statusboard_app | grep -q "/api/gluetun/servers" )'
     st "DDNS change recreates only DDNS-Updater" '( command -v python3 >/dev/null || exit 0; st_prep internet jellyfin tailscale core; MS_CONF_DIR=$t/da; MS_STATE_DIR=$t/da; mkdir -p $t/da; DDNS_RECORDS_FILE=$t/da/ddns-records.json; FOLDER_FOR_DATA=$t/da/none; save_secrets() { :; }; save_config() { :; }; require_config() { :; }; resolve_runtime() { :; }; load_secrets() { :; }; docker_up() { :; }; write_override() { echo override >>$t/da/calls; }; compose_run() { echo "compose $*" >>$t/da/calls; }; svc_enabled() { [[ "$1" == ddns-updater ]]; }; CFG[DDNS_PROVIDER]=records; ddns_tool catalog test $t/dd/docs >$t/da/ddns-catalog.json && ddns_apply_request "{\"op\":\"add\",\"provider\":\"duckdns\",\"fields\":{\"domain\":\"a.duckdns.org\",\"token\":\"t1\"}}" && ddns_apply >/dev/null && [[ "$(grep -c "^compose up" $t/da/calls)" == 1 ]] && grep -qx "compose up -d --no-deps ddns-updater" $t/da/calls && grep -qx override $t/da/calls && ! grep -qE "compose (pull|restart|stop|down)" $t/da/calls && [[ "$DDNS_CONFIG_RENDERED" == *a.duckdns.org* ]] && [[ $(ddns_pending_count) == 0 ]] && ddns_apply_request "{\"op\":\"add\",\"provider\":\"duckdns\",\"fields\":{\"domain\":\"b.duckdns.org\",\"token\":\"t2\"}}" && ddns_apply_request "{\"op\":\"add\",\"provider\":\"duckdns\",\"fields\":{\"domain\":\"c.duckdns.org\",\"token\":\"t3\"}}" && [[ $(ddns_pending_count) == 2 && "$(grep -c "^compose up" $t/da/calls)" == 1 ]] && id=$(ddns_record_id 1) && SECRETS[DDNS_${id^^}_TOKEN]=changed && [[ $(ddns_pending_count) == 3 ]] && ddns_apply >/dev/null && [[ $(ddns_pending_count) == 0 && "$(grep -c "^compose up" $t/da/calls)" == 2 ]] )'
     st "VPN published server list fallback" '( FOLDER_FOR_DATA=$t/vp; mkdir -p $t/vp/gluetun/servers; printf "{\"protonvpn\":{\"filepath\":\"/gluetun/servers/protonvpn.json\"}}" >$t/vp/gluetun/servers/manifest.json; printf "{\n  \"version\": 4,\n  \"timestamp\": 1790000000,\n  \"servers\": []}" >$t/vp/gluetun/servers/protonvpn.json; TS=1793528514; curl() { local o; while (( $# )); do [[ $1 == -o ]] && o=$2; shift; done; printf "{\n  \"version\": 4,\n  \"timestamp\": $TS,\n  \"servers\": []}" >"$o"; }; vpn_fetch_published_list protonvpn && grep -q "\"timestamp\": 1793528514" $t/vp/gluetun/servers/protonvpn.json && [[ "$VPN_PUB_INFO" == *2026-11-01* ]] && TS=1793000000 && ! vpn_fetch_published_list protonvpn && [[ "$VPN_PUB_INFO" == *"not newer"* ]] && grep -q 1793528514 $t/vp/gluetun/servers/protonvpn.json && ! vpn_fetch_published_list "../etc" )'
     st "DDNS state: no error-trap noise"    '( command -v python3 >/dev/null || exit 0; mkdir -p $t/dn/none/statusboard/app && o=$(bash -c '"'"'source <(sed "\$d" "$1"); t=$2; trap - ERR; set +e; MS_CONF_DIR=$t/dn; MS_STATE_DIR=$t/dn; DDNS_RECORDS_FILE=$t/dn/ddns-records.json; FOLDER_FOR_DATA=$t/dn/none; set_default_config 2>/dev/null; CFG[DDNS_PROVIDER]=records; save_secrets() { :; }; ddns_tool catalog test $t/dd/docs >$t/dn/ddns-catalog.json; ddns_save_records "[{\"id\":\"e1\",\"provider\":\"duckdns\",\"fields\":{\"domain\":\"a.duckdns.org\"},\"secret_fields\":[]}]"; set -E; trap "echo TRAPPED >&2" ERR; ddns_publish_board; ddns_fingerprint >/dev/null; ddns_pending_count >/dev/null'"'"' _ "$SCRIPT_PATH" "$t" 2>&1) && [[ "$o" != *TRAPPED* ]] && grep -q "\"pending\": 1" $t/dn/none/statusboard/app/ddns-state.json )'
