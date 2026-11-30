@@ -3,6 +3,23 @@
 All notable changes to **mediastack-installer.sh**. Newest first.
 `SCRIPT_VERSION` in the script is the authoritative version string. Versions follow `MAJOR.MINOR.PATCH`.
 
+## v3.20.0 — 2026-11-29 — Audiobookshelf signs in with Authentik
+
+### Added
+- **Audiobookshelf sign-in through Authentik (OpenID Connect)**, which keeps its mobile apps working (forward auth
+  would break them).
+  - **Authentik:** an installer blueprint creates the OAuth2 provider and the "Audiobookshelf" application. The
+    client secret is generated into the vault (`ABS_OIDC_CLIENT_SECRET`) and read by Authentik from its environment.
+    Redirects are allowed for the HTTPS hostname, the LAN address and the ABS app.
+  - **Audiobookshelf:** Post-install helpers → A stores an ABS admin API key (`ABS_API_KEY`, vault) and sets ABS's
+    authentication settings through its API.
+    - The key and the settings are sent through a curl config file held in memory, never on a command line.
+    - Every Apply checks the settings and corrects them if they changed.
+    - Existing users are matched by username; no automatic sign-up; the local login stays as a fallback.
+  - **Server to server:** ABS (or Gluetun, when ABS is behind the VPN) maps `auth.<domain>` to Traefik's stack-network
+    address, so sign-in works without port forwarding.
+- Self-test: 117 checks.
+
 ## v3.19.0 — 2026-11-29 — VPN apps menu with a targeted apply
 
 ### Changed
