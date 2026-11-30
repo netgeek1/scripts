@@ -3,6 +3,18 @@
 All notable changes to **mediastack-installer.sh**. Newest first.
 `SCRIPT_VERSION` in the script is the authoritative version string. Versions follow `MAJOR.MINOR.PATCH`.
 
+## v3.19.0 — 2026-11-29 — VPN apps menu with a targeted apply
+
+### Changed
+- **"Which apps use the VPN" has its own main-menu entry: V) VPN apps** (it was in Settings → 8, which now points
+  there).
+- **Applying a VPN choice no longer runs a full Apply.** Menu V offers "Apply now?". It rewrites the managed override
+  and recreates only Gluetun, the apps in its network (they are tied to the Gluetun container) and the moved apps. It
+  looks at the new settings, the deployed ones and the running containers, so an app moved off is recreated too.
+  Nothing is pulled; Traefik, Authentik, the databases and the other apps keep running. The status board's list and
+  Homepage follow.
+- Self-test: 116 checks (the targeted apply recreates exactly Gluetun, its network and the moved app).
+
 ## v3.18.1 — 2026-11-29 — Image pulls survive registry rate limits
 
 ### Fixed
