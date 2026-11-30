@@ -3,6 +3,15 @@
 All notable changes to **mediastack-installer.sh**. Newest first.
 `SCRIPT_VERSION` in the script is the authoritative version string. Versions follow `MAJOR.MINOR.PATCH`.
 
+## v3.18.1 — 2026-11-29 — Image pulls survive registry rate limits
+
+### Fixed
+- Apply stopped with "Pulling images failed" after a burst of `error from registry: retry-after …, allowed: 44000/minute`:
+  Compose pulled many images at once and a registry limited the rate. Pulls now run at most 4 at a time
+  (`COMPOSE_PARALLEL_LIMIT`); if some still fail, two more passes run one image at a time, 15 s and 30 s later.
+  Images already downloaded are only re-checked. Only when the third pass fails too does Apply stop, still without
+  changing anything.
+
 ## v3.18.0 — 2026-11-29 — Choose which apps use the VPN
 
 ### Added
