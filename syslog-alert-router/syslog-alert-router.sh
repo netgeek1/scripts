@@ -31,7 +31,7 @@
 #   /etc/cron.d/alert-sweeper
 #
 set -euo pipefail
-VERSION="3.5.1"
+VERSION="3.6.0"
 
 ORIG_ARGV=("$@")
 SELF="$(readlink -f "$0" 2>/dev/null || echo "$0")"
@@ -435,7 +435,7 @@ try:
 except ImportError:  # surfaced with a clear message by callers
     yaml = None
 
-__version__ = "3.5.1"
+__version__ = "3.6.0"
 
 CONFIG_DIR = os.environ.get("ALERT_CONFIG_DIR", "/etc/alerts/config")
 TEMPLATE_DIR = os.environ.get("ALERT_TEMPLATE_DIR", "/etc/alerts/templates")
@@ -448,7 +448,7 @@ SECRETS_DIR = os.environ.get("ALERT_SECRETS_DIR", "/etc/alerts/secrets")
 h = html.escape  # short alias for code-built HTML
 
 DEFAULT_SETTINGS = {
-    "from": "monitor@syslog.domain.com",
+    "from": "monitor@syslog.certifiedgeeks.net",
     "sendmail": "/usr/sbin/sendmail",
     "dedup_window_sec": 3600,     # suppress identical signature within this window
     "digest_interval_sec": 3600,  # how often the sweeper flushes the digest queue
@@ -716,8 +716,52 @@ def _send_sendmail(relay, settings, msg, to_list, log):
                    stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
 
 
+# Apprise notify-type by alert severity (anything else -> INFO).
+_APPRISE_TYPE = {"critical": "failure", "high": "warning",
+                 "medium": "warning", "warning": "warning"}
+
+
+def _redact_url(u):
+    """Scheme + host only, so a token in a URL never reaches the log."""
+    try:
+        scheme, rest = u.split("://", 1)
+        host = rest.split("@")[-1].split("/")[0] or "?"
+        return "%s://%s%s/..." % (scheme, "...@" if "@" in rest else "", host)
+    except Exception:
+        return "(apprise url)"
+
+
+def _send_apprise(relay, settings, subject, text_body, severity, log):
+    """Deliver via Apprise: ntfy, Discord, Slack, Teams, Pushover, Telegram,
+    generic JSON/form webhooks -- any Apprise URL scheme. Credentials stay out of
+    relays.yaml: put {secret} in the URL and the token in the relay's secret file."""
+    try:
+        import apprise
+    except ImportError:
+        raise RuntimeError("apprise not installed "
+                           "(apt install python3-apprise, or pip install apprise)")
+    urls = relay.get("urls")
+    if isinstance(urls, str):
+        urls = [urls]
+    if not urls and relay.get("url"):
+        urls = [relay["url"]]
+    if not urls:
+        raise RuntimeError("apprise relay has no 'urls'")
+    secret = _read_secret(relay, log) if any("{secret}" in u for u in urls) else None
+    ap = apprise.Apprise()
+    for u in urls:
+        full = u.replace("{secret}", secret) if (secret and "{secret}" in u) else u
+        if not ap.add(full):
+            raise RuntimeError("apprise rejected url %s" % _redact_url(u))
+    ntype = _APPRISE_TYPE.get(str(severity or "").lower(), "info")
+    ok = ap.notify(title=subject, body=text_body, notify_type=ntype,
+                   body_format="text")
+    if not ok:
+        raise RuntimeError("apprise delivery failed (all targets in relay)")
+
+
 def send_mail(settings, to_list, subject, text_body, html_body=None,
-              relays=None, order=None, chain=None, log=None):
+              relays=None, order=None, chain=None, log=None, severity="info"):
     """Build the message once and try each relay in the chain until one accepts.
 
     chain (per-alert override) > order (global). With neither, fall back to the
@@ -737,12 +781,17 @@ def send_mail(settings, to_list, subject, text_body, html_body=None,
         if not r:
             errors.append("%s:undefined" % name)
             continue
-        # Build per relay so the relay's 'from' drives both the From: header and
-        # the envelope sender (different relays may use different identities).
-        from_addr = r.get("from") or settings["from"]
-        msg = build_message(settings, to_clean, subject, text_body, html_body, from_addr)
+        tx = str(r.get("transport", "smtp")).lower()
         try:
-            if str(r.get("transport", "smtp")).lower() == "sendmail":
+            if tx == "apprise":
+                # Push/webhook target: no email envelope, no recipient list.
+                _send_apprise(r, settings, subject, text_body, severity, log)
+                return True, name
+            # Build per relay so the relay's 'from' drives both the From: header
+            # and the envelope sender (relays may use different identities).
+            from_addr = r.get("from") or settings["from"]
+            msg = build_message(settings, to_clean, subject, text_body, html_body, from_addr)
+            if tx == "sendmail":
                 _send_sendmail(r, settings, msg, to_clean, log)
             else:
                 _send_smtp(r, settings, msg, to_clean, log)
@@ -838,7 +887,8 @@ def deliver(settings, groups, al, ctx, suppressed, log, relays, order):
     text, html_body = render_bodies(al, ctx, suppressed)
     to = A.resolve_recipients(al.recipients, groups)
     ok, used = A.send_mail(settings, to, subject, text, html_body,
-                           relays=relays, order=order, chain=al.relay_chain, log=log)
+                           relays=relays, order=order, chain=al.relay_chain, log=log,
+                           severity=al.severity)
     if ok:
         log.info("sent [%s] via %s -> %s : %s", al.name, used, ",".join(to), ctx["message"][:160])
     else:
@@ -1187,6 +1237,8 @@ Subcommands:
          [--from ADDR] [--auth --user U --secret-file PATH | --secret-cmd CMD]
          [--tls-no-verify]
     add  --name N --transport sendmail [--sendmail PATH]
+    add  --name N --transport apprise --urls "ntfy://host/topic,discord://id/token"
+         [--secret-file PATH | --secret-cmd CMD]   (token for {secret} in a URL)
     del  NAME
     set-order N1,N2,...
     check
@@ -1236,6 +1288,12 @@ def cmd_list(a):
         t = str(r.get("transport", "smtp"))
         if t == "sendmail":
             print("  %-14s sendmail  %s" % (n, r.get("sendmail", "(system default)")))
+        elif t == "apprise":
+            urls = r.get("urls") or ([r["url"]] if r.get("url") else [])
+            schemes = ", ".join(u.split("://", 1)[0] for u in urls) or "(none)"
+            sec = "  secret=" + (r.get("secret_file") or r.get("secret_cmd")) \
+                if (r.get("secret_file") or r.get("secret_cmd")) else ""
+            print("  %-14s apprise   %d target(s) [%s]%s" % (n, len(urls), schemes, sec))
         else:
             print("  %-14s smtp  %s:%s  %s  auth=%s%s"
                   % (n, r.get("host"), r.get("port", 25), r.get("security", "none"),
@@ -1261,7 +1319,17 @@ def cmd_add(a):
         return 2
     doc = _load()
     rel = {"transport": a.transport}
-    if a.transport == "sendmail":
+    if a.transport == "apprise":
+        urls = [u.strip() for u in (a.urls or "").split(",") if u.strip()]
+        if not urls:
+            print("--urls required for apprise (comma-separated Apprise URLs)", file=sys.stderr)
+            return 2
+        rel["urls"] = urls
+        if a.secret_cmd:
+            rel["secret_cmd"] = a.secret_cmd
+        elif a.secret_file:
+            rel["secret_file"] = a.secret_file
+    elif a.transport == "sendmail":
         if a.sendmail:
             rel["sendmail"] = a.sendmail
     else:
@@ -1316,6 +1384,8 @@ def cmd_edit(a):
         rel.pop("from", None) if a.from_addr == "" else rel.__setitem__("from", a.from_addr)
     if a.sendmail is not None:
         rel["sendmail"] = a.sendmail
+    if a.urls is not None:
+        rel["urls"] = [u.strip() for u in a.urls.split(",") if u.strip()]
     if a.user is not None:
         rel["user"] = a.user
     if a.secret_file is not None:
@@ -1338,6 +1408,9 @@ def cmd_edit(a):
         rel["auth"] = False
     if str(rel.get("transport", "smtp")) == "smtp" and not rel.get("host"):
         print("smtp relay needs a host", file=sys.stderr)
+        return 2
+    if str(rel.get("transport")) == "apprise" and not rel.get("urls"):
+        print("apprise relay needs --urls", file=sys.stderr)
         return 2
     doc["relays"]["defs"][a.name] = rel
     _save(doc)
@@ -1388,7 +1461,7 @@ def main(argv=None):
     sp = sub.add_parser("show"); sp.add_argument("name")
     sp = sub.add_parser("add")
     sp.add_argument("--name", required=True)
-    sp.add_argument("--transport", choices=["smtp", "sendmail"], default="smtp")
+    sp.add_argument("--transport", choices=["smtp", "sendmail", "apprise"], default="smtp")
     sp.add_argument("--host"); sp.add_argument("--port", default="25")
     sp.add_argument("--security", choices=["none", "starttls", "tls"], default="none")
     sp.add_argument("--from", dest="from_addr")
@@ -1398,9 +1471,10 @@ def main(argv=None):
     sp.add_argument("--secret-cmd", dest="secret_cmd")
     sp.add_argument("--tls-no-verify", dest="tls_no_verify", action="store_true")
     sp.add_argument("--sendmail")
+    sp.add_argument("--urls", help="apprise: comma-separated Apprise URL(s)")
     sp = sub.add_parser("edit")
     sp.add_argument("--name", required=True)
-    sp.add_argument("--transport", choices=["smtp", "sendmail"])
+    sp.add_argument("--transport", choices=["smtp", "sendmail", "apprise"])
     sp.add_argument("--host"); sp.add_argument("--port")
     sp.add_argument("--security", choices=["none", "starttls", "tls"])
     sp.add_argument("--from", dest="from_addr")
@@ -1410,6 +1484,7 @@ def main(argv=None):
     sp.add_argument("--secret-cmd", dest="secret_cmd")
     sp.add_argument("--tls-verify", choices=["on", "off"])
     sp.add_argument("--sendmail")
+    sp.add_argument("--urls", help="apprise: comma-separated Apprise URL(s)")
     sp = sub.add_parser("del"); sp.add_argument("name")
     sp = sub.add_parser("set-order"); sp.add_argument("order")
     sub.add_parser("check")
@@ -1759,7 +1834,7 @@ bootstrap_config() {
 # ============================================================================
 
 settings:
-  from: monitor@syslog.domain.com
+  from: monitor@syslog.certifiedgeeks.net
   sendmail: /usr/sbin/sendmail
   dedup_window_sec: 1h
   digest_interval_sec: 1h
@@ -1864,17 +1939,17 @@ __ALERTS_YAML__
 # Recipient groups. Reference these by name in alerts.yaml.
 groups:
   ops:
-    - ops@domain.com
+    - ops@certifiedgeeks.net
   storage:
-    - storage@domain.com
+    - storage@certifiedgeeks.net
   security:
-    - security@domain.com
+    - security@certifiedgeeks.net
   backup:
-    - backup@domain.com
+    - backup@certifiedgeeks.net
   network:
-    - netops@domain.com
+    - netops@certifiedgeeks.net
   management:
-    - user@domain.com
+    - matt@certifiedgeeks.net
 __RECIPIENTS_YAML__
   write_if_missing "$RELAYS_YAML" 0644 <<'__RELAYS_YAML__'
 # ============================================================================
@@ -2015,6 +2090,24 @@ install_prereqs() {
   pkg_install "${pkgs[@]}" || die "Prerequisite install failed (see apt/dnf output above)."
   command -v systemctl >/dev/null 2>&1 && systemctl enable --now cron >/dev/null 2>&1 || true
   python3 -c 'import yaml' >/dev/null 2>&1 || die "python3-yaml still missing after install."
+  # Apprise is only needed for push/webhook relays; pull it in if one is configured.
+  if [ -f "$RELAYS_YAML" ] && grep -Eq 'transport:[[:space:]]*apprise' "$RELAYS_YAML" 2>/dev/null; then
+    ensure_apprise || true
+  fi
+}
+
+# Install the Apprise library (for ntfy/Discord/Slack/Teams/webhook relays).
+# Non-fatal: email-only installs never need it. apt first, then pip fallback.
+ensure_apprise() {
+  python3 -c 'import apprise' >/dev/null 2>&1 && return 0
+  info "Installing Apprise (push/webhook notification library)..."
+  detect_pkg
+  [ "$PKG_MGR" = apt ] && pkg_install python3-apprise >/dev/null 2>&1 || true
+  python3 -c 'import apprise' >/dev/null 2>&1 && return 0
+  python3 -m pip install --quiet --break-system-packages apprise >/dev/null 2>&1 || true
+  python3 -c 'import apprise' >/dev/null 2>&1 && return 0
+  warn "Apprise not installed; apprise relays will fail until you install it (apt install python3-apprise)."
+  return 1
 }
 
 # =============================================================================
@@ -2286,7 +2379,7 @@ Point your FortiGate / pfSense / Ubiquiti syslog AND their email at this box's I
 Next steps:
   1. Relay/smarthost:   $0 relays    (first SMTP relay = default + Postfix smarthost)
   2. Recipients/rules:  $0 rules
-  3. Confirm mail path: $0 mailtest you@domain.com
+  3. Confirm mail path: $0 mailtest you@certifiedgeeks.net
   4. Dry-run a rule:    $0 test "kernel: Out of memory: Killed process 1 (mysqld)"
   5. Watch it work:     tail -f $LOGDIR/dispatcher.log   (and $ARCHIVE_DIR/<host>/…)
 EOF
@@ -2356,16 +2449,36 @@ _menu_edit_relay() {
 }
 
 _menu_add_relay() {
-  local name tr host port sec frm ver au user noverify authargs sfile smp
+  local name tr host port sec frm ver au user noverify authargs sfile smp urls sfa
   printf 'relay name (short label, e.g. dreamhost)> '; read -r name
   [ -n "$name" ] || { echo "cancelled"; return 0; }
   case "$name" in
     *[!A-Za-z0-9_-]*) echo "invalid name: use only letters, digits, _ or - (not a hostname)"; return 0;;
   esac
-  printf 'transport [smtp/sendmail] (smtp)> '; read -r tr; tr="${tr:-smtp}"
+  printf 'transport [smtp/sendmail/apprise] (smtp)> '; read -r tr; tr="${tr:-smtp}"
   if [ "$tr" = "sendmail" ]; then
     printf 'sendmail path (blank = system default)> '; read -r smp
     python3 "$ALERTRELAYS" add --name "$name" --transport sendmail ${smp:+--sendmail "$smp"}
+    return
+  fi
+  if [ "$tr" = "apprise" ]; then
+    echo "Apprise URL(s) — a token goes in a secret file via the {secret} placeholder:"
+    echo "  ntfy (self-hosted):  ntfy://ntfy.certifiedgeeks.net/alerts"
+    echo "  ntfy + token:        ntfys://{secret}@ntfy.certifiedgeeks.net/alerts   (secret = ':tk_xxx')"
+    echo "  discord:             discord://{secret}       (secret = 'webhook_id/webhook_token')"
+    echo "  slack:               slack://{secret}         (secret = 'TokenA/TokenB/TokenC')"
+    echo "  teams:               msteams://{secret}"
+    echo "  generic webhook:     json://host/path   or   form://host/path"
+    printf 'URL(s), comma-separated> '; read -r urls
+    [ -n "$urls" ] || { echo "at least one URL required"; return; }
+    sfa=""
+    case "$urls" in
+      *'{secret}'*)
+        echo "A URL uses {secret}; store the token now (input hidden)."
+        sfa="$(write_secret "$name")" || { echo "secret not set; relay not added"; return; };;
+    esac
+    ensure_apprise || true
+    python3 "$ALERTRELAYS" add --name "$name" --transport apprise --urls "$urls" ${sfa:+--secret-file "$sfa"}
     return
   fi
   printf 'host> '; read -r host; [ -n "$host" ] || { echo "host required"; return; }
