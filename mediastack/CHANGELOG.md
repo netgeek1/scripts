@@ -3,15 +3,18 @@
 All notable changes to **mediastack-installer.sh**. Newest first.
 `SCRIPT_VERSION` in the script is the authoritative version string. Versions follow `MAJOR.MINOR.PATCH`.
 
-## v3.20.2 — 2026-11-29 — Differences document
+## v3.20.3 — 2026-11-29 — Quiet backups
+
+### Fixed
+- A backup listed dozens of `tar: …: socket ignored` lines (FileBot's and Chromium's desktop sockets). Sockets can't
+  be archived and are recreated on start; the message is now suppressed (`--warning=no-file-ignored`), and FileBot's
+  and Chromium's `.cache` folders are left out of backups like the Plex and Jellyfin caches.
+
+## v3.20.2 — 2026-11-29 — About this script (DIFFERENCES.md)
 
 ### Added
-- **DIFFERENCES.md:** how a stack deployed by the installer differs from upstream MediaStack set up by hand. It covers:
-  - how you run it and how configuration and secrets are handled;
-  - the services: selection, added, changed and why;
-  - access, certificates, VPN and dashboards;
-  - day-2 operations, what stays the same, and the upstream problems worked around.
-  - Linked from the README.
+- **DIFFERENCES.md:** what this all-in-one script contains and does, the menu, the status board, and a short list of
+  how the stack differs from upstream MediaStack. Linked from the README.
 
 ### Fixed
 - README: the note about upstream's sample CrowdSec bouncer key now says the installer replaces it (since v2.7.0).
