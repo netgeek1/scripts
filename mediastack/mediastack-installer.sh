@@ -20,7 +20,7 @@
 set -Eeuo pipefail
 umask 022
 
-readonly SCRIPT_VERSION="3.16.0"
+readonly SCRIPT_VERSION="3.17.0"
 readonly SCRIPT_NAME="mediastack-installer"
 SCRIPT_PATH="$(readlink -f "${BASH_SOURCE[0]}")"
 readonly SCRIPT_PATH
@@ -126,14 +126,14 @@ SECRET_KEYS=( VPN_USERNAME VPN_PASSWORD PLEX_CLAIM CLOUDFLARE_DNS_API_TOKEN EMAI
               WHISPARR_API_TOKEN MYLAR_API_TOKEN MEDIA_SMB_USERNAME MEDIA_SMB_PASSWORD SECRET_ENCRYPTION_KEY
               TLS_KEY_PASSPHRASE UPDATER_PROTONVPN_PASSWORD CROWDSEC_BOUNCER_KEY AUTHENTIK_BOOTSTRAP_PASSWORD
               STATUSBOARD_GLUETUN_KEY CROWDSEC_STATUSBOARD_PASSWORD HOMARR_API_KEY HEADSCALE_API_KEY
-              STATUSBOARD_HEADSCALE_KEY )
+              STATUSBOARD_HEADSCALE_KEY STATUSBOARD_CROWDSEC_KEY )
 # Vault entries that are not .env variables
 SECRET_NON_ENV=( HEADPLANE_COOKIE_SECRET MEDIA_SMB_USERNAME MEDIA_SMB_PASSWORD TLS_KEY_PASSPHRASE HOMARR_API_KEY HEADSCALE_API_KEY )
 SECRET_PROMPTED=( VPN_USERNAME VPN_PASSWORD CLOUDFLARE_DNS_API_TOKEN TAILSCALE_AUTHKEY EMAIL_PASSWORD PLEX_CLAIM )
 SECRET_WIREGUARD=( WIREGUARD_PRIVATE_KEY )   # WIREGUARD_PRESHARED_KEY is optional: taken from wg0.conf only
 SECRET_REQUIRED=( VPN_USERNAME VPN_PASSWORD CLOUDFLARE_DNS_API_TOKEN TAILSCALE_AUTHKEY )   # compose :?err
 SECRET_GENERATED=( POSTGRESQL_PASSWORD AUTHENTIK_SECRET_KEY HEADPLANE_COOKIE_SECRET SECRET_ENCRYPTION_KEY CROWDSEC_BOUNCER_KEY
-                   AUTHENTIK_BOOTSTRAP_PASSWORD STATUSBOARD_GLUETUN_KEY CROWDSEC_STATUSBOARD_PASSWORD )
+                   AUTHENTIK_BOOTSTRAP_PASSWORD STATUSBOARD_GLUETUN_KEY CROWDSEC_STATUSBOARD_PASSWORD STATUSBOARD_CROWDSEC_KEY )
 readonly SECRET_UNSET="not-set"
 declare -A SECRETS=()
 SECRETS_LOADED=0
@@ -680,6 +680,7 @@ secrets_init() {
                 HEADPLANE_COOKIE_SECRET) SECRETS[$k]=$(gen_hex 16) ;;
                 SECRET_ENCRYPTION_KEY)   SECRETS[$k]=$(gen_hex 32) ;;   # Homarr 1.x: 64 hex chars
                 CROWDSEC_BOUNCER_KEY)    SECRETS[$k]=$(gen_hex 32) ;;   # Traefik bouncer <-> CrowdSec LAPI
+                STATUSBOARD_CROWDSEC_KEY) SECRETS[$k]=$(gen_hex 32) ;;  # the board reads decisions with its own key
                 AUTHENTIK_BOOTSTRAP_PASSWORD) SECRETS[$k]=$(gen_hex 12) ;;   # akadmin, only when Authentik is first set up
             esac
             log_ok "Generated $k (stored once; reused on every run)"; changed=1
@@ -1416,7 +1417,7 @@ render_addon() {   # render_addon NAME -> service body (4-space indented, no key
       - GLUETUN_API_KEY=${STATUSBOARD_GLUETUN_KEY:?err}
       - CROWDSEC_LAPI=http://crowdsec:8080
       - CROWDSEC_METRICS=http://crowdsec:6060/metrics
-      - CROWDSEC_BOUNCER_KEY=${CROWDSEC_BOUNCER_KEY:?err}
+      - CROWDSEC_BOUNCER_KEY=${STATUSBOARD_CROWDSEC_KEY:?err}   # its own key: shows as "statusboard" in cscli bouncers list
       - CROWDSEC_MACHINE_ID=statusboard
       - CROWDSEC_MACHINE_PASSWORD=${CROWDSEC_STATUSBOARD_PASSWORD:?err}
       - VPN_SERVICE_PROVIDER=${VPN_SERVICE_PROVIDER}
@@ -1543,10 +1544,13 @@ EOF
             ;;
         crowdsec)
             cat <<'EOF'
-    # CrowdSec: register this install's Traefik bouncer key, install the Traefik/HTTP detection collections
+    # CrowdSec: register the Traefik bouncer's and the status board's keys; install the detection collections.
+    # crowdsecurity/linux is the image's default, but <data>/crowdsec is mounted over /etc/crowdsec, so only what is
+    # listed here gets installed: without it no log line passes the first parser stage (s00-raw).
     environment:
       - BOUNCER_KEY_traefik=${CROWDSEC_BOUNCER_KEY:?err}
-      - COLLECTIONS=crowdsecurity/traefik crowdsecurity/http-cve
+      - BOUNCER_KEY_statusboard=${STATUSBOARD_CROWDSEC_KEY:?err}
+      - COLLECTIONS=crowdsecurity/linux crowdsecurity/traefik crowdsecurity/http-cve
 EOF
             ;;
         gluetun)
@@ -6001,7 +6005,9 @@ async function loadCS() {
   const j = await get("/api/crowdsec"); const el = $("#cs");
   if (!j.ok) { el.innerHTML = fail(j.error); return; }
   const d = j.data, m = d.metrics || {};
+  const noParse = !m.error && (m["Log lines read"] || 0) > 0 && !(m["Lines parsed OK"] || 0);
   el.innerHTML = `<div class="grid">${m.error ? fail(m.error) : Object.entries(m).map(([k, v]) => card(k, esc(v.toLocaleString()))).join("") || card("Metrics", "none yet")}</div>
+  ${noParse ? `<div class="card" style="border-left:4px solid var(--bad)"><b class="err">CrowdSec reads Traefik's log but parses none of it</b>, so it detects nothing on this server (the community blocklist still works). Run Apply in the installer: it installs the missing parsers and checks a log line.</div>` : ""}
   <h2>Ban an IP or range</h2>
   <div class="row"><input id="bip" placeholder="203.0.113.7 or 203.0.113.0/24" style="width:240px"><input id="bdur" value="4h" style="width:70px" title="e.g. 30m, 4h, 7d">
     <input id="breason" placeholder="reason" style="flex:1;min-width:140px">${btn("Ban", 'id="ban"', true)}</div>
@@ -6195,6 +6201,28 @@ write_statusboard_app() {
     return 0
 }
 
+# crowdsec_tidy_check -- after start: drop the "traefik@<ip>" bouncer rows that older status boards created by reading
+#   decisions with Traefik's key (the board has its own key now), and check that a Traefik log line gets parsed
+crowdsec_tidy_check() {
+    local tip n=0 b out
+    tip=$(traefik_fixed_ip 2>/dev/null || true)
+    while IFS= read -r b; do
+        [[ "$b" == "traefik@$tip" ]] && continue
+        docker exec crowdsec cscli bouncers delete "$b" >/dev/null 2>&1 && n=$((n + 1))
+    done < <(docker exec crowdsec cscli bouncers list -o raw 2>/dev/null | awk -F, 'NR > 1 && $1 ~ /^traefik@/ {print $1}' || true)
+    (( n )) && log_ok "CrowdSec: removed $n stale bouncer entries (old status board containers using Traefik's key)"
+    out=$(docker exec crowdsec sh -c 'f=/logs/traefik/access.log; [ -s "$f" ] || exit 3
+          tail -n 1 "$f" >/tmp/.ms-line; cscli explain -f /tmp/.ms-line --type traefik 2>&1; rm -f /tmp/.ms-line' 2>/dev/null) || true
+    if [[ -z "$out" ]]; then
+        log_info "CrowdSec: no Traefik log line to check yet"
+    elif grep -q 'parser failure' <<<"$out"; then
+        log_warn "CrowdSec cannot parse Traefik's log lines, so it detects nothing on this server (the community blocklist still works)."
+        log_warn "  Check: sudo docker exec crowdsec cscli explain --log \"\$(sudo tail -n 1 $FOLDER_FOR_DATA/logs/traefik/access.log)\" --type traefik"
+    else
+        log_ok "CrowdSec parses Traefik's log (checked with the latest line)"
+    fi
+}
+
 # statusboard_wire -- after start: CrowdSec machine login for the board, Tailscale's own web interface
 statusboard_wire() {
     svc_enabled statusboard || return 0
@@ -6208,6 +6236,7 @@ statusboard_wire() {
             log_warn "CrowdSec: could not register the status board login (is CrowdSec healthy?); the CrowdSec tab shows no alerts until the next Apply."
         fi
     fi
+    if svc_enabled crowdsec && docker ps -q --filter 'name=^crowdsec$' | grep -q .; then crowdsec_tidy_check; fi
     if svc_enabled tailscale && docker ps -q --filter 'name=^tailscale$' | grep -q .; then
         if docker exec tailscale tailscale set --webclient >/dev/null 2>&1; then
             log_ok "Tailscale: device web interface enabled (port 5252 on the tailnet)"
@@ -9371,7 +9400,7 @@ networks:
     name: mediastack"; f=$(compose_service_facts "$y"); [[ "$f" == "gluetun|||0|8888/tcp 8388/udp
 sonarr|service:gluetun|sonarr.example.org tv.example.org|1|" ]] )'
     st "Traefik router errors parsed"      '( j="[{\"entryPoints\":[\"secureweb\"],\"service\":\"sonarr\",\"rule\":\"Host(\`sonarr.x\`)\",\"error\":[\"middleware \\\"traefik-bouncer@file\\\" does not exist\"],\"status\":\"disabled\",\"name\":\"sonarr@docker\"},{\"service\":\"api@internal\",\"status\":\"enabled\",\"name\":\"traefik@docker\"}]"; e=$(traefik_router_errors "$j"); [[ "$e" == "sonarr@docker: middleware '"'"'traefik-bouncer@file'"'"' does not exist" ]] )'
-    st "CrowdSec bouncer key wiring"      '( st_prep internet jellyfin tailscale core; o=$(render_override "$t/y/docker-compose.yaml"); [[ "$o" == *"BOUNCER_KEY_traefik=\${CROWDSEC_BOUNCER_KEY:?err}"* ]] && in_list CROWDSEC_BOUNCER_KEY "${SECRET_GENERATED[@]}" && f="$t/dyn.yaml" && printf "x:\n          crowdsecLapiKey: 8andilX0JKYIu8z+R4imPkIgG+TMdCttAuMaHrsV7ZU\n          crowdsecLapiHost: crowdsec:8080\n" >"$f" && sed -i -E "s|^([[:space:]]*crowdsecLapiKey:).*|\\1 abc123|" "$f" && grep -qx "          crowdsecLapiKey: abc123" "$f" && grep -q "crowdsecLapiHost: crowdsec:8080" "$f" )'
+    st "CrowdSec bouncer key wiring"      '( st_prep internet jellyfin tailscale core; o=$(render_override "$t/y/docker-compose.yaml"); [[ "$o" == *"BOUNCER_KEY_traefik=\${CROWDSEC_BOUNCER_KEY:?err}"* && "$o" == *"BOUNCER_KEY_statusboard=\${STATUSBOARD_CROWDSEC_KEY:?err}"* && "$o" == *"COLLECTIONS=crowdsecurity/linux crowdsecurity/traefik"* && "$o" == *"CROWDSEC_BOUNCER_KEY=\${STATUSBOARD_CROWDSEC_KEY:?err}"* ]] && in_list STATUSBOARD_CROWDSEC_KEY "${SECRET_GENERATED[@]}" && in_list CROWDSEC_BOUNCER_KEY "${SECRET_GENERATED[@]}" && f="$t/dyn.yaml" && printf "x:\n          crowdsecLapiKey: 8andilX0JKYIu8z+R4imPkIgG+TMdCttAuMaHrsV7ZU\n          crowdsecLapiHost: crowdsec:8080\n" >"$f" && sed -i -E "s|^([[:space:]]*crowdsecLapiKey:).*|\\1 abc123|" "$f" && grep -qx "          crowdsecLapiKey: abc123" "$f" && grep -q "crowdsecLapiHost: crowdsec:8080" "$f" )'
     st "Authentik blueprint + patch"       '( st_prep internet jellyfin tailscale core; CFG[CLOUDFLARE_DNS_ZONE]=certifiedgeeks.net; b=$(render_authentik_blueprint); [[ "$b" == *"mode: forward_domain"* && "$b" == *"cookie_domain: certifiedgeeks.net"* && "$b" == *"external_host: https://auth.certifiedgeeks.net"* && "$b" == *"authentik_host: https://auth.certifiedgeeks.net/"* && "$b" == *"managed: goauthentik.io/outposts/embedded"* ]] && o=$(render_override "$t/y/docker-compose.yaml") && [[ $(grep -c "/blueprints/mediastack:ro" <<<"$o") -ge 1 && "$o" == *"AUTHENTIK_BOOTSTRAP_PASSWORD=\${AUTHENTIK_BOOTSTRAP_PASSWORD:?err}"* ]] )'
     st "Homepage services from compose"   '( st_prep internet jellyfin tailscale core; FOLDER_FOR_YAML="$t/hp"; mkdir -p "$t/hp"; printf "WEBUI_PORT_SONARR=8989\nWEBUI_PORT_JELLYFIN=8096\n" >"$t/hp/.env"; CFG[LOCAL_DOCKER_IP]=10.0.0.5; SECRETS[SONARR_API_TOKEN]=abc; f=$(printf "%s\n" "sonarr|service:gluetun|sonarr.x.org|1|" "jellyfin|service:gluetun|jellyfin.x.org|1|" "postgresql|||0|5432/tcp" "zeta|||0|"); y=$(render_homepage_services "$f"); [[ "$y" == *"- Media:"*"- Jellyfin:"*"href: https://jellyfin.x.org"* && "$y" == *"- Sonarr:"*"url: http://gluetun:8989"*"{{HOMEPAGE_VAR_SONARR_API_TOKEN}}"* && "$y" == *"- Infrastructure:"*"- PostgreSQL:"*"icon: postgres.png"* && "$y" == *"- Other:"*"- Zeta:"* && "$y" != *"PostgreSQL:"*"href:"*"- Other"* ]] && svc_enabled traefik )'
     st "SABnzbd host_whitelist edit"       '( f="$t/sab.ini"; printf "[misc]\nhost_whitelist = 9f2c1a, \nport = 8080\n[servers]\nhost_whitelist = x\n" >"$f"; ini_whitelist_add "$f" sabnzbd.example.org && grep -qx "host_whitelist = 9f2c1a, sabnzbd.example.org" "$f" && grep -qx "host_whitelist = x" "$f" && ! ini_whitelist_add "$f" SABnzbd.example.org && printf "[misc]\nhost_whitelist = \n" >"$f" && ini_whitelist_add "$f" a.b && grep -qx "host_whitelist = a.b" "$f" )'
