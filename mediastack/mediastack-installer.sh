@@ -20,7 +20,7 @@
 set -Eeuo pipefail
 umask 022
 
-readonly SCRIPT_VERSION="3.20.2"
+readonly SCRIPT_VERSION="3.20.3"
 readonly SCRIPT_NAME="mediastack-installer"
 SCRIPT_PATH="$(readlink -f "${BASH_SOURCE[0]}")"
 readonly SCRIPT_PATH
@@ -9172,7 +9172,9 @@ BACKUP_FORMAT_OPT=""
 PASSPHRASE_FILE_OPT=""
 STACK_PAUSED=0
 BACKUP_EXCLUDES=( --exclude='*/Plex Media Server/Cache' --exclude='*/Plex Media Server/Crash Reports'
-                  --exclude='*/jellyfin/cache' --exclude='*/jellyfin/transcodes' --exclude='*/tdarr_transcode_cache' )
+                  --exclude='*/jellyfin/cache' --exclude='*/jellyfin/transcodes' --exclude='*/tdarr_transcode_cache'
+                  --exclude='*/filebot/.cache' --exclude='*/chromium/.cache'
+                  --warning=no-file-ignored )   # sockets (desktop apps' IPC): not backed up, recreated on start
 
 backup_items() {   # paths relative to / (compose folder skipped when inside app data)
     [[ -d "$MS_CONF_DIR" ]] && printf '%s\n' "${MS_CONF_DIR#/}"
