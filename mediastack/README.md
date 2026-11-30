@@ -565,7 +565,7 @@ network (upstream's design): their internet traffic leaves through the VPN, and 
 installer moves it behind Gluetun (`CHROMIUM_VIA_VPN=yes`): Gluetun's network, its port published on Gluetun, same LAN
 port and hostname. It then stops whenever the VPN is down.
 
-**Choosing per app (Settings → 8 → "Which apps use the VPN", or `VPN_ROUTING`).** Every app upstream runs behind
+**Choosing per app (main menu → V "VPN apps", or `VPN_ROUTING`).** Every app upstream runs behind
 Gluetun can be switched to direct, and Chromium and Audiobookshelf can be switched onto the VPN. The setting lists only
 the apps that differ from upstream, e.g. `VPN_ROUTING="plex=direct jellyfin=direct audiobookshelf=vpn"`.
 
@@ -579,8 +579,11 @@ the apps that differ from upstream, e.g. `VPN_ROUTING="plex=direct jellyfin=dire
   that used `localhost:<port>` for it need `http://<app>:<port>` (e.g. Seerr → `http://jellyfin:8096`), and the moved
   app reaches the ones behind the VPN at `http://gluetun:<port>`. Homepage, Homarr, Heimdall, the status board and the
   URL view follow the change by themselves.
-- Apply's summary shows the moves ("VPN: on audiobookshelf; off jellyfin"), and only the moved apps and Gluetun are
-  recreated.
+- **Applying:** after a change, menu V offers to apply it at once. Only Gluetun, the apps in its network and the moved
+  apps are recreated (`up -d --no-deps --force-recreate`). Apps sharing Gluetun's network are tied to the Gluetun
+  container, so they restart with it. Nothing is pulled, and Traefik, Authentik, the databases and the rest keep
+  running. A full Apply applies the setting too, and its summary shows the moves ("VPN: on audiobookshelf; off
+  jellyfin").
 
 The rest stay outside the VPN on purpose: they either must use your real connection (DDNS-Updater reports your
 public IP; Traefik, Authentik, CrowdSec, Tailscale and Headscale are reached from outside or by your devices), only
@@ -1219,7 +1222,7 @@ password**.
 ## Testing
 
 ```bash
-./mediastack-installer.sh --self-test     # 115 checks, no root/Docker/network needed
+./mediastack-installer.sh --self-test     # 116 checks, no root/Docker/network needed
 ```
 
 The self-test covers:
