@@ -3,6 +3,26 @@
 All notable changes to **mediastack-installer.sh**. Newest first.
 `SCRIPT_VERSION` in the script is the authoritative version string. Versions follow `MAJOR.MINOR.PATCH`.
 
+## v3.14.0 — 2026-11-29 — ProtonVPN CAPTCHA, published server list, dropdown retry
+
+### Added
+- **Published server list as a no-account source.** Every server-list update first installs the list Gluetun's author
+  publishes (github.com/qdm12/gluetun-servers, what Gluetun images are built with) when it is newer than the local one,
+  then asks the provider's API. A failed Proton sign-in no longer leaves the list behind Gluetun's own releases.
+- **Proton CAPTCHA shown live.** From the installer menu (8 → 5), the updater's output now appears as it runs. When
+  Proton asks for human verification, its link is printed prominently, so it can be solved within the 20 seconds
+  Gluetun waits.
+
+### Fixed
+- An unattended update (timer, board) that hit Proton's CAPTCHA reported the raw error ("CAPTCHA validation failed
+  (code 12087)"). It now says what happened and what to do. When the published list was installed meanwhile, the
+  result is "partly done".
+- ProtonVPN without account credentials: unattended updates still check the published list instead of stopping.
+- Board, Gluetun tab: when the first fetch of the server list for the dropdowns failed (for example while Apply
+  restarted the board, or a sign-in had expired), the page kept the failure until it was reloaded. It now says why and
+  tries again after 15 seconds.
+- Self-test: 113 checks (the published list is installed only when newer).
+
 ## v3.13.1 — 2026-11-29 — Quiet DDNS state on a first Apply
 
 ### Fixed
