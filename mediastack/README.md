@@ -551,6 +551,12 @@ endpoint (IP, port, public key) from another config of the same provider.
 
 ### Which apps use the VPN
 
+**Where to see it:** the status board's Gluetun tab, section "Which apps use the VPN". It lists every enabled app with
+its network (VPN through Gluetun, or direct) and the IP websites see: Gluetun's public IP for apps behind it, your home
+IP for the others (the board looks its own up every 10 minutes, since it is one of them). Direct apps say why they
+stay off the VPN. The list comes from the installer's settings and is refreshed by every Apply. In the installer, the
+URL view (main menu **L**) marks the same apps "via VPN".
+
 The download apps, the *ARR apps, Jellyfin, Plex, Seerr, FlareSolverr, FileBot and Tdarr run inside Gluetun's
 network (upstream's design): their internet traffic leaves through the VPN, and their ports are published on the
 `gluetun` container ("via VPN" in the URL view).
@@ -1183,7 +1189,7 @@ password**.
 ## Testing
 
 ```bash
-./mediastack-installer.sh --self-test     # 113 checks, no root/Docker/network needed
+./mediastack-installer.sh --self-test     # 114 checks, no root/Docker/network needed
 ```
 
 The self-test covers:
