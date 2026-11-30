@@ -3,6 +3,16 @@
 All notable changes to **mediastack-installer.sh**. Newest first.
 `SCRIPT_VERSION` in the script is the authoritative version string. Versions follow `MAJOR.MINOR.PATCH`.
 
+## v3.13.1 — 2026-11-29 — Quiet DDNS state on a first Apply
+
+### Fixed
+- Apply printed `[FAIL] rc=1 at line …: date -r "$(ddns_applied_file)" …` right after "Status board app written". On a
+  first Apply with 3.13.x there is no record yet of what DDNS-Updater runs with, so its date could not be read. Harmless
+  (Apply carried on), and now quiet.
+- The same kind of noise could appear for a DDNS record with no secrets (the per-record fingerprint).
+- Self-test: 112 checks. The new one runs the DDNS state functions in a separate shell with an error trap (the
+  self-test's own checks run where bash does not fire traps), so this kind of noise is caught.
+
 ## v3.13.0 — 2026-11-29 — ProtonVPN server list from the host; DDNS changes applied together
 
 ### Fixed
