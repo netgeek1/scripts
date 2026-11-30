@@ -20,7 +20,7 @@
 set -Eeuo pipefail
 umask 022
 
-readonly SCRIPT_VERSION="3.18.0"
+readonly SCRIPT_VERSION="3.18.1"
 readonly SCRIPT_NAME="mediastack-installer"
 SCRIPT_PATH="$(readlink -f "${BASH_SOURCE[0]}")"
 readonly SCRIPT_PATH
@@ -3951,12 +3951,21 @@ compose_pull() {
     if [[ -n "$PULL_EXCLUDE" ]]; then
         while IFS= read -r s; do [[ -n "$s" && " $PULL_EXCLUDE " != *" $s "* ]] && svcs+=("$s"); done < <(compose_run config --services 2>/dev/null)
         log_info "Pulling images for ${#svcs[@]} service(s); not updated: $PULL_EXCLUDE"
-        compose_stream pull "${svcs[@]}" || rc=$?
     else
         log_info "Pulling ${#imgs[@]} image(s); the first install can take several minutes..."
-        compose_stream pull || rc=$?
     fi
+    # registries rate-limit bursts ("error from registry: retry-after ..., allowed: N/minute"): at most 4 pulls at a
+    # time, and on a failure two more passes one image at a time (images already pulled are only checked again)
+    local try=1 lim=4
+    while :; do
+        rc=0
+        COMPOSE_PARALLEL_LIMIT=$lim compose_stream pull "${svcs[@]}" || rc=$?
+        (( rc == 0 || try >= 3 )) && break
+        log_warn "Some images did not download (the registry was busy or limited the rate); trying again in $((try * 15)) s, one image at a time..."
+        sleep $((try * 15)); try=$((try + 1)); lim=1
+    done
     (( rc == 0 )) || return "$rc"
+    (( try > 1 )) && log_ok "All images downloaded on pass $try"
     for img in "${imgs[@]}"; do
         [[ -n "$img" ]] || continue
         a=$(image_id "$img")
