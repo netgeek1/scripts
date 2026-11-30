@@ -3,6 +3,27 @@
 All notable changes to **mediastack-installer.sh**. Newest first.
 `SCRIPT_VERSION` in the script is the authoritative version string. Versions follow `MAJOR.MINOR.PATCH`.
 
+## v3.21.0 — 2026-11-30 — Tailscale reaches Headscale over HTTPS
+
+### Fixed
+- After a restore, the Tailscale container kept restarting with "register request: … TLS forced: no port 80 dialed,
+  HTTPS: dial tcp …:443: connection refused". Current Tailscale versions retry the control server on port 443 only
+  after any failed attempt (for example while Headscale is still starting), and `http://headscale:8080` has no
+  HTTPS, so the container never got back in.
+  - The container now logs in at `https://headscale.<domain>` through Traefik. That name is mapped to Traefik's fixed
+    address on the stack network (`extra_hosts`), so no DNS or port forwarding is needed. With a self-signed
+    certificate the container also trusts the local CA (`SSL_CERT_DIR`, CA mounted read-only). Without Traefik it
+    keeps `http://headscale:8080`.
+  - When the login URL changes, the saved login is set aside and the container's old nodes are removed from
+    Headscale, so the fresh login is the only `exit-node` and its routes are approved again.
+- "Subnet routing is enabled, but IP forwarding is disabled": the container now gets `net.ipv4.ip_forward=1` (and
+  `net.ipv6.conf.all.forwarding=1` where the kernel has IPv6).
+
+### Changed
+- Traefik's fixed address is also set when Audiobookshelf sign-in or Tailscale → Headscale needs it, not only with
+  Homepage link checks on.
+- Self-test: 118 checks.
+
 ## v3.20.3 — 2026-11-29 — Quiet backups
 
 ### Fixed
