@@ -20,7 +20,7 @@
 set -Eeuo pipefail
 umask 022
 
-readonly SCRIPT_VERSION="3.20.3"
+readonly SCRIPT_VERSION="3.21.0"
 readonly SCRIPT_NAME="mediastack-installer"
 SCRIPT_PATH="$(readlink -f "${BASH_SOURCE[0]}")"
 readonly SCRIPT_PATH
@@ -1609,17 +1609,30 @@ EOF
             vpn_on_block chromium
             ;;
         tailscale)
-            printf '    # Tailscale: control server (TAILSCALE_CONTROL; Headscale over the stack network) / LocalAPI socket for the status board\n'
+            printf '    # Tailscale: control server (TAILSCALE_CONTROL; Headscale through Traefik on the stack network) / LocalAPI socket\n'
+            printf '    # for the status board / IP forwarding for the advertised subnets and exit node\n'
+            local hsurl="" hstip="" tsca=0
+            if [[ "${CFG[TAILSCALE_CONTROL]}" != tailscale ]]; then
+                hsurl=$(headscale_login_url)
+                [[ "$hsurl" == https://* ]] && hstip=$(traefik_fixed_ip 2>/dev/null || true)
+                [[ -n "$hstip" && "${CFG[CERT_MODE]:-letsencrypt}" == selfsigned ]] && tsca=1
+            fi
             printf '    environment:\n'
             if [[ "${CFG[TAILSCALE_CONTROL]}" == tailscale ]]; then
                 printf '      - TS_EXTRA_ARGS=--hostname=exit-node --advertise-exit-node --advertise-routes=${LOCAL_SUBNET:?err},${DOCKER_SUBNET:?err}\n'
             else
-                printf '      - TS_EXTRA_ARGS=--hostname=exit-node --advertise-exit-node --advertise-routes=${LOCAL_SUBNET:?err},${DOCKER_SUBNET:?err} --login-server=%s\n' "$HEADSCALE_INTERNAL_URL"
+                printf '      - TS_EXTRA_ARGS=--hostname=exit-node --advertise-exit-node --advertise-routes=${LOCAL_SUBNET:?err},${DOCKER_SUBNET:?err} --login-server=%s\n' "$hsurl"
             fi
-            if svc_enabled statusboard; then
-                printf '      - TS_SOCKET=/var/run/tailscale/tailscaled.sock\n'
-                printf '    volumes:\n      - ${FOLDER_FOR_DATA:?err}/tailscale/run:/var/run/tailscale\n'
+            (( tsca )) && printf '      - SSL_CERT_DIR=/etc/ssl/certs:/mediastack-ca\n'   # trust the local CA too
+            svc_enabled statusboard && printf '      - TS_SOCKET=/var/run/tailscale/tailscaled.sock\n'
+            if svc_enabled statusboard || (( tsca )); then
+                printf '    volumes:\n'
+                svc_enabled statusboard && printf '      - ${FOLDER_FOR_DATA:?err}/tailscale/run:/var/run/tailscale\n'
+                (( tsca )) && printf '      - %s/ca.crt:/mediastack-ca/ca.crt:ro\n' "$(tls_dir)"
             fi
+            [[ -n "$hstip" ]] && printf '    extra_hosts:\n      - "%s:%s"\n' "${hsurl#https://}" "$hstip"
+            printf '    sysctls:\n      - net.ipv4.ip_forward=1\n'
+            if [[ -e /proc/sys/net/ipv6/conf/all/forwarding ]]; then printf '      - net.ipv6.conf.all.forwarding=1\n'; fi   # not on IPv6-less kernels
             ;;
     esac
 }
@@ -7898,6 +7911,14 @@ helper_headscale_key() {
 # -----------------------------------------------------------------------------
 HEADSCALE_TS_USER=exit-node
 HEADSCALE_INTERNAL_URL=http://headscale:8080
+# headscale_login_url -> the URL the Tailscale container logs in to Headscale with. Through Traefik over HTTPS
+#   (https://headscale.<zone>, the name mapped to Traefik's fixed address, no DNS needed) whenever Traefik runs:
+#   Tailscale 1.10x clients dial the control server over HTTPS (port 443) after any recent failed dial, which a
+#   plain-HTTP http://headscale:8080 can't answer ("TLS forced: no port 80 dialed"). Without Traefik: the stack network.
+headscale_login_url() {
+    if [[ -n "$(traefik_fixed_ip 2>/dev/null || true)" ]] && svc_enabled headscale; then printf 'https://%s' "$(svc_host headscale)"
+    else printf '%s' "$HEADSCALE_INTERNAL_URL"; fi
+}
 
 hs() { docker exec headscale headscale "$@"; }
 
@@ -7937,7 +7958,7 @@ headscale_join_tailscale() {
     [[ "${CFG[TAILSCALE_CONTROL]}" == headscale ]] && svc_enabled headscale && svc_enabled tailscale || return 0
     (( DRY_RUN )) && return 0
     local uid out k marker="$FOLDER_FOR_DATA/tailscale/.control-server" tsstate="$FOLDER_FOR_DATA/tailscale/tailscaled.state"
-    local recreate=0 i nid
+    local recreate=0 i nid url; url=$(headscale_login_url)
     headscale_wait 60 || { log_warn "Headscale is not answering; the Tailscale container can't join it yet (run Apply again)."; return 0; }
     if [[ "${SECRETS[TAILSCALE_AUTHKEY]:-}" != hskey-auth-* ]]; then
         uid=$(headscale_ts_user_id) || { log_warn "Headscale: could not create user '$HEADSCALE_TS_USER'."; return 0; }
@@ -7950,13 +7971,18 @@ headscale_join_tailscale() {
         log_ok "Headscale pre-auth key for the Tailscale container stored (user $HEADSCALE_TS_USER, reusable, 365 days)"
         recreate=1
     fi
-    if [[ "$(cat "$marker" 2>/dev/null)" != "$HEADSCALE_INTERNAL_URL" ]]; then
+    if [[ "$(cat "$marker" 2>/dev/null)" != "$url" ]]; then
+        # a saved login is tied to one login URL (tailscale up refuses another without a re-auth): set it aside and
+        # remove this user's old nodes from Headscale, so the fresh login is the only exit-node
         if [[ -s "$tsstate" ]]; then
             compose_run stop tailscale >/dev/null 2>&1 || true
             mv -f "$tsstate" "$tsstate.bak-$(date +%Y%m%d%H%M%S)"
-            log_ok "Tailscale container: previous login (other control server) set aside; it logs in to Headscale"
+            log_ok "Tailscale container: previous login set aside; it logs in to Headscale at $url"
         fi
-        printf '%s\n' "$HEADSCALE_INTERNAL_URL" >"$marker"
+        for nid in $(json_ids_by_field "$(hs nodes list -o json 2>/dev/null || true)" name "$HEADSCALE_TS_USER"); do
+            hs nodes delete --identifier "$nid" --force >/dev/null 2>&1 && log_ok "Headscale: old node $nid of the Tailscale container removed"
+        done
+        printf '%s\n' "$url" >"$marker"
         recreate=1
     fi
     if (( recreate )); then
@@ -8324,7 +8350,9 @@ cidr_last_host() {
     n=$(( n - 1 ))
     printf '%d.%d.%d.%d' $(( n >> 24 & 255 )) $(( n >> 16 & 255 )) $(( n >> 8 & 255 )) $(( n & 255 ))
 }
-traefik_fixed_ip() { link_checks_on && svc_enabled traefik && cidr_last_host "$(env_get "$FOLDER_FOR_YAML/.env" DOCKER_SUBNET 2>/dev/null)"; }
+traefik_fixed_ip() {   # needed by link checks, Audiobookshelf sign-in and Tailscale -> Headscale
+    { link_checks_on || abs_oidc_on || { [[ "${CFG[TAILSCALE_CONTROL]:-}" == headscale ]] && svc_enabled headscale && svc_enabled tailscale; }; } \
+        && svc_enabled traefik && cidr_last_host "$(env_get "$FOLDER_FOR_YAML/.env" DOCKER_SUBNET 2>/dev/null)"; }
 # link_check_hostnames -> every HTTPS hostname label of the enabled services (and Authentik's, for its redirect)
 link_check_hostnames() {
     local s r
@@ -9769,7 +9797,8 @@ sonarr|service:gluetun|sonarr.example.org tv.example.org|1|" ]] )'
     st "SABnzbd host_whitelist edit"       '( f="$t/sab.ini"; printf "[misc]\nhost_whitelist = 9f2c1a, \nport = 8080\n[servers]\nhost_whitelist = x\n" >"$f"; ini_whitelist_add "$f" sabnzbd.example.org && grep -qx "host_whitelist = 9f2c1a, sabnzbd.example.org" "$f" && grep -qx "host_whitelist = x" "$f" && ! ini_whitelist_add "$f" SABnzbd.example.org && printf "[misc]\nhost_whitelist = \n" >"$f" && ini_whitelist_add "$f" a.b && grep -qx "host_whitelist = a.b" "$f" )'
     st "Headscale API key: create + parse" '( docker() { [[ "$*" == *"apikeys create --expiration 365d"* ]] && printf "hskey-api-AbCd1234-0123456789abcdefghijKLMN\n"; }; save_secrets() { :; }; unset "SECRETS[HEADSCALE_API_KEY]"; headscale_new_api_key && [[ "${SECRETS[HEADSCALE_API_KEY]}" == hskey-api-AbCd1234-0123456789abcdefghijKLMN ]] && docker() { printf "Error: no\n"; return 1; } && ! headscale_new_api_key )'
     st "Headscale: no web page links"      '( no_webui headscale && ! no_webui headplane && f="headscale|service:x|headscale.x.org||" && o=$(F() { render_homepage_services "$f"; }; F) && awk "/- Headscale:/{f=1;next} /^    - /{f=0} f" <<<"$o" | grep -q "description:" && ! awk "/- Headscale:/{f=1;next} /^    - /{f=0} f" <<<"$o" | grep -q "href:" )'
-    st "Headscale join: key, state, routes" '( st_prep internet jellyfin headscale core; FOLDER_FOR_DATA=$t/hj; FOLDER_FOR_YAML=$t/hj; mkdir -p $t/hj/tailscale; printf "DOCKER_SUBNET=172.28.10.0/24\n" >$t/hj/.env; echo old >$t/hj/tailscale/tailscaled.state; CFG[LOCAL_SUBNET]=192.168.11.0/24; LOG_FILE=/dev/null; SECRETS[TAILSCALE_AUTHKEY]=tskey-auth-old; save_secrets() { :; }; sleep() { :; }; compose_run() { echo "compose $*" >>$t/hj/calls; }; docker() { shift 3; case "$*" in "apikeys list") ;; "users list -o json") [[ -f $t/hj/u ]] && printf "[\n  {\n    \"id\": \"4\",\n    \"name\": \"exit-node\"\n  }\n]\n" || echo "[]" ;; "users create exit-node") touch $t/hj/u ;; "preauthkeys create --user 4 --reusable --expiration 365d") echo hskey-auth-Ab12-xyzxyzxyzxyzxyz ;; "nodes list -o json") echo "[{\"id\":\"9\",\"name\":\"exit-node\",\"online\":true}]" ;; nodes\ approve-routes*) echo "$*" >>$t/hj/calls ;; *) return 1 ;; esac; }; headscale_join_tailscale >/dev/null; [[ "${SECRETS[TAILSCALE_AUTHKEY]}" == hskey-auth-Ab12-xyzxyzxyzxyzxyz && ! -e $t/hj/tailscale/tailscaled.state && $(ls $t/hj/tailscale/tailscaled.state.bak-* | wc -l) == 1 && "$(cat $t/hj/tailscale/.control-server)" == http://headscale:8080 ]] && grep -q "compose up -d --force-recreate tailscale" $t/hj/calls && grep -q "approve-routes --identifier 9 --routes 192.168.11.0/24,172.28.10.0/24,0.0.0.0/0,::/0" $t/hj/calls && : >$t/hj/calls && headscale_join_tailscale >/dev/null && ! grep -q force-recreate $t/hj/calls )'
+    st "Tailscale -> Headscale over HTTPS"    '( st_prep internet jellyfin headscale core; svc_enabled() { [[ "$1" != statusboard ]]; }; FOLDER_FOR_YAML=$t/th; mkdir -p $t/th; printf "DOCKER_SUBNET=172.28.10.0/24\n" >$t/th/.env; CFG[DOMAIN]=x.org; CFG[CLOUDFLARE_DNS_ZONE]=x.org; CFG[TAILSCALE_CONTROL]=headscale; CFG[CERT_MODE]=selfsigned; [[ "$(headscale_login_url)" == https://headscale.x.org ]] && y=$(render_patch tailscale) && [[ "$y" == *"--login-server=https://headscale.x.org"* && "$y" == *"- \"headscale.x.org:172.28.10.254\""* && "$y" == *"net.ipv4.ip_forward=1"* && "$y" == *"SSL_CERT_DIR=/etc/ssl/certs:/mediastack-ca"* && "$y" == *"/ca.crt:/mediastack-ca/ca.crt:ro"* ]] && CFG[CERT_MODE]=letsencrypt && y=$(render_patch tailscale) && [[ "$y" != *SSL_CERT_DIR* ]] && svc_enabled() { [[ "$1" != traefik && "$1" != statusboard ]]; } && [[ "$(headscale_login_url)" == http://headscale:8080 ]] && y=$(render_patch tailscale) && [[ "$y" == *"--login-server=http://headscale:8080"* && "$y" != *extra_hosts* ]] )'
+    st "Headscale join: key, state, routes" '( st_prep internet jellyfin headscale core; FOLDER_FOR_DATA=$t/hj; FOLDER_FOR_YAML=$t/hj; mkdir -p $t/hj/tailscale; printf "DOCKER_SUBNET=172.28.10.0/24\n" >$t/hj/.env; echo old >$t/hj/tailscale/tailscaled.state; CFG[LOCAL_SUBNET]=192.168.11.0/24; LOG_FILE=/dev/null; SECRETS[TAILSCALE_AUTHKEY]=tskey-auth-old; save_secrets() { :; }; sleep() { :; }; compose_run() { echo "compose $*" >>$t/hj/calls; }; docker() { shift 3; case "$*" in "apikeys list") ;; "users list -o json") [[ -f $t/hj/u ]] && printf "[\n  {\n    \"id\": \"4\",\n    \"name\": \"exit-node\"\n  }\n]\n" || echo "[]" ;; "users create exit-node") touch $t/hj/u ;; "preauthkeys create --user 4 --reusable --expiration 365d") echo hskey-auth-Ab12-xyzxyzxyzxyzxyz ;; "nodes list -o json") echo "[{\"id\":\"9\",\"name\":\"exit-node\",\"online\":true}]" ;; nodes\ approve-routes*|nodes\ delete*) echo "$*" >>$t/hj/calls ;; *) return 1 ;; esac; }; headscale_join_tailscale >/dev/null; [[ "${SECRETS[TAILSCALE_AUTHKEY]}" == hskey-auth-Ab12-xyzxyzxyzxyzxyz && ! -e $t/hj/tailscale/tailscaled.state && $(ls $t/hj/tailscale/tailscaled.state.bak-* | wc -l) == 1 && "$(cat $t/hj/tailscale/.control-server)" == "$(headscale_login_url)" ]] && grep -q "nodes delete --identifier 9 --force" $t/hj/calls && grep -q "compose up -d --force-recreate tailscale" $t/hj/calls && grep -q "approve-routes --identifier 9 --routes 192.168.11.0/24,172.28.10.0/24,0.0.0.0/0,::/0" $t/hj/calls && : >$t/hj/calls && headscale_join_tailscale >/dev/null && ! grep -q force-recreate $t/hj/calls )'
     st "Guacamole DB: create + schema once" '( st_prep internet jellyfin tailscale full; FOLDER_FOR_YAML=$t/gq; mkdir -p $t/gq; printf "POSTGRESQL_USERNAME=pg\nAUTHENTIK_DATABASE=ak\nGUACAMOLE_DATABASE=guac\n" >$t/gq/.env; : >$t/gq/calls; wait_postgres() { :; }; compose_run() { echo guacamole/guacamole:1.6.0; }; pg_query() { case "$2" in *pg_database*) [[ -f $t/gq/db ]] && echo 1 ;; *to_regclass*) [[ -f $t/gq/schema ]] && echo t || echo f ;; esac; }; pg_sql() { local q; q=$(cat); case "$q" in *"CREATE DATABASE \"guac\""*) touch $t/gq/db ;; *guacamole_user*) touch $t/gq/schema ;; esac; echo "sql $1" >>$t/gq/calls; }; docker() { case "$1" in run) echo "CREATE TABLE guacamole_user (x int);"; echo "run $*" >>$t/gq/calls ;; restart) echo "restart $2" >>$t/gq/calls ;; esac; }; svc_enabled() { [[ "$1" == guacamole || "$1" == postgresql ]]; }; guacamole_ensure_db >/dev/null 2>&1; [[ -f $t/gq/db && -f $t/gq/schema ]] && grep -q "run run --rm guacamole/guacamole:1.6.0 /opt/guacamole/bin/initdb.sh --postgresql" $t/gq/calls && grep -q "restart guacamole" $t/gq/calls && : >$t/gq/calls && guacamole_ensure_db >/dev/null 2>&1 && [[ ! -s $t/gq/calls ]] && rm $t/gq/schema && guacamole_ensure_db >/dev/null 2>&1 && grep -q initdb $t/gq/calls && ! grep -q "CREATE" $t/gq/calls )'
     st "headscale 0.29 nodes JSON"          '( set -eo pipefail; j=$(st_hs_nodes_fixture); n=$(json_ids_by_field "$j" name exit-node | tail -n1); [[ "$n" == 3 ]]; o=$(json_object_by_id "$j" 3); json_list_has "$o" approved_routes 192.168.11.0/24 172.28.10.0/24 0.0.0.0/0 ::/0; ! json_list_has "$(json_object_by_id "$j" 1)" approved_routes 0.0.0.0/0; [[ -z "$(json_ids_by_field "$j" name nobody)" && -z "$(json_id_by_field "[]" name nobody)" && -z "$(json_object_by_id "$j" 9)" ]] )'
     st "hostnames: rules keep paths"        '( CFG[SERVICE_HOSTNAMES]="plex=watch,plex sonarr=tv"; [[ "$(hostname_rule plex "Host(\`plex.\${CLOUDFLARE_DNS_ZONE:?err}\`) && PathPrefix(\`/web/\`)")" == "(Host(\`watch.\${CLOUDFLARE_DNS_ZONE:?err}\`) || Host(\`plex.\${CLOUDFLARE_DNS_ZONE:?err}\`)) && PathPrefix(\`/web/\`)" && "$(hostname_rule sonarr "Host(\`sonarr.\${CLOUDFLARE_DNS_ZONE:?err}\`)")" == "Host(\`tv.\${CLOUDFLARE_DNS_ZONE:?err}\`)" && "$(svc_labels radarr)" == radarr && "$(svc_labels authentik)" == auth ]] && v_hostmap "a=x,y b=z" && ! v_hostmap "a=x b=x" && ! v_hostmap "a=x.y" && ! v_labels "tv," && v_portmap "plex=32401" && ! v_portmap "plex=70000" && [[ "$(map_set "b=2 a=1" c 3)" == "a=1 b=2 c=3" && "$(map_set "a=1 b=2" a "")" == "b=2" ]] )'
