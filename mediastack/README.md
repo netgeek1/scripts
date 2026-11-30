@@ -1174,7 +1174,7 @@ password**.
 ## Testing
 
 ```bash
-./mediastack-installer.sh --self-test     # 111 checks, no root/Docker/network needed
+./mediastack-installer.sh --self-test     # 112 checks, no root/Docker/network needed
 ```
 
 The self-test covers:
