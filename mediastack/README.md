@@ -506,7 +506,7 @@ connect to one that no longer accepts your key. Two ways to keep the list fresh
   `<data>/gluetun/servers/` (older versions: `<data>/gluetun/servers.json`).
 - **Automatic** (`VPN_SERVERS_UPDATE_PERIOD`, default `480h` = 20 days; the wiki asks for at least `360h`; `off` to
   disable). Gluetun refreshes the list for your provider through the tunnel and keeps it in `<data>/gluetun/`. It
-  is set as `UPDATER_PERIOD` in the managed override.
+  is set as `UPDATER_PERIOD` in the managed override. **ProtonVPN is the exception**: see below.
 - **Now:** Post-install helpers → 5 or `--helper vpn-servers`. This runs Gluetun's updater once and restarts Gluetun.
   It is the fix when the list is so old that no tunnel comes up. It runs **outside** the VPN, so your public IP is
   visible to the provider's API and the DNS-over-HTTPS resolver.
@@ -516,6 +516,20 @@ connect to one that no longer accepts your key. Two ways to keep the list fresh
 the free servers. Without them, automatic updates are off for ProtonVPN and "update now" asks for them. The
 credentials reach the updater as environment variables. They are never on this host's `docker` command line, but
 inside the one-off update container Gluetun's updater takes them as arguments for the few seconds it runs.
+
+**ProtonVPN updates run from the host, not inside Gluetun.** Before it signs in, Gluetun's ProtonVPN updater asks
+GitHub's API (without a token) for the latest Proton app version. Inside the tunnel that request comes from the VPN's
+shared exit IP, where GitHub's limit of 60 requests an hour is always used up. The update then fails every time
+("API rate limit exceeded for <VPN IP>", shown by Gluetun as `updater crashed`), and Gluetun has no setting to avoid
+it. So for ProtonVPN:
+
+- Gluetun gets no `UPDATER_PERIOD`, and no Proton credentials in its environment.
+- The `mediastack-vpn-servers.timer` runs `--helper vpn-servers` every `VPN_SERVERS_UPDATE_PERIOD` (first run an hour
+  after boot), from the host's own IP.
+- Gluetun and the apps behind it are recreated only when the list actually changed.
+- The board's **Update server list now** sends the same job to the host. Its Server list card shows "Updated by the
+  installer every 480h" and the last result (for example the provider's error when it failed). The result is kept in
+  `<data>/gluetun/mediastack-servers-update.status`.
 
 ### Custom WireGuard vs. a listed provider
 
@@ -912,8 +926,10 @@ the same validation.
     copied inside the vault (Enter / `"<stored>"` keeps the copy). Change the domain or host: a second record with the
     same provider and domain is refused.
   - **E** edits a record (form or JSON), **R** removes one.
-  - Leaving the records screen after a change offers to use it right away: only DDNS-Updater is recreated, no other
-    container restarts (no full Apply needed). Board changes do the same automatically.
+  - **Changes are saved, then applied together.** Saving a record (menu or board) does not touch DDNS-Updater. The menu
+    and the board show "N change(s) not applied yet". Applying recreates only DDNS-Updater, once, with every change:
+    in the menu, the question when you leave the records screen; on the board, the **Apply changes** button. A full
+    Apply also applies them. A changed token counts as a change to its record.
   - **L** shows DDNS-Updater's log (last 60 lines). A failed update shows the provider's answer there.
   - The list shows each record's **DDNS-Updater status**, read from its own page: Success, Up to date, or Failure with
     the reason (for example `Failure (HTTP status 403: Authentication error), 2m ago`).
