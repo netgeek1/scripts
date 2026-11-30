@@ -3,6 +3,24 @@
 All notable changes to **mediastack-installer.sh**. Newest first.
 `SCRIPT_VERSION` in the script is the authoritative version string. Versions follow `MAJOR.MINOR.PATCH`.
 
+## v3.17.0 — 2026-11-29 — CrowdSec detects again
+
+### Fixed
+- **CrowdSec parsed none of Traefik's log lines**, so it detected nothing on this server (only the community
+  blocklist worked). `<data>/crowdsec` is mounted over `/etc/crowdsec`, so only the collections in `COLLECTIONS` are
+  installed, and the list lacked `crowdsecurity/linux`, which brings the base parsers. Every line failed the first
+  stage (`s00-raw`). The collection is now installed with the others.
+- **The status board borrowed Traefik's bouncer key** to read decisions, so `cscli bouncers list` showed the board as
+  several `traefik@<ip>` "Python-urllib" entries and it looked as if Traefik never asked CrowdSec anything. The board
+  now has its own key (`STATUSBOARD_CROWDSEC_KEY`, generated; listed as `statusboard`). Apply removes the stale
+  `traefik@<ip>` entries; Traefik's own entries stay.
+
+### Added
+- After each Apply, the latest Traefik log line is run through `cscli explain`: "CrowdSec parses Traefik's log", or a
+  warning with the command to see why.
+- The board's CrowdSec tab warns when CrowdSec reads Traefik's log but parses none of it.
+- README: how to check CrowdSec works (parsing, bouncer pulls, alerts, a 5-minute test ban).
+
 ## v3.16.0 — 2026-11-29 — Which apps use the VPN, on the status board
 
 ### Added
