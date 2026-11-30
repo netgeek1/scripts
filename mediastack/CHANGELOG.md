@@ -3,6 +3,32 @@
 All notable changes to **mediastack-installer.sh**. Newest first.
 `SCRIPT_VERSION` in the script is the authoritative version string. Versions follow `MAJOR.MINOR.PATCH`.
 
+## v3.13.0 — 2026-11-29 — ProtonVPN server list from the host; DDNS changes applied together
+
+### Fixed
+- **Gluetun's ProtonVPN server-list updater always failed (`updater crashed`).** Before signing in, Gluetun asks
+  GitHub's API (without a token) for Proton's app version. Inside the tunnel that comes from the VPN's shared exit
+  IP, where GitHub's 60-requests-an-hour limit is always used up ("API rate limit exceeded for <VPN IP>"). Gluetun has
+  no setting to avoid it. For ProtonVPN the update now runs from the host:
+  - The `mediastack-vpn-servers.timer` runs `--helper vpn-servers` every `VPN_SERVERS_UPDATE_PERIOD` (first run an hour
+    after boot).
+  - Gluetun no longer gets `UPDATER_PERIOD` or the Proton credentials for ProtonVPN; other providers are unchanged.
+  - The board's **Update server list now** sends the job to the host. The Server list card shows "Updated by the
+    installer every …" and the last result, with the provider's error when it fails
+    (`<data>/gluetun/mediastack-servers-update.status`).
+  - After an update, Gluetun is recreated together with the apps that use its network, and only when the list changed
+    (timestamps aside). It used to be restarted on its own every time, which could leave those apps without a
+    connection.
+
+### Changed
+- **DDNS: changes are saved first and applied together.** Saving a record no longer recreates DDNS-Updater. The board
+  shows "N change(s) not applied yet" with an **Apply changes** button. The menu shows the same count, and leaving the
+  records screen asks whether to apply. Applying recreates only DDNS-Updater, once; a full Apply also applies them.
+  The count is per record and includes a changed token (`<state>/ddns-applied.json` keeps what DDNS-Updater runs with,
+  with per-record secret fingerprints only).
+- Self-test: 111 checks (the DDNS check now covers saving without applying, the pending count and applying once;
+  the Gluetun updater check covers ProtonVPN's host timer).
+
 ## v3.12.0 — 2026-11-29 — Gluetun server selection from dropdowns
 
 ### Added
