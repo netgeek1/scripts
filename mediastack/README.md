@@ -527,14 +527,15 @@ it. So for ProtonVPN:
 - The `mediastack-vpn-servers.timer` runs `--helper vpn-servers` every `VPN_SERVERS_UPDATE_PERIOD` (first run an hour
   after boot), from the host's own IP.
 - Gluetun and the apps behind it are recreated only when the list actually changed.
-- Each run first installs the list Gluetun's author publishes
-  ([qdm12/gluetun-servers](https://github.com/qdm12/gluetun-servers), what Gluetun images are built with; no account
-  needed) when it is newer than yours, then asks Proton's API with your account.
-- **Proton CAPTCHA.** Proton sometimes asks for human verification before it lets the account sign in. Gluetun then
-  shows a link and waits only 20 seconds before it retries. Unattended runs (timer, board) can't answer it: the board
-  says "Proton asked for a CAPTCHA". Run the update from the installer menu (**8 → 5**). It shows the updater's output
-  live, and the link prominently: open it and solve the CAPTCHA within the 20 seconds. Afterwards Proton usually lets
-  the host sign in without one for a while.
+- **Unattended runs (the timer, the board's button) use the published list only**: the list Gluetun's author
+  publishes ([qdm12/gluetun-servers](https://github.com/qdm12/gluetun-servers), what Gluetun images are built with).
+  It needs no account and can't hit a CAPTCHA, and it is installed when it is newer than yours. It is updated every
+  few months.
+- **For Proton's newest list, run 8 → 5 in the installer menu.** After the published list it asks whether to sign
+  in to Proton too. Proton sometimes asks for human verification (a CAPTCHA). Gluetun then shows a link and retries
+  after only 20 seconds, so have a browser ready: the menu waits for Enter before it starts, shows the updater's output
+  live, and prints the link prominently. After one solved CAPTCHA, Proton usually lets the host sign in without one
+  for a while.
 - The board's **Update server list now** sends the same job to the host. Its Server list card shows "Updated by the
   installer every 480h" and the last result (for example the provider's error when it failed). The result is kept in
   `<data>/gluetun/mediastack-servers-update.status`.
