@@ -3,6 +3,18 @@
 All notable changes to **mediastack-installer.sh**. Newest first.
 `SCRIPT_VERSION` in the script is the authoritative version string. Versions follow `MAJOR.MINOR.PATCH`.
 
+## v3.15.1 — 2026-11-29 — Status board: version shown, reload prompt
+
+### Added
+- **The board shows its version** next to the user name, and **asks to be reloaded** when the installer has updated
+  it while the page was open ("The status board was updated to v… (this page is v…). Reload"). A tab left open keeps
+  running the page code it was loaded with. An older page explains an empty countries dropdown seen after updating:
+  3.14.0's lists were narrowed by every other choice.
+
+### Fixed
+- Board, Gluetun tab: a refresh that was already on its way when you opened a dropdown could redraw the tab under it.
+  It now leaves the tab alone once you start choosing.
+
 ## v3.15.0 — 2026-11-29 — ProtonVPN: published list unattended, Proton sign-in from the menu
 
 ### Changed
