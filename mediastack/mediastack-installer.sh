@@ -20,7 +20,7 @@
 set -Eeuo pipefail
 umask 022
 
-readonly SCRIPT_VERSION="3.19.0"
+readonly SCRIPT_VERSION="3.20.0"
 readonly SCRIPT_NAME="mediastack-installer"
 SCRIPT_PATH="$(readlink -f "${BASH_SOURCE[0]}")"
 readonly SCRIPT_PATH
@@ -126,14 +126,15 @@ SECRET_KEYS=( VPN_USERNAME VPN_PASSWORD PLEX_CLAIM CLOUDFLARE_DNS_API_TOKEN EMAI
               WHISPARR_API_TOKEN MYLAR_API_TOKEN MEDIA_SMB_USERNAME MEDIA_SMB_PASSWORD SECRET_ENCRYPTION_KEY
               TLS_KEY_PASSPHRASE UPDATER_PROTONVPN_PASSWORD CROWDSEC_BOUNCER_KEY AUTHENTIK_BOOTSTRAP_PASSWORD
               STATUSBOARD_GLUETUN_KEY CROWDSEC_STATUSBOARD_PASSWORD HOMARR_API_KEY HEADSCALE_API_KEY
-              STATUSBOARD_HEADSCALE_KEY STATUSBOARD_CROWDSEC_KEY )
+              STATUSBOARD_HEADSCALE_KEY STATUSBOARD_CROWDSEC_KEY ABS_OIDC_CLIENT_SECRET ABS_API_KEY )
 # Vault entries that are not .env variables
-SECRET_NON_ENV=( HEADPLANE_COOKIE_SECRET MEDIA_SMB_USERNAME MEDIA_SMB_PASSWORD TLS_KEY_PASSPHRASE HOMARR_API_KEY HEADSCALE_API_KEY )
+SECRET_NON_ENV=( HEADPLANE_COOKIE_SECRET MEDIA_SMB_USERNAME MEDIA_SMB_PASSWORD TLS_KEY_PASSPHRASE HOMARR_API_KEY HEADSCALE_API_KEY ABS_API_KEY )
 SECRET_PROMPTED=( VPN_USERNAME VPN_PASSWORD CLOUDFLARE_DNS_API_TOKEN TAILSCALE_AUTHKEY EMAIL_PASSWORD PLEX_CLAIM )
 SECRET_WIREGUARD=( WIREGUARD_PRIVATE_KEY )   # WIREGUARD_PRESHARED_KEY is optional: taken from wg0.conf only
 SECRET_REQUIRED=( VPN_USERNAME VPN_PASSWORD CLOUDFLARE_DNS_API_TOKEN TAILSCALE_AUTHKEY )   # compose :?err
 SECRET_GENERATED=( POSTGRESQL_PASSWORD AUTHENTIK_SECRET_KEY HEADPLANE_COOKIE_SECRET SECRET_ENCRYPTION_KEY CROWDSEC_BOUNCER_KEY
-                   AUTHENTIK_BOOTSTRAP_PASSWORD STATUSBOARD_GLUETUN_KEY CROWDSEC_STATUSBOARD_PASSWORD STATUSBOARD_CROWDSEC_KEY )
+                   AUTHENTIK_BOOTSTRAP_PASSWORD STATUSBOARD_GLUETUN_KEY CROWDSEC_STATUSBOARD_PASSWORD STATUSBOARD_CROWDSEC_KEY
+                   ABS_OIDC_CLIENT_SECRET )
 readonly SECRET_UNSET="not-set"
 declare -A SECRETS=()
 SECRETS_LOADED=0
@@ -682,6 +683,7 @@ secrets_init() {
                 SECRET_ENCRYPTION_KEY)   SECRETS[$k]=$(gen_hex 32) ;;   # Homarr 1.x: 64 hex chars
                 CROWDSEC_BOUNCER_KEY)    SECRETS[$k]=$(gen_hex 32) ;;   # Traefik bouncer <-> CrowdSec LAPI
                 STATUSBOARD_CROWDSEC_KEY) SECRETS[$k]=$(gen_hex 32) ;;  # the board reads decisions with its own key
+                ABS_OIDC_CLIENT_SECRET)  SECRETS[$k]=$(gen_hex 32) ;;   # Audiobookshelf <-> Authentik (OpenID Connect)
                 AUTHENTIK_BOOTSTRAP_PASSWORD) SECRETS[$k]=$(gen_hex 12) ;;   # akadmin, only when Authentik is first set up
             esac
             log_ok "Generated $k (stored once; reused on every run)"; changed=1
@@ -1558,12 +1560,13 @@ EOF
             ;;
         authentik|authentic-worker)
             cat <<'EOF'
-    # Authentik: first-start admin password (akadmin) and the installer's blueprint (forward auth for the domain)
+    # Authentik: first-start admin password (akadmin) and the installer's blueprints (forward auth for the domain;
+    # Audiobookshelf sign-in, whose client secret the blueprint reads from MS_ABS_OIDC_CLIENT_SECRET)
     environment:
       - AUTHENTIK_BOOTSTRAP_PASSWORD=${AUTHENTIK_BOOTSTRAP_PASSWORD:?err}
-    volumes:
-      - ${FOLDER_FOR_DATA:?err}/authentik/blueprints:/blueprints/mediastack:ro
 EOF
+            abs_oidc_on && printf '      - MS_ABS_OIDC_CLIENT_SECRET=${ABS_OIDC_CLIENT_SECRET:?err}\n'
+            printf '    volumes:\n      - ${FOLDER_FOR_DATA:?err}/authentik/blueprints:/blueprints/mediastack:ro\n'
             ;;
         crowdsec)
             cat <<'EOF'
@@ -1675,6 +1678,15 @@ render_override() {   # render_override COMPOSEFILE -> stdout
         [[ -n "${blk[$a]+x}" ]] || { order+=("$a"); blk[$a]=""; }
         blk[$a]+="$(vpn_off_block "$a")"$'\n'
     done
+    # Audiobookshelf's sign-in calls Authentik server to server: its name -> Traefik's fixed address (no port forward
+    # needed). Behind the VPN it shares Gluetun's network, so the mapping goes on gluetun.
+    local tip; tip=$(traefik_fixed_ip 2>/dev/null || true)
+    if [[ -n "$tip" ]] && abs_oidc_on; then
+        a=audiobookshelf; [[ "$(vpn_route audiobookshelf)" == vpn ]] && svc_enabled gluetun && a=gluetun
+        if [[ -n "${blk[$a]+x}" ]]; then
+            blk[$a]+="    extra_hosts:"$'\n'"      - \"$(svc_labels authentik | head -n 1).\${CLOUDFLARE_DNS_ZONE:?err}:$tip\""$'\n'
+        fi
+    fi
     # hostnames (SERVICE_HOSTNAMES): replace the router rule of add-ons in place, add a label line to upstream services
     local e rule line excl; excl=" $(excluded_services | xargs) "
     for e in ${CFG[SERVICE_HOSTNAMES]:-}; do
@@ -2153,6 +2165,135 @@ entries:
 EOF
 }
 
+# -----------------------------------------------------------------------------
+# AUDIOBOOKSHELF SIGN-IN THROUGH AUTHENTIK (OpenID Connect)
+#   Authentik side: a blueprint with an OAuth2 provider + application (client secret from the vault, via !Env).
+#   Audiobookshelf side: its auth settings, set through its API with an admin API key (ABS_API_KEY, helper 8 -> A).
+# -----------------------------------------------------------------------------
+readonly ABS_OIDC_CLIENT_ID="mediastack-audiobookshelf"
+abs_oidc_on() { svc_enabled audiobookshelf && svc_enabled authentik && svc_enabled traefik; }
+abs_lan_url() { printf 'http://%s:%s' "$(eff_local_ip)" "$(env_get "$FOLDER_FOR_YAML/.env" WEBUI_PORT_AUDIOBOOKSHELF 2>/dev/null || echo 13378)"; }
+render_abs_blueprint() {
+    local a h; a=$(svc_host authentik); h=$(svc_host audiobookshelf)
+    cat <<EOF
+# Managed by $SCRIPT_NAME -- rewritten on every apply; Authentik re-applies it when it changes.
+version: 1
+metadata:
+  name: MediaStack Audiobookshelf sign-in
+  labels:
+    blueprints.goauthentik.io/description: "OpenID Connect for Audiobookshelf (https://${h})"
+entries:
+  - model: authentik_providers_oauth2.oauth2provider
+    id: abs-provider
+    identifiers:
+      name: Provider for Audiobookshelf
+    attrs:
+      client_type: confidential
+      client_id: ${ABS_OIDC_CLIENT_ID}
+      client_secret: !Env MS_ABS_OIDC_CLIENT_SECRET
+      authorization_flow: !Find [authentik_flows.flow, [slug, default-provider-authorization-implicit-consent]]
+      invalidation_flow: !Find [authentik_flows.flow, [slug, default-provider-invalidation-flow]]
+      signing_key: !Find [authentik_crypto.certificatekeypair, [name, authentik Self-signed Certificate]]
+      sub_mode: hashed_user_id
+      include_claims_in_id_token: true
+      property_mappings:
+        - !Find [authentik_providers_oauth2.scopemapping, [managed, goauthentik.io/providers/oauth2/scope-openid]]
+        - !Find [authentik_providers_oauth2.scopemapping, [managed, goauthentik.io/providers/oauth2/scope-email]]
+        - !Find [authentik_providers_oauth2.scopemapping, [managed, goauthentik.io/providers/oauth2/scope-profile]]
+      redirect_uris:
+        - matching_mode: strict
+          url: https://${h}/auth/openid/callback
+        - matching_mode: strict
+          url: https://${h}/auth/openid/mobile-redirect
+        - matching_mode: strict
+          url: $(abs_lan_url)/auth/openid/callback
+        - matching_mode: strict
+          url: $(abs_lan_url)/auth/openid/mobile-redirect
+  - model: authentik_core.application
+    identifiers:
+      slug: audiobookshelf
+    attrs:
+      name: Audiobookshelf
+      provider: !KeyOf abs-provider
+      meta_launch_url: https://${h}
+      open_in_new_tab: true
+EOF
+}
+# abs_auth_settings_json -> the auth settings Audiobookshelf gets (contains the client secret: never logged)
+abs_auth_settings_json() {
+    local a; a="https://$(svc_host authentik)/application/o"
+    printf '{"authActiveAuthMethods":["local","openid"],"authOpenIDIssuerURL":%s,"authOpenIDAuthorizationURL":%s,' \
+        "$(json_str "$a/audiobookshelf/")" "$(json_str "$a/authorize/")"
+    printf '"authOpenIDTokenURL":%s,"authOpenIDUserInfoURL":%s,"authOpenIDJwksURL":%s,"authOpenIDLogoutURL":%s,' \
+        "$(json_str "$a/token/")" "$(json_str "$a/userinfo/")" "$(json_str "$a/audiobookshelf/jwks/")" "$(json_str "$a/audiobookshelf/end-session/")"
+    printf '"authOpenIDClientID":%s,"authOpenIDClientSecret":%s,"authOpenIDTokenSigningAlgorithm":"RS256",' \
+        "$(json_str "$ABS_OIDC_CLIENT_ID")" "$(json_str "${SECRETS[ABS_OIDC_CLIENT_SECRET]:-}")"
+    printf '"authOpenIDButtonText":"Login with Authentik","authOpenIDMatchExistingBy":"username","authOpenIDAutoRegister":false,'
+    printf '"authOpenIDMobileRedirectURIs":["audiobookshelf://oauth"]}'
+}
+# abs_settings_match CURRENT WANT -> rc 0 when every "key":value of WANT appears in CURRENT (compact JSON both)
+abs_settings_match() {
+    local cur=$1 rest=${2#\{} f
+    rest=${rest%\}}
+    # split WANT at the commas between members (values contain no "," except inside the methods / URIs arrays)
+    rest=$(sed -E 's/,"(auth[A-Za-z]+)":/\n"\1":/g' <<<"$rest")
+    while IFS= read -r f; do
+        [[ -n "$f" ]] || continue
+        if [[ "$f" == '"authActiveAuthMethods":'* ]]; then
+            [[ "$cur" == *'"authActiveAuthMethods":["local","openid"]'* || "$cur" == *'"authActiveAuthMethods":["openid","local"]'* ]] || return 1
+        else
+            [[ "$cur" == *"$f"* ]] || return 1
+        fi
+    done <<<"$rest"
+    return 0
+}
+# abs_api METHOD PATH [BODYFILE] -> response body; the API key and body never reach a command line (curl config in RAM)
+abs_api() {
+    local m=$1 path=$2 body=${3:-} cf dir=/dev/shm out rc=0
+    [[ -d "$dir" && -w "$dir" ]] || dir=${TMPDIR:-/tmp}
+    cf=$(umask 077; mktemp -p "$dir" abs-XXXXXX.curl)
+    { printf 'url = "%s/api/%s"\nrequest = "%s"\nheader = "Authorization: Bearer %s"\n' "http://127.0.0.1:$(env_get "$FOLDER_FOR_YAML/.env" WEBUI_PORT_AUDIOBOOKSHELF 2>/dev/null || echo 13378)" "$path" "$m" "${SECRETS[ABS_API_KEY]}"
+      [[ -n "$body" ]] && printf 'header = "Content-Type: application/json"\ndata-binary = "@%s"\n' "$body"; } >"$cf"
+    out=$(curl -sS --max-time 15 -w '\n%{http_code}' -K "$cf" 2>&1) || rc=$?
+    rm -f "$cf"
+    printf '%s' "$out"
+    return "$rc"
+}
+# abs_oidc_sync -- give Audiobookshelf the Authentik sign-in settings (needs ABS_API_KEY); quiet when already set
+abs_oidc_sync() {
+    abs_oidc_on || return 0
+    (( DRY_RUN )) && return 0
+    secret_is_set ABS_API_KEY || { log_info "Audiobookshelf sign-in through Authentik: store its API key once (Post-install helpers -> A)."; return 0; }
+    local cur code want body f
+    cur=$(abs_api GET auth-settings) || { log_warn "Audiobookshelf did not answer (sign-in settings not checked)."; return 0; }
+    code=${cur##*$'\n'}; cur=${cur%$'\n'*}
+    if [[ "$code" == 401 || "$code" == 403 ]]; then log_warn "Audiobookshelf refused the stored API key (HTTP $code): store a new one (Post-install helpers -> A)."; return 0; fi
+    [[ "$code" == 200 ]] || { log_warn "Audiobookshelf auth settings: HTTP $code"; return 0; }
+    want=$(abs_auth_settings_json)
+    # already set? every managed field of "want" (compact JSON) must appear as is in the current settings
+    if abs_settings_match "$cur" "$want"; then log_ok "Audiobookshelf signs in through Authentik"; return 0; fi
+    f=$(umask 077; mktemp -p "$( [[ -d /dev/shm && -w /dev/shm ]] && echo /dev/shm || echo "${TMPDIR:-/tmp}")" abs-XXXXXX.json)
+    printf '%s' "$want" >"$f"
+    body=$(abs_api PATCH auth-settings "$f") || true
+    rm -f "$f"
+    code=${body##*$'\n'}
+    if [[ "$code" == 200 ]]; then log_ok "Audiobookshelf: sign-in through Authentik set up (\"Login with Authentik\"; existing users matched by username)"
+    else log_warn "Audiobookshelf did not accept the sign-in settings (HTTP $code)"; fi
+}
+helper_abs_oidc() {
+    require_config; resolve_runtime; load_secrets
+    abs_oidc_on || die "Needs Audiobookshelf, Authentik and Traefik on."
+    is_tty || die "This helper is interactive."
+    log_info "In Audiobookshelf (https://$(svc_host audiobookshelf)): Settings -> API Keys -> add a key for an admin user"
+    log_info "(older versions: Settings -> Users -> your admin user -> API token), then paste it here."
+    local k; ask_secret k "Audiobookshelf API key"
+    [[ -n "$k" ]] || die "No key entered."
+    SECRETS[ABS_API_KEY]=$k; save_secrets
+    abs_oidc_sync
+    log_info "Sign in at https://$(svc_host audiobookshelf) with \"Login with Authentik\". An Authentik user signs in as the"
+    log_info "Audiobookshelf user with the same username; the local login stays available as a fallback."
+}
+
 write_authentik_blueprint() {
     local d="$FOLDER_FOR_DATA/authentik/blueprints"
     { svc_enabled authentik && svc_enabled traefik; } || return 0
@@ -2163,6 +2304,15 @@ write_authentik_blueprint() {
     if ! cmp -s "$tmp" "$d/mediastack-forward-auth.yaml"; then
         put_file "$tmp" "$d/mediastack-forward-auth.yaml" 644
         log_ok "Authentik blueprint written: forward auth for *.$(tls_zone) via https://$(svc_host authentik)"
+    fi
+    if abs_oidc_on; then
+        render_abs_blueprint >"$tmp"
+        if ! cmp -s "$tmp" "$d/mediastack-audiobookshelf.yaml"; then
+            put_file "$tmp" "$d/mediastack-audiobookshelf.yaml" 644
+            log_ok "Authentik blueprint written: Audiobookshelf sign-in (OpenID Connect)"
+        fi
+    elif [[ -f "$d/mediastack-audiobookshelf.yaml" ]]; then
+        run rm -f "$d/mediastack-audiobookshelf.yaml"
     fi
     rm -f "$tmp"
 }
@@ -4227,6 +4377,7 @@ stack_apply() {
     statusboard_wire
     sync_heimdall
     sync_homarr
+    abs_oidc_sync
     headscale_ensure_api_key
     statusboard_headscale_key
     headscale_join_tailscale
@@ -9766,6 +9917,7 @@ services:
   homepage:
     image: h
 FIX
+    st "Audiobookshelf sign-in via Authentik" '( st_prep internet jellyfin tailscale core; CFG[CLOUDFLARE_DNS_ZONE]=example.org; svc_enabled() { [[ $1 =~ ^(audiobookshelf|authentik|traefik)$ ]]; }; SECRETS[ABS_OIDC_CLIENT_SECRET]=s3cr; b=$(render_abs_blueprint); [[ "$b" == *"client_secret: !Env MS_ABS_OIDC_CLIENT_SECRET"* && "$b" == *"url: https://audiobookshelf.example.org/auth/openid/callback"* && "$b" == *"scope-openid"* && "$b" != *s3cr* ]] && w=$(abs_auth_settings_json) && [[ "$w" == *"\"authOpenIDIssuerURL\":\"https://auth.example.org/application/o/audiobookshelf/\""* && "$w" == *"\"authOpenIDClientSecret\":\"s3cr\""* && "$w" == *"\"authOpenIDAutoRegister\":false"* ]] && c="{\"authOpenIDGroupClaim\":null,${w#\{}" && abs_settings_match "$c" "$w" && ! abs_settings_match "${c/s3cr/x}" "$w" && ! abs_settings_match "${c/\"openid\"/\"x\"}" "$w" && in_list ABS_OIDC_CLIENT_SECRET "${SECRET_GENERATED[@]}" && in_list ABS_API_KEY "${SECRET_NON_ENV[@]}" && o=$(render_patch authentik) && [[ "$o" == *"- MS_ABS_OIDC_CLIENT_SECRET=\${ABS_OIDC_CLIENT_SECRET:?err}"*"volumes:"* ]] )'
     st "VPN choice recreates only what it must" '( require_config() { :; }; resolve_runtime() { :; }; load_secrets() { :; }; docker_up() { :; }; write_board_network() { :; }; write_homepage_config() { :; }; vpn_moved_on() { :; }; vpn_moved_off() { echo plex; }; DRY_RUN=0; n=0; write_override() { n=1; }; compose_run() { case "$*" in "config --services") printf "gluetun\nsonarr\nplex\ntraefik\nauthentik\n" ;; "config --quiet") ;; config) if (( n )); then printf "services:\n  gluetun:\n    image: g\n  sonarr:\n    network_mode: service:gluetun\n  plex:\n    image: p\n"; else printf "services:\n  sonarr:\n    network_mode: service:gluetun\n  plex:\n    network_mode: service:gluetun\n"; fi ;; esac; }; docker() { :; }; compose_stream() { echo "$*" >$t/vpnup; }; vpn_apps_apply >/dev/null && [[ "$(cat $t/vpnup)" == "up -d --no-deps --force-recreate gluetun sonarr plex" ]] && m=$(declare -f main_menu) && [[ "$m" == *menu_vpn_apps* ]] )'
     st "per-app VPN routing"               '( st_prep internet both tailscale core; svc_enabled() { true; }; f=$t/vr/docker-compose.yaml; VPN_COMPOSE=$f; CFG[VPN_ROUTING]="plex=direct tdarr=direct qbittorrent=direct homepage=vpn audiobookshelf=vpn"; CFG[CHROMIUM_VIA_VPN]=no; o=$(render_override "$f"); b() { awk -v s="  $1:" "\$0==s{f=1;next} /^  [a-z]/{f=0} f" <<<"$o"; }; g=$(b gluetun); [[ "$(vpn_moved_off | xargs)" == "plex tdarr tdarr-node" && "$(vpn_moved_on | xargs)" == "audiobookshelf" ]] && [[ "$g" == *"ports: !override"* && "$g" == *":8989"* && "$g" == *":8096"* && "$g" != *":32400"* && "$g" != *"32410"* && "$g" != *TDARR_SERVER_PORT* && "$g" == *"QBIT_PORT"* && "$g" == *"WEBUI_PORT_AUDIOBOOKSHELF:?err}:80"* && "$g" != *WEBUI_PORT_CHROMIUM* ]] && [[ "$(b plex)" == *"network_mode: !reset null"*"- mediastack"*":32400"*"32410:32410/udp"*"depends_on: !reset {}"* && "$(b tdarr-node)" == *"serverIP=tdarr"* && "$(b audiobookshelf)" == *"network_mode: \"service:gluetun\""* && "$(b audiobookshelf)" != *"WEBUI_PORT_AUDIOBOOKSHELF"* ]] && [[ -z "$(b qbittorrent)" && -z "$(b homepage | grep network_mode)" ]] && [[ "$(gluetun_port_owner "      - 32410:32410/udp   # Plex Network Port")" == plex && "$(gluetun_port_owner "      - \${QBIT_PORT:?err}:6881")" == qbittorrent ]] && CFG[VPN_ROUTING]=""; CFG[CHROMIUM_VIA_VPN]=yes; o=$(render_override "$f") && [[ "$(vpn_moved_on | xargs)" == "chromium" && -z "$(vpn_moved_off)" ]] && g=$(b gluetun) && [[ "$g" == *"    ports:"* && "$g" != *"!override"* && "$g" == *WEBUI_PORT_CHROMIUM* ]] && validate_key VPN_ROUTING "plex=direct abs=vpn" && ! validate_key VPN_ROUTING "plex=off" )'
     st "board: which apps use the VPN"     '( FOLDER_FOR_DATA=$t/nw; mkdir -p $t/nw/statusboard/app; svc_enabled() { true; }; compose_run() { printf "services:\n  sonarr:\n    network_mode: service:gluetun\n  ddns-updater:\n    networks:\n      mediastack: null\n  tailscale:\n    network_mode: host\nnetworks: {}\n"; }; write_board_network && f=$t/nw/statusboard/app/network.json && grep -q "\"name\":\"sonarr\",\"title\":\"Sonarr\",\"via\":\"vpn\"" $f && grep -q "\"name\":\"ddns-updater\",[^}]*\"via\":\"direct\",\"why\":\"must see your real home IP" $f && grep -q "\"name\":\"tailscale\",[^}]*\"via\":\"host\"" $f && render_statusboard_html | grep -q "function netTable" )'
@@ -9815,7 +9967,8 @@ menu_helpers() {
     printf '  3) Reset Authentik akadmin password\n  4) Show *ARR API keys (optionally store in vault)\n'
     printf '  5) Update Gluetun VPN server list now\n  6) VPN check (Gluetun health, errors, WireGuard handshake)\n'
     printf '  7) Traefik check (router errors, config files, served certificate)\n'
-    printf '  8) Homarr: store API key and add the apps\n  9) Headscale: show / create the API key (Headplane sign-in)\n  0) Back\n'
+    printf '  8) Homarr: store API key and add the apps\n  9) Headscale: show / create the API key (Headplane sign-in)\n'
+    printf '  A) Audiobookshelf: sign in with Authentik (store its API key)\n  0) Back\n'
     local ch; read -rp "  Choice: " ch || return 0
     case "$ch" in
         1) menu_action helper_authentik_db ;;
@@ -9827,6 +9980,7 @@ menu_helpers() {
         7) menu_action traefik_check ;;
         8) menu_action helper_homarr_key ;;
         9) menu_action helper_headscale_key ;;
+        a|A) menu_action helper_abs_oidc ;;
     esac
 }
 
@@ -10082,6 +10236,7 @@ main() {
                 traefik-check) traefik_check ;;
                 homarr-key)   helper_homarr_key ;;
                 headscale-key) helper_headscale_key ;;
+                abs-oidc)     helper_abs_oidc ;;
                 *)            die "Unknown helper '$helper' (authentik-db|guacamole|akadmin|apikeys|vpn-servers|vpn-check|traefik-check|homarr-key|headscale-key)" ;;
             esac ;;
     esac
