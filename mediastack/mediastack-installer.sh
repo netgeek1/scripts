@@ -20,7 +20,7 @@
 set -Eeuo pipefail
 umask 022
 
-readonly SCRIPT_VERSION="3.20.0"
+readonly SCRIPT_VERSION="3.20.1"
 readonly SCRIPT_NAME="mediastack-installer"
 SCRIPT_PATH="$(readlink -f "${BASH_SOURCE[0]}")"
 readonly SCRIPT_PATH
@@ -2201,14 +2201,9 @@ entries:
         - !Find [authentik_providers_oauth2.scopemapping, [managed, goauthentik.io/providers/oauth2/scope-email]]
         - !Find [authentik_providers_oauth2.scopemapping, [managed, goauthentik.io/providers/oauth2/scope-profile]]
       redirect_uris:
-        - matching_mode: strict
-          url: https://${h}/auth/openid/callback
-        - matching_mode: strict
-          url: https://${h}/auth/openid/mobile-redirect
-        - matching_mode: strict
-          url: $(abs_lan_url)/auth/openid/callback
-        - matching_mode: strict
-          url: $(abs_lan_url)/auth/openid/mobile-redirect
+$(local x u; for x in $(svc_hosts audiobookshelf | sed 's|^|https://|') "$(abs_lan_url)"; do
+    for u in callback mobile-redirect; do printf '        - matching_mode: strict\n          url: %s/auth/openid/%s\n' "$x" "$u"; done
+  done)
   - model: authentik_core.application
     identifiers:
       slug: audiobookshelf
@@ -2229,7 +2224,8 @@ abs_auth_settings_json() {
     printf '"authOpenIDClientID":%s,"authOpenIDClientSecret":%s,"authOpenIDTokenSigningAlgorithm":"RS256",' \
         "$(json_str "$ABS_OIDC_CLIENT_ID")" "$(json_str "${SECRETS[ABS_OIDC_CLIENT_SECRET]:-}")"
     printf '"authOpenIDButtonText":"Login with Authentik","authOpenIDMatchExistingBy":"username","authOpenIDAutoRegister":false,'
-    printf '"authOpenIDMobileRedirectURIs":["audiobookshelf://oauth"]}'
+    # no sub-folder: ABS's default is undefined, which it writes into the callback as ".../undefined/auth/openid/callback"
+    printf '"authOpenIDMobileRedirectURIs":["audiobookshelf://oauth"],"authOpenIDSubfolderForRedirectURLs":""}'
 }
 # abs_settings_match CURRENT WANT -> rc 0 when every "key":value of WANT appears in CURRENT (compact JSON both)
 abs_settings_match() {
@@ -9917,7 +9913,7 @@ services:
   homepage:
     image: h
 FIX
-    st "Audiobookshelf sign-in via Authentik" '( st_prep internet jellyfin tailscale core; CFG[CLOUDFLARE_DNS_ZONE]=example.org; svc_enabled() { [[ $1 =~ ^(audiobookshelf|authentik|traefik)$ ]]; }; SECRETS[ABS_OIDC_CLIENT_SECRET]=s3cr; b=$(render_abs_blueprint); [[ "$b" == *"client_secret: !Env MS_ABS_OIDC_CLIENT_SECRET"* && "$b" == *"url: https://audiobookshelf.example.org/auth/openid/callback"* && "$b" == *"scope-openid"* && "$b" != *s3cr* ]] && w=$(abs_auth_settings_json) && [[ "$w" == *"\"authOpenIDIssuerURL\":\"https://auth.example.org/application/o/audiobookshelf/\""* && "$w" == *"\"authOpenIDClientSecret\":\"s3cr\""* && "$w" == *"\"authOpenIDAutoRegister\":false"* ]] && c="{\"authOpenIDGroupClaim\":null,${w#\{}" && abs_settings_match "$c" "$w" && ! abs_settings_match "${c/s3cr/x}" "$w" && ! abs_settings_match "${c/\"openid\"/\"x\"}" "$w" && in_list ABS_OIDC_CLIENT_SECRET "${SECRET_GENERATED[@]}" && in_list ABS_API_KEY "${SECRET_NON_ENV[@]}" && o=$(render_patch authentik) && [[ "$o" == *"- MS_ABS_OIDC_CLIENT_SECRET=\${ABS_OIDC_CLIENT_SECRET:?err}"*"volumes:"* ]] )'
+    st "Audiobookshelf sign-in via Authentik" '( st_prep internet jellyfin tailscale core; CFG[CLOUDFLARE_DNS_ZONE]=example.org; svc_enabled() { [[ $1 =~ ^(audiobookshelf|authentik|traefik)$ ]]; }; SECRETS[ABS_OIDC_CLIENT_SECRET]=s3cr; b=$(render_abs_blueprint); [[ "$b" == *"client_secret: !Env MS_ABS_OIDC_CLIENT_SECRET"* && "$b" == *"url: https://audiobookshelf.example.org/auth/openid/callback"* && "$b" == *"scope-openid"* && "$b" != *s3cr* ]] && w=$(abs_auth_settings_json) && CFG[SERVICE_HOSTNAMES]="audiobookshelf=abs,audiobookshelf" && b=$(render_abs_blueprint) && [[ "$b" == *"url: https://abs.example.org/auth/openid/callback"* && "$b" == *"url: https://audiobookshelf.example.org/auth/openid/mobile-redirect"* ]] && [[ "$w" == *"\"authOpenIDSubfolderForRedirectURLs\":\"\""* && "$w" == *"\"authOpenIDIssuerURL\":\"https://auth.example.org/application/o/audiobookshelf/\""* && "$w" == *"\"authOpenIDClientSecret\":\"s3cr\""* && "$w" == *"\"authOpenIDAutoRegister\":false"* ]] && c="{\"authOpenIDGroupClaim\":null,${w#\{}" && abs_settings_match "$c" "$w" && ! abs_settings_match "${c/s3cr/x}" "$w" && ! abs_settings_match "${c/\"openid\"/\"x\"}" "$w" && in_list ABS_OIDC_CLIENT_SECRET "${SECRET_GENERATED[@]}" && in_list ABS_API_KEY "${SECRET_NON_ENV[@]}" && o=$(render_patch authentik) && [[ "$o" == *"- MS_ABS_OIDC_CLIENT_SECRET=\${ABS_OIDC_CLIENT_SECRET:?err}"*"volumes:"* ]] )'
     st "VPN choice recreates only what it must" '( require_config() { :; }; resolve_runtime() { :; }; load_secrets() { :; }; docker_up() { :; }; write_board_network() { :; }; write_homepage_config() { :; }; vpn_moved_on() { :; }; vpn_moved_off() { echo plex; }; DRY_RUN=0; n=0; write_override() { n=1; }; compose_run() { case "$*" in "config --services") printf "gluetun\nsonarr\nplex\ntraefik\nauthentik\n" ;; "config --quiet") ;; config) if (( n )); then printf "services:\n  gluetun:\n    image: g\n  sonarr:\n    network_mode: service:gluetun\n  plex:\n    image: p\n"; else printf "services:\n  sonarr:\n    network_mode: service:gluetun\n  plex:\n    network_mode: service:gluetun\n"; fi ;; esac; }; docker() { :; }; compose_stream() { echo "$*" >$t/vpnup; }; vpn_apps_apply >/dev/null && [[ "$(cat $t/vpnup)" == "up -d --no-deps --force-recreate gluetun sonarr plex" ]] && m=$(declare -f main_menu) && [[ "$m" == *menu_vpn_apps* ]] )'
     st "per-app VPN routing"               '( st_prep internet both tailscale core; svc_enabled() { true; }; f=$t/vr/docker-compose.yaml; VPN_COMPOSE=$f; CFG[VPN_ROUTING]="plex=direct tdarr=direct qbittorrent=direct homepage=vpn audiobookshelf=vpn"; CFG[CHROMIUM_VIA_VPN]=no; o=$(render_override "$f"); b() { awk -v s="  $1:" "\$0==s{f=1;next} /^  [a-z]/{f=0} f" <<<"$o"; }; g=$(b gluetun); [[ "$(vpn_moved_off | xargs)" == "plex tdarr tdarr-node" && "$(vpn_moved_on | xargs)" == "audiobookshelf" ]] && [[ "$g" == *"ports: !override"* && "$g" == *":8989"* && "$g" == *":8096"* && "$g" != *":32400"* && "$g" != *"32410"* && "$g" != *TDARR_SERVER_PORT* && "$g" == *"QBIT_PORT"* && "$g" == *"WEBUI_PORT_AUDIOBOOKSHELF:?err}:80"* && "$g" != *WEBUI_PORT_CHROMIUM* ]] && [[ "$(b plex)" == *"network_mode: !reset null"*"- mediastack"*":32400"*"32410:32410/udp"*"depends_on: !reset {}"* && "$(b tdarr-node)" == *"serverIP=tdarr"* && "$(b audiobookshelf)" == *"network_mode: \"service:gluetun\""* && "$(b audiobookshelf)" != *"WEBUI_PORT_AUDIOBOOKSHELF"* ]] && [[ -z "$(b qbittorrent)" && -z "$(b homepage | grep network_mode)" ]] && [[ "$(gluetun_port_owner "      - 32410:32410/udp   # Plex Network Port")" == plex && "$(gluetun_port_owner "      - \${QBIT_PORT:?err}:6881")" == qbittorrent ]] && CFG[VPN_ROUTING]=""; CFG[CHROMIUM_VIA_VPN]=yes; o=$(render_override "$f") && [[ "$(vpn_moved_on | xargs)" == "chromium" && -z "$(vpn_moved_off)" ]] && g=$(b gluetun) && [[ "$g" == *"    ports:"* && "$g" != *"!override"* && "$g" == *WEBUI_PORT_CHROMIUM* ]] && validate_key VPN_ROUTING "plex=direct abs=vpn" && ! validate_key VPN_ROUTING "plex=off" )'
     st "board: which apps use the VPN"     '( FOLDER_FOR_DATA=$t/nw; mkdir -p $t/nw/statusboard/app; svc_enabled() { true; }; compose_run() { printf "services:\n  sonarr:\n    network_mode: service:gluetun\n  ddns-updater:\n    networks:\n      mediastack: null\n  tailscale:\n    network_mode: host\nnetworks: {}\n"; }; write_board_network && f=$t/nw/statusboard/app/network.json && grep -q "\"name\":\"sonarr\",\"title\":\"Sonarr\",\"via\":\"vpn\"" $f && grep -q "\"name\":\"ddns-updater\",[^}]*\"via\":\"direct\",\"why\":\"must see your real home IP" $f && grep -q "\"name\":\"tailscale\",[^}]*\"via\":\"host\"" $f && render_statusboard_html | grep -q "function netTable" )'
