@@ -3,6 +3,33 @@
 All notable changes to **mediastack-installer.sh**. Newest first.
 `SCRIPT_VERSION` in the script is the authoritative version string. Versions follow `MAJOR.MINOR.PATCH`.
 
+## v3.18.0 — 2026-11-29 — Choose which apps use the VPN
+
+### Added
+- **Per-app VPN routing** (Settings → 8 → "Which apps use the VPN", key `VPN_ROUTING`, e.g. `plex=direct
+  audiobookshelf=vpn`).
+  - **Which apps:** every app upstream runs behind Gluetun can be switched to direct; Chromium and Audiobookshelf can
+    be switched onto the VPN. qBittorrent and SABnzbd always stay on the VPN; Tdarr's node follows Tdarr.
+  - **Off the VPN:** the app gets its own network (`network_mode` reset) and its ports back (taken out of Gluetun's
+    port list, which is then written in full with `!override`; Plex also takes its extra ports). It no longer waits
+    for Gluetun. Tdarr's node is pointed at `tdarr` instead of localhost.
+  - **Onto the VPN:** the app runs in Gluetun's network; its ports move to Gluetun. `CHROMIUM_VIA_VPN` keeps working
+    and is the same thing for Chromium.
+  - **Menu:** lists each app with VPN / direct and "(changed; upstream: …)". When an app is moved off, it explains
+    that apps behind the VPN reach it at `http://<app>:<port>` instead of localhost.
+  - **Elsewhere:** Apply's summary shows the moves; the status board, the URL view and the dashboards follow the
+    change.
+- Self-test: 115 checks (both directions, the fixed apps, Tdarr's node, Plex's extra ports, Chromium's old setting).
+
+## v3.17.1 — 2026-11-29 — Quiet Apply with no DDNS records; bouncer cleanup
+
+### Fixed
+- Apply printed `[FAIL] rc=1 at line …: wc -l` twice when there were no DDNS records (counting found nothing). The
+  same guard is now on every count of that kind.
+- The stale `traefik@<ip>` bouncer entries were not removed. The cleanup read `cscli bouncers list -o raw`; it now
+  reads the JSON output, which is the same across CrowdSec versions.
+- Self-test: the error-trap check also covers zero DDNS records.
+
 ## v3.17.0 — 2026-11-29 — CrowdSec detects again
 
 ### Fixed
