@@ -23,6 +23,7 @@ After installation it handles day-2 operations:
 - uninstall
 
 > Version: see `SCRIPT_VERSION` in the script. History: [CHANGELOG.md](CHANGELOG.md).
+> How this stack differs from setting up upstream by hand: [DIFFERENCES.md](DIFFERENCES.md).
 > This is an independent helper, not part of the upstream MediaStack project.
 
 ---
@@ -1234,9 +1235,8 @@ password**.
   all volumes, networks and images. The installer's apply is scoped to the `mediastack` project.
 - A `PLEX_CLAIM` token expires about 4 minutes after you request it, and Plex only uses it on first start.
 - Upstream's `.env` defines `WEBUI_PORT_HUNTARR`, but upstream has no Huntarr service. It is harmless.
-- Upstream hard-codes the CrowdSec bouncer key (`crowdsecLapiKey`) in `traefik-dynamic.yaml`. If you expose Traefik
-  to the Internet, replace it with a key from `docker exec crowdsec cscli bouncers add traefik` and register the same
-  key in CrowdSec.
+- Upstream hard-codes a sample CrowdSec bouncer key (`crowdsecLapiKey`) in `traefik-dynamic.yaml`; the installer
+  replaces it with a generated key on every Apply (see [CrowdSec bouncer](#crowdsec-bouncer-traefik-plugin)).
 
 ## Testing
 
