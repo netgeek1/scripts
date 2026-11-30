@@ -3,6 +3,17 @@
 All notable changes to **mediastack-installer.sh**. Newest first.
 `SCRIPT_VERSION` in the script is the authoritative version string. Versions follow `MAJOR.MINOR.PATCH`.
 
+## v3.16.0 — 2026-11-29 — Which apps use the VPN, on the status board
+
+### Added
+- **Status board, Gluetun tab: "Which apps use the VPN".** Every enabled app with its network: VPN (through Gluetun),
+  direct, or direct on the host network.
+  - Shows the IP websites see: Gluetun's public IP for apps behind it, your home IP for the others. The board looks
+    its own up every 10 minutes (ipinfo.io, falling back to ipify), since it is a direct app itself.
+  - Direct apps say why they stay off the VPN (e.g. DDNS-Updater "must see your real home IP to update DNS").
+  - The installer writes the list (`<data>/statusboard/app/network.json`) from the compose settings on every Apply.
+- Self-test: 114 checks.
+
 ## v3.15.1 — 2026-11-29 — Status board: version shown, reload prompt
 
 ### Added
