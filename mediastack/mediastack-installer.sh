@@ -20,7 +20,7 @@
 set -Eeuo pipefail
 umask 022
 
-readonly SCRIPT_VERSION="3.13.1"
+readonly SCRIPT_VERSION="3.14.0"
 readonly SCRIPT_NAME="mediastack-installer"
 SCRIPT_PATH="$(readlink -f "${BASH_SOURCE[0]}")"
 readonly SCRIPT_PATH
@@ -2777,6 +2777,36 @@ vpn_check() {
     return 0
 }
 
+# vpn_fetch_published_list PROVIDER -- install the list Gluetun's author publishes (github.com/qdm12/gluetun-servers,
+#   what Gluetun images are built with; no account needed) when it is newer than the one in <data>/gluetun.
+#   rc 0 = installed; VPN_PUB_INFO says what happened.
+VPN_PUB_INFO=""
+vpn_fetch_published_list() {
+    local p=$1 d="$FOLDER_FOR_DATA/gluetun/servers" tmp ts cur
+    VPN_PUB_INFO=""
+    [[ "$p" =~ ^[a-z0-9.-]+$ ]] || return 1
+    tmp=$(mktemp)
+    if ! curl -fsSL --max-time 60 "https://raw.githubusercontent.com/qdm12/gluetun-servers/main/pkg/servers/$p.json" -o "$tmp" 2>/dev/null; then
+        rm -f "$tmp"; VPN_PUB_INFO="the published list could not be downloaded"; return 1
+    fi
+    ts=$(head -c 300 "$tmp" | grep -oE '"timestamp": *[0-9]+' | grep -oE '[0-9]+$' || true)
+    if [[ -z "$ts" ]] || ! grep -q '"servers"' "$tmp"; then rm -f "$tmp"; VPN_PUB_INFO="the published list was not readable"; return 1; fi
+    cur=$(head -c 300 "$d/$p.json" 2>/dev/null | grep -oE '"timestamp": *[0-9]+' | grep -oE '[0-9]+$' || true)
+    if [[ -n "$cur" ]] && (( cur >= ts )); then
+        rm -f "$tmp"; VPN_PUB_INFO="the published list ($(date -u -d "@$ts" +%F)) is not newer than this one"; return 1
+    fi
+    if [[ -f "$d/manifest.json" ]]; then
+        grep -q "\"$p\"" "$d/manifest.json" || { rm -f "$tmp"; VPN_PUB_INFO="Gluetun's manifest has no $p entry"; return 1; }
+    elif [[ -f "$FOLDER_FOR_DATA/gluetun/servers.json" ]]; then
+        rm -f "$tmp"; VPN_PUB_INFO="this Gluetun keeps the older servers.json layout"; return 1
+    else
+        install -d "$d"; printf '{\n  "%s": {\n    "filepath": "/gluetun/servers/%s.json"\n  }\n}\n' "$p" "$p" >"$d/manifest.json"
+    fi
+    install -m 644 "$tmp" "$d/$p.json"; rm -f "$tmp"
+    VPN_PUB_INFO="installed the published list from $(date -u -d "@$ts" +%F)"
+    return 0
+}
+
 # vpn_update_servers -- refresh Gluetun's server list now (CLI updater, outside the tunnel), restart Gluetun
 vpn_update_servers() {
     require_config; resolve_runtime; load_secrets
@@ -2786,11 +2816,10 @@ vpn_update_servers() {
     img=$(gluetun_image)
     if [[ "$p" == protonvpn ]]; then
         e=${CFG[VPN_UPDATER_PROTON_EMAIL]}; pw=${SECRETS[UPDATER_PROTONVPN_PASSWORD]:-}
-        if [[ -z "$e" || -z "$pw" ]]; then
-            is_tty || die "ProtonVPN needs account credentials to download its server list (Settings -> VPN)."
+        if [[ -z "$e" || -z "$pw" ]] && is_tty; then
             log_info "ProtonVPN serves its server list only to a logged-in account (a free account is enough for free servers)."
             ask e "Proton account email" "$e"; ask_secret pw "Proton account password"
-            [[ -n "$e" && -n "$pw" ]] || die "Both are required."
+            [[ -n "$e" && -n "$pw" ]] || log_warn "Without both, only the published list (no account) is checked."
         fi
     fi
     local st="$FOLDER_FOR_DATA/gluetun/mediastack-servers-update.status" before after
@@ -2805,22 +2834,57 @@ vpn_update_servers() {
     install -d "$FOLDER_FOR_DATA/gluetun"
     vpn_update_status running "updating the $p server list"
     before=$(find "$FOLDER_FOR_DATA/gluetun" -maxdepth 2 -name '*.json' -print0 2>/dev/null | sort -z | xargs -0r sed -E 's/"timestamp": ?[0-9]+//g' | md5sum)
-    local out rc=0
-    # credentials travel as environment variables, never on this host's docker command line
-    out=$(PE=$e PP=$pw docker run --rm -e PE -e PP -e PROV="$p" -v "$FOLDER_FOR_DATA/gluetun:/gluetun" \
+    # 1) the published list (no account): never older than what Gluetun's images ship
+    local pub=""
+    if vpn_fetch_published_list "$p"; then log_ok "Server list: $VPN_PUB_INFO (github.com/qdm12/gluetun-servers)"; pub=$VPN_PUB_INFO
+    else log_info "Server list: $VPN_PUB_INFO"; fi
+    # 2) the provider's own API, through Gluetun's updater (ProtonVPN: needs the account)
+    local out="" rc=0 tmpo line url why="" result=ok
+    if [[ "$p" == protonvpn && ( -z "$e" || -z "$pw" ) ]]; then
+        rc=0; out="(no Proton account set: provider API not asked)"
+    else
+        tmpo=$(mktemp); local live=0; is_tty && live=1     # (inside the loop stdin is the pipe)
+        # credentials travel as environment variables, never on this host's docker command line. The output is shown
+        # live in a terminal: Proton may ask for a CAPTCHA, and Gluetun waits only 20 seconds for it to be solved.
+        { PE=$e PP=$pw docker run --rm -e PE -e PP -e PROV="$p" -v "$FOLDER_FOR_DATA/gluetun:/gluetun" \
             --entrypoint /bin/sh "$img" -c 'set -- update -providers "$PROV"
                 [ -n "$PE" ] && set -- "$@" -proton-email "$PE" -proton-password "$PP"
-                exec /gluetun-entrypoint "$@"' 2>&1) || rc=$?
+                exec /gluetun-entrypoint "$@"' 2>&1; echo "MS_RC=$?"; } | while IFS= read -r line; do
+            printf '%s\n' "$line" >>"$tmpo"
+            [[ "$line" == MS_RC=* ]] && continue
+            if [[ "$line" == *"human verification"* ]]; then
+                url=$(sed -nE 's/.*complete it: (https?:[^ ]+[^. ]).*/\1/p' <<<"$line")
+                printf '\n  %s>>> Proton asks for a CAPTCHA. Open this link NOW and solve it; Gluetun retries in 20 seconds:%s\n\n      %s\n\n' \
+                    "$Y" "$NC" "${url:-(see the line above)}"
+            elif (( live )); then
+                printf '    %s\n' "$line"
+            fi
+        done
+        out=$(cat "$tmpo"); rm -f "$tmpo"
+        rc=$(sed -n 's/^MS_RC=//p' <<<"$out" | tail -n 1); rc=${rc:-1}
+        out=$(grep -v '^MS_RC=' <<<"$out" || true)
+    fi
     printf '%s\n' "$out" >>"${LOG_FILE:-/dev/null}"
     if (( rc )); then
-        local why; why=$(grep -E 'ERROR|error' <<<"$out" | tail -n 1 | sed -E 's/^[0-9TZ:.-]+ //' | cut -c1-240)
-        printf '%s\n' "$out" | tail -n 8 | sed 's/^/    /'
-        vpn_update_status failed "${why:-the updater exited with code $rc}"
-        die "The server-list update failed (see above)."
+        if grep -qiE 'captcha|human verification|code 12087|code 9001' <<<"$out"; then
+            why="Proton asked for a CAPTCHA (human verification). Run the update from the installer menu (8 -> 5) and open the link it shows within 20 seconds; afterwards Proton usually lets this host sign in without one."
+        else
+            why=$(grep -E 'ERROR|error' <<<"$out" | tail -n 1 | sed -E 's/^[0-9TZ:.-]+ //' | cut -c1-240)
+            why=${why:-the updater exited with code $rc}
+        fi
+        is_tty || printf '%s\n' "$out" | tail -n 8 | sed 's/^/    /'
+        log_warn "Provider update failed: $why"
+        result=failed
     fi
     after=$(find "$FOLDER_FOR_DATA/gluetun" -maxdepth 2 -name '*.json' -print0 2>/dev/null | sort -z | xargs -0r sed -E 's/"timestamp": ?[0-9]+//g' | md5sum)
-    log_ok "Server list updated in $FOLDER_FOR_DATA/gluetun (servers/ or servers.json, depending on the Gluetun version)"
-    vpn_update_status ok "$(grep -oE '[0-9]+ servers' <<<"$out" | tail -n 1 || true)"
+    if [[ "$result" == ok ]]; then
+        log_ok "Server list updated in $FOLDER_FOR_DATA/gluetun (servers/ or servers.json, depending on the Gluetun version)"
+        vpn_update_status ok "$(grep -oE '[0-9]+ servers' <<<"$out" | tail -n 1 || true)${pub:+; $pub}"
+    elif [[ -n "$pub" ]]; then
+        vpn_update_status partial "$why Meanwhile: $pub."
+    else
+        vpn_update_status failed "$why"
+    fi
     if [[ "$before" == "$after" ]]; then
         log_info "The list did not change; Gluetun keeps running."
     elif docker ps -q --filter 'name=^gluetun$' | grep -q .; then
@@ -2831,6 +2895,7 @@ vpn_update_servers() {
             log_warn "Gluetun could not be restarted; it uses the new list from its next start."
         fi
     fi
+    [[ "$result" == ok ]] || return 1
 }
 
 # vpn_server_units -- ProtonVPN: a timer runs the host-side server-list update every VPN_SERVERS_UPDATE_PERIOD
@@ -5750,12 +5815,15 @@ function renderSel(c) {
   if (!GLSEL) GLSEL = Object.fromEntries(FK.map(k => [k, splitList(c[k])]));
   if (!SRV) {
     box.innerHTML = '<div class="mut">Loading the server list…</div>';
-    get("/api/gluetun/servers").then(j => { SRV = j.ok ? j.data : {error: j.error || "unavailable"}; renderSel(c); });
+    get("/api/gluetun/servers").then(j => {
+      SRV = j.ok ? j.data : {error: j.error || "unavailable"};
+      if (!j.ok) setTimeout(() => { if (SRV && SRV.error) { SRV = null; if (!GLEDIT) loadGL(); } }, 15000);   // try again
+      renderSel(c); });
     return;
   }
   const lc = x => String(x).toLowerCase();
   if (SRV.error) {                                   // no list to build dropdowns from: plain text fields
-    box.innerHTML = `<div class="mut">${esc(SRV.error)}: type the names (comma-separated).</div>` + FK.map(k => `<div class="row"><label style="width:150px">${esc(FNAME[k])}</label>
+    box.innerHTML = `<div class="err">Server list not available for the dropdowns (${esc(SRV.error)}); retrying in a moment. Meanwhile type the names, comma-separated.</div>` + FK.map(k => `<div class="row"><label style="width:150px">${esc(FNAME[k])}</label>
       <input data-fk="${k}" value="${esc(GLSEL[k].join(", "))}" placeholder="any" style="flex:1"></div>`).join("");
     box.querySelectorAll("[data-fk]").forEach(i => i.oninput = () => { GLEDIT = true; GLSEL[i.dataset.fk] = splitList(i.value); });
     return;
@@ -5798,8 +5866,8 @@ async function loadGL() {
           : c.VPN_UPDATER && c.VPN_UPDATER !== "off" && c.VPN_UPDATER_MODE === "host" ? "Updated by the installer every " + c.VPN_UPDATER + ", from this host (outside the VPN)"
           : c.VPN_UPDATER && c.VPN_UPDATER !== "off" ? "Updated by Gluetun every " + c.VPN_UPDATER + (up.status === "crashed" ? "" : up.status ? " · updater " + up.status : "")
           : "Automatic updates off (Settings → 8); the list is the one built into Gluetun") + "</div>" +
-        (c.VPN_UPDATER_MODE === "host" && d.host_update && d.host_update.result ? '<div class="' + (d.host_update.result === "failed" ? "err" : "mut") + '">Last update ' +
-          esc(d.host_update.result === "ok" ? "succeeded" : d.host_update.result) + (d.host_update.time ? " " + esc(ago(d.host_update.time)) : "") +
+        (c.VPN_UPDATER_MODE === "host" && d.host_update && d.host_update.result ? '<div class="' + (/failed|partial/.test(d.host_update.result) ? "err" : "mut") + '">Last update ' +
+          esc({ok: "succeeded", partial: "partly done", running: "running"}[d.host_update.result] || d.host_update.result) + (d.host_update.time ? " " + esc(ago(d.host_update.time)) : "") +
           (d.host_update.detail ? ": " + esc(d.host_update.detail) : "") + "</div>" : "") +
         (c.VPN_UPDATER_MODE !== "host" && up.status === "crashed" ? '<div class="err">The last server-list update failed. The list above is still used; Gluetun\'s log has the reason (installer: M → gluetun → logs).</div>' : ""))}
   </div>
@@ -9307,6 +9375,7 @@ FIX
     st "DDNS form prompts read the keyboard" '( command -v python3 >/dev/null || exit 0; st_prep internet jellyfin tailscale core; MS_CONF_DIR=$t/df; MS_STATE_DIR=$t/df; mkdir -p $t/df; DDNS_RECORDS_FILE=$t/df/ddns-records.json; FOLDER_FOR_DATA=$t/df/none; save_secrets() { :; }; save_config() { :; }; is_tty() { true; }; ASSUME_YES=0; ddns_tool catalog test $t/dd/docs >$t/df/ddns-catalog.json && grep -q "\"schema\": $DDNS_CATALOG_SCHEMA," $t/df/ddns-catalog.json && [[ "$(ddns_tool_input | ddns_tool fields opendns | awk -F"\037" "{printf \"%s=%s \", \$1, \$2}")" == "domain=1 username=1 password=1 hostname=0 ip_version=0 " ]] && ddns_edit_record opendns >/dev/null 2>&1 < <(printf "h.example.com\nmatt\np\$w\np\$w\n\n\n") && id=$(ddns_record_id 1) && grep -q "\"domain\": \"h.example.com\", \"username\": \"matt\"" $t/df/ddns-records.json && [[ "${SECRETS[DDNS_${id^^}_PASSWORD]}" == "p\$w" ]] )'
     st "DDNS clone + live status"          '( command -v python3 >/dev/null || exit 0; st_prep internet jellyfin tailscale core; MS_CONF_DIR=$t/dc; MS_STATE_DIR=$t/dc; mkdir -p $t/dc; DDNS_RECORDS_FILE=$t/dc/ddns-records.json; FOLDER_FOR_DATA=$t/dc/none; save_secrets() { :; }; save_config() { :; }; ddns_tool catalog test $t/dd/docs >$t/dc/ddns-catalog.json && ddns_apply_request "{\"op\":\"add\",\"provider\":\"duckdns\",\"fields\":{\"domain\":\"a.duckdns.org\",\"token\":\"t\$1\"}}" && a=$(ddns_record_id 1) && ddns_apply_request "{\"op\":\"add\",\"copy_from\":\"$a\",\"provider\":\"duckdns\",\"fields\":{\"domain\":\"b.duckdns.org\"}}" && b=$(ddns_record_id 2) && [[ "$b" != "$a" && "${SECRETS[DDNS_${b^^}_TOKEN]}" == "t\$1" ]] && ! ddns_apply_request "{\"op\":\"add\",\"copy_from\":\"$a\",\"provider\":\"duckdns\",\"fields\":{\"domain\":\"A.duckdns.org\"}}" && [[ "$DDNS_MSG" == *"already exists"* ]] && ddns_apply_request "{\"op\":\"remove\",\"id\":\"$a\"}" && [[ "${SECRETS[DDNS_${b^^}_TOKEN]}" == "t\$1" && -z "${SECRETS[DDNS_${a^^}_TOKEN]:-}" ]] && mkdir -p $t/dc/www && printf "%s\n" "<table><tr><th>Domain</th></tr><tr><td data-label=\"Domain\"><a href=\"http://b.duckdns.org\">b.duckdns.org</a></td><td data-label=\"Owner\">@</td><td data-label=\"Provider\"><a href=\"https://www.duckdns.org/\">DuckDNS</a></td><td data-label=\"IP Version\">ipv4</td><td data-label=\"Update Status\"><span class=\"error\">Failure</span> (bad token), 3m0s ago</td><td data-label=\"Current IP\">N/A</td></tr></table>" >$t/dc/www/index.html && l=$(ddns_tool live "file://$t/dc/www/index.html") && [[ "$l" == "b.duckdns.org"$'"'"'\x1f'"'"'"Failure (bad token), 3m0s ago"$'"'"'\x1f'"'"'"bad"$'"'"'\x1f'"'"'"DuckDNS" ]] && render_statusboard_app | grep -q "DDNS_INTERNAL_URL" && render_statusboard_html | grep -q "data-cl" && render_statusboard_html | grep -q "data-add=" && render_statusboard_app | grep -q "/api/gluetun/servers" )'
     st "DDNS change recreates only DDNS-Updater" '( command -v python3 >/dev/null || exit 0; st_prep internet jellyfin tailscale core; MS_CONF_DIR=$t/da; MS_STATE_DIR=$t/da; mkdir -p $t/da; DDNS_RECORDS_FILE=$t/da/ddns-records.json; FOLDER_FOR_DATA=$t/da/none; save_secrets() { :; }; save_config() { :; }; require_config() { :; }; resolve_runtime() { :; }; load_secrets() { :; }; docker_up() { :; }; write_override() { echo override >>$t/da/calls; }; compose_run() { echo "compose $*" >>$t/da/calls; }; svc_enabled() { [[ "$1" == ddns-updater ]]; }; CFG[DDNS_PROVIDER]=records; ddns_tool catalog test $t/dd/docs >$t/da/ddns-catalog.json && ddns_apply_request "{\"op\":\"add\",\"provider\":\"duckdns\",\"fields\":{\"domain\":\"a.duckdns.org\",\"token\":\"t1\"}}" && ddns_apply >/dev/null && [[ "$(grep -c "^compose up" $t/da/calls)" == 1 ]] && grep -qx "compose up -d --no-deps ddns-updater" $t/da/calls && grep -qx override $t/da/calls && ! grep -qE "compose (pull|restart|stop|down)" $t/da/calls && [[ "$DDNS_CONFIG_RENDERED" == *a.duckdns.org* ]] && [[ $(ddns_pending_count) == 0 ]] && ddns_apply_request "{\"op\":\"add\",\"provider\":\"duckdns\",\"fields\":{\"domain\":\"b.duckdns.org\",\"token\":\"t2\"}}" && ddns_apply_request "{\"op\":\"add\",\"provider\":\"duckdns\",\"fields\":{\"domain\":\"c.duckdns.org\",\"token\":\"t3\"}}" && [[ $(ddns_pending_count) == 2 && "$(grep -c "^compose up" $t/da/calls)" == 1 ]] && id=$(ddns_record_id 1) && SECRETS[DDNS_${id^^}_TOKEN]=changed && [[ $(ddns_pending_count) == 3 ]] && ddns_apply >/dev/null && [[ $(ddns_pending_count) == 0 && "$(grep -c "^compose up" $t/da/calls)" == 2 ]] )'
+    st "VPN published server list fallback" '( FOLDER_FOR_DATA=$t/vp; mkdir -p $t/vp/gluetun/servers; printf "{\"protonvpn\":{\"filepath\":\"/gluetun/servers/protonvpn.json\"}}" >$t/vp/gluetun/servers/manifest.json; printf "{\n  \"version\": 4,\n  \"timestamp\": 1790000000,\n  \"servers\": []}" >$t/vp/gluetun/servers/protonvpn.json; TS=1793528514; curl() { local o; while (( $# )); do [[ $1 == -o ]] && o=$2; shift; done; printf "{\n  \"version\": 4,\n  \"timestamp\": $TS,\n  \"servers\": []}" >"$o"; }; vpn_fetch_published_list protonvpn && grep -q "\"timestamp\": 1793528514" $t/vp/gluetun/servers/protonvpn.json && [[ "$VPN_PUB_INFO" == *2026-11-01* ]] && TS=1793000000 && ! vpn_fetch_published_list protonvpn && [[ "$VPN_PUB_INFO" == *"not newer"* ]] && grep -q 1793528514 $t/vp/gluetun/servers/protonvpn.json && ! vpn_fetch_published_list "../etc" )'
     st "DDNS state: no error-trap noise"    '( command -v python3 >/dev/null || exit 0; mkdir -p $t/dn/none/statusboard/app && o=$(bash -c '"'"'source <(sed "\$d" "$1"); t=$2; trap - ERR; set +e; MS_CONF_DIR=$t/dn; MS_STATE_DIR=$t/dn; DDNS_RECORDS_FILE=$t/dn/ddns-records.json; FOLDER_FOR_DATA=$t/dn/none; set_default_config 2>/dev/null; CFG[DDNS_PROVIDER]=records; save_secrets() { :; }; ddns_tool catalog test $t/dd/docs >$t/dn/ddns-catalog.json; ddns_save_records "[{\"id\":\"e1\",\"provider\":\"duckdns\",\"fields\":{\"domain\":\"a.duckdns.org\"},\"secret_fields\":[]}]"; set -E; trap "echo TRAPPED >&2" ERR; ddns_publish_board; ddns_fingerprint >/dev/null; ddns_pending_count >/dev/null'"'"' _ "$SCRIPT_PATH" "$t" 2>&1) && [[ "$o" != *TRAPPED* ]] && grep -q "\"pending\": 1" $t/dn/none/statusboard/app/ddns-state.json )'
     st "WireGuard addresses + endpoint reset" '( [[ "$(wg_addresses_usable "10.2.0.2/32,2a07:b944::2:2/128")" == 10.2.0.2/32 && "$(wg_addresses_usable "10.64.1.2/32")" == 10.64.1.2/32 && "$(wg_addresses_usable "fd00::2/128")" == fd00::2/128 ]] && CFG[VPN_SERVICE_PROVIDER]=protonvpn CFG[VPN_ENDPOINT_IP]=1.2.3.4 CFG[VPN_ENDPOINT_PORT]=51820 CFG[WIREGUARD_PUBLIC_KEY]=x && vpn_normalize && [[ "${CFG[VPN_ENDPOINT_IP]}" == 1.2.3.4 && -z "$(vpn_wg_pubkey_env)" ]] && CFG[VPN_SERVICE_PROVIDER]=custom && [[ "$(vpn_wg_pubkey_env)" == x ]] && CFG[VPN_SERVICE_PROVIDER]=custom && CFG[VPN_TYPE]=wireguard && h=$(vpn_line_hints "ERROR VPN settings: provider settings: server selection: Wireguard server selection settings: endpoint IP is not set") && [[ "$h" == *"import your wg0.conf"* ]] && CFG[VPN_SERVICE_PROVIDER]=mullvad && h=$(vpn_line_hints "ERROR ... endpoint IP is not set") && [[ "$h" == *"must be blank"* ]] )'
     st "Gluetun server-list updater patch"  '( st_prep internet jellyfin tailscale core; CFG[VPN_SERVICE_PROVIDER]=mullvad; CFG[VPN_SERVERS_UPDATE_PERIOD]=480h; o=$(render_override "$t/y/docker-compose.yaml"); [[ "$o" == *"UPDATER_PERIOD=480h"* && "$o" != *PROTONVPN* ]] && CFG[VPN_SERVICE_PROVIDER]=protonvpn && o=$(render_override "$t/y/docker-compose.yaml") && [[ "$o" != *UPDATER_PERIOD* ]] && CFG[VPN_UPDATER_PROTON_EMAIL]=me@example.org && o=$(render_override "$t/y/docker-compose.yaml") && [[ "$o" != *UPDATER_PROTONVPN* && "$o" != *UPDATER_PERIOD* ]] && vpn_updates_on_host && mkdir -p $t/vs && MS_UNIT_DIR=$t/vs && systemctl() { :; }; run() { "$@"; }; write_file() { cat >"$1"; }; svc_enabled() { true; }; vpn_server_units >/dev/null && grep -qx "OnUnitActiveSec=480h" $t/vs/mediastack-vpn-servers.timer && grep -q -- "--helper vpn-servers --yes$" $t/vs/mediastack-vpn-servers.service && CFG[VPN_SERVERS_UPDATE_PERIOD]=off && o=$(render_override "$t/y/docker-compose.yaml") && [[ "$o" != *UPDATER_PERIOD* && "$o" != *UPDATER_PROTONVPN* ]] && validate_key VPN_SERVERS_UPDATE_PERIOD 480h && ! validate_key VPN_SERVERS_UPDATE_PERIOD 15d && validate_key SERVER_COUNTRIES "Switzerland,Netherlands" && ! validate_key SERVER_CITIES "a=b" )'
