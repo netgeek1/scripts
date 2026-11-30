@@ -20,7 +20,7 @@
 set -Eeuo pipefail
 umask 022
 
-readonly SCRIPT_VERSION="3.15.1"
+readonly SCRIPT_VERSION="3.16.0"
 readonly SCRIPT_NAME="mediastack-installer"
 SCRIPT_PATH="$(readlink -f "${BASH_SOURCE[0]}")"
 readonly SCRIPT_PATH
@@ -3972,6 +3972,7 @@ stack_apply() {
     ensure_tls
     write_homepage_config
     write_statusboard_app
+    write_board_network
     write_ddns_custom_config
     ddns_publish_board
     write_pf_script
@@ -5144,6 +5145,34 @@ def servers_info(provider):
         return {"error": str(e)[:120]}
 
 
+_direct_ip = {"ip": "", "at": 0.0, "error": ""}
+
+
+def direct_public_ip():
+    """The public IP of an app that does not use the VPN: this board is one, so it asks once every 10 minutes."""
+    if time.time() - _direct_ip["at"] < 600:
+        return _direct_ip
+    _direct_ip["at"] = time.time()
+    for url in ("https://ipinfo.io/ip", "https://api.ipify.org"):
+        try:
+            with urllib.request.urlopen(url, timeout=5) as r:
+                ip = r.read(64).decode().strip()
+            ipaddress.ip_address(ip)
+            _direct_ip.update(ip=ip, error="")
+            return _direct_ip
+        except Exception as e:                 # noqa: BLE001 -- show why, keep the page working
+            _direct_ip["error"] = str(e)[:120]
+    return _direct_ip
+
+
+def network_apps():
+    """Which app goes out through Gluetun and which directly (written by the installer on every Apply)."""
+    n = _app_json("network.json", {"apps": []})
+    d = direct_public_ip()
+    n["direct_ip"], n["direct_ip_error"] = d["ip"], d["error"]
+    return n
+
+
 def host_update_status():
     """Last server-list update made by the installer on the host (ProtonVPN), from Gluetun's folder."""
     out = {}
@@ -5174,7 +5203,7 @@ def pf_qbt_status():
 
 def gluetun_status():
     out = {"config": CONFIG, "servers": servers_info(CONFIG.get("VPN_SERVICE_PROVIDER", "")), "qbt": pf_qbt_status(),
-           "host_update": host_update_status()}
+           "host_update": host_update_status(), "network": network_apps()}
     for key, path in (("vpn", "/v1/vpn/status"), ("public_ip", "/v1/publicip/ip"), ("port_forward", "/v1/portforward"),
                       ("updater", "/v1/updater/status"), ("dns", "/v1/dns/status")):
         try:
@@ -5875,6 +5904,20 @@ function renderSel(c) {
   box.querySelectorAll("[data-rm]").forEach(a => a.onclick = e => { e.preventDefault(); GLEDIT = true;
     GLSEL[a.dataset.rm] = GLSEL[a.dataset.rm].filter(v => v !== a.dataset.v); renderSel(c); });
 }
+// which apps use the VPN: from the installer's compose settings; the IPs are Gluetun's and this board's own
+function netTable(n, vpnIP) {
+  const apps = (n && n.apps) || [];
+  if (!apps.length) return `<h2>Which apps use the VPN</h2><div class="card mut">Not known yet: run Apply in the installer once.</div>`;
+  const order = {vpn: 0, direct: 1, host: 2}, label = {vpn: "VPN (through Gluetun)", direct: "direct", host: "direct (host network)"};
+  const rows = apps.slice().sort((a, b) => (order[a.via] - order[b.via]) || a.title.localeCompare(b.title));
+  const seen = a => a.via === "vpn" ? (vpnIP || "the VPN's IP") : (n.direct_ip || (n.direct_ip_error ? "your home IP (lookup failed)" : "your home IP"));
+  const nv = apps.filter(a => a.via === "vpn").length;
+  return `<h2>Which apps use the VPN</h2>
+  <div class="mut">${nv} of ${apps.length} apps go out through the VPN. Apps behind Gluetun share its connection, so websites see the VPN's IP; the others see your home IP.</div>
+  <table><tr><th>App</th><th>Network</th><th>Seen on the internet as</th><th></th></tr>
+  ${rows.map(a => `<tr><td>${esc(a.title)}</td><td>${dot(a.via === "vpn" ? true : null)}${esc(label[a.via] || a.via)}</td><td><code>${esc(seen(a))}</code></td><td class="mut">${esc(a.via === "vpn" ? "" : a.why)}</td></tr>`).join("")}</table>
+  <div class="mut">From the installer's settings at the last Apply${n.written ? " (" + esc(n.written) + ")" : ""}. Change which apps use the VPN in the installer.</div>`;
+}
 async function loadGL() {
   if (GLEDIT) return;                    // choosing servers: the 10 s refresh leaves the tab alone
   const j = await get("/api/gluetun"); const el = $("#gl");
@@ -5915,6 +5958,7 @@ async function loadGL() {
   <div class="card"><div class="row">${dot(c.VPN_PORT_FORWARDING === "on")} ${c.VPN_PORT_FORWARDING === "on" ? "on" : "off"}${c.VPN_PORT_FORWARDING_PROVIDER ? ' <span class="mut">(' + esc(c.VPN_PORT_FORWARDING_PROVIDER) + ")</span>" : ""}
     ${btn(c.VPN_PORT_FORWARDING === "on" ? "Turn off" : "Turn on", 'id="pftoggle"')}</div>
     <div class="mut">${c.VPN_SERVICE_PROVIDER === "protonvpn" || c.VPN_PORT_FORWARDING_PROVIDER === "protonvpn" ? "ProtonVPN: needs a P2P server and a WireGuard config made with NAT-PMP (Port Forwarding) on. " : ""}With qBittorrent behind Gluetun, its listening port follows the forwarded port.${c.VPN_SERVICE_PROVIDER === "custom" && !c.VPN_PORT_FORWARDING_PROVIDER ? " Provider custom: set whose port forwarding to use in the installer (Settings → 8) first." : ""}</div></div>` : ""}
+  ${netTable(d.network, ip.public_ip)}
   <h2>Recent change requests</h2><div class="reqs mut">…</div>`;
   el.querySelectorAll("[data-a]").forEach(b => b.onclick = () => post("/api/gluetun/action", {action: b.dataset.a},
       b.dataset.a === "stop" ? "Stop the VPN? The download apps lose their connection until it is started again." : null).then(() => setTimeout(loadGL, 2500)));
@@ -7202,6 +7246,37 @@ dash_entries() {
             printf '%s|%s|%s|%s|%s|%s\n' "$grp" "$(homepage_title "$s")" "$href" "${HOMEPAGE_DESC[$s]:-$s}" "$icon" "$lan"
         done
     done
+}
+
+# write_board_network -- for the status board: which enabled app goes out through Gluetun (the VPN) and which directly
+#   <data>/statusboard/app/network.json: {"apps": [{"name", "title", "via": vpn|direct|host, "why"}]}
+declare -A VPN_DIRECT_WHY=(
+    [ddns-updater]="must see your real home IP to update DNS"
+    [traefik]="serves your own HTTPS access" [authentik]="sign-in for your own access" [authentic-worker]="sign-in for your own access"
+    [crowdsec]="watches your own access" [tailscale]="your own remote access" [headscale]="your own remote access"
+    [headplane]="your own remote access" [gluetun]="is the VPN"
+    [statusboard]="this page" [homepage]="dashboard" [homarr]="dashboard" [heimdall]="dashboard"
+    [postgresql]="database (no internet use)" [valkey]="cache (no internet use)" [traefik-certs-dumper]="local helper"
+    [portainer]="container management" [grafana]="monitoring" [prometheus]="monitoring" [guacamole]="remote desktop gateway"
+    [guacd]="remote desktop gateway" [unpackerr]="unpacks downloads locally (no internet use)"
+    [audiobookshelf]="upstream runs it outside Gluetun (no VPN)"
+)
+write_board_network() {
+    svc_enabled statusboard || return 0
+    local d="$FOLDER_FOR_DATA/statusboard/app" yaml s nm via out=""
+    [[ -d "$d" ]] && ! (( DRY_RUN )) || return 0
+    yaml=$(compose_run config 2>/dev/null) || return 0
+    while IFS='|' read -r s nm _ _ _; do
+        [[ -n "$s" ]] && svc_enabled "$s" || continue
+        case "$nm" in
+            service:gluetun|container:gluetun) via=vpn ;;
+            host) via=host ;;
+            *) via=direct ;;
+        esac
+        out+="${out:+,}{\"name\":$(json_str "$s"),\"title\":$(json_str "$(homepage_title "$s")"),\"via\":\"$via\",\"why\":$(json_str "${VPN_DIRECT_WHY[$s]:-}")}"
+    done < <(compose_service_facts "$yaml")
+    printf '{"apps": [%s], "written": %s}\n' "$out" "$(json_str "$(date '+%F %T')")" >"$d/network.json.tmp" \
+        && chmod 644 "$d/network.json.tmp" && mv -f "$d/network.json.tmp" "$d/network.json"
 }
 
 # py_oneoff [docker run args...] -- SCRIPT : run SCRIPT in python:3.13-alpine on the stack network, stdin passed in
@@ -9415,6 +9490,7 @@ FIX
     st "DDNS form prompts read the keyboard" '( command -v python3 >/dev/null || exit 0; st_prep internet jellyfin tailscale core; MS_CONF_DIR=$t/df; MS_STATE_DIR=$t/df; mkdir -p $t/df; DDNS_RECORDS_FILE=$t/df/ddns-records.json; FOLDER_FOR_DATA=$t/df/none; save_secrets() { :; }; save_config() { :; }; is_tty() { true; }; ASSUME_YES=0; ddns_tool catalog test $t/dd/docs >$t/df/ddns-catalog.json && grep -q "\"schema\": $DDNS_CATALOG_SCHEMA," $t/df/ddns-catalog.json && [[ "$(ddns_tool_input | ddns_tool fields opendns | awk -F"\037" "{printf \"%s=%s \", \$1, \$2}")" == "domain=1 username=1 password=1 hostname=0 ip_version=0 " ]] && ddns_edit_record opendns >/dev/null 2>&1 < <(printf "h.example.com\nmatt\np\$w\np\$w\n\n\n") && id=$(ddns_record_id 1) && grep -q "\"domain\": \"h.example.com\", \"username\": \"matt\"" $t/df/ddns-records.json && [[ "${SECRETS[DDNS_${id^^}_PASSWORD]}" == "p\$w" ]] )'
     st "DDNS clone + live status"          '( command -v python3 >/dev/null || exit 0; st_prep internet jellyfin tailscale core; MS_CONF_DIR=$t/dc; MS_STATE_DIR=$t/dc; mkdir -p $t/dc; DDNS_RECORDS_FILE=$t/dc/ddns-records.json; FOLDER_FOR_DATA=$t/dc/none; save_secrets() { :; }; save_config() { :; }; ddns_tool catalog test $t/dd/docs >$t/dc/ddns-catalog.json && ddns_apply_request "{\"op\":\"add\",\"provider\":\"duckdns\",\"fields\":{\"domain\":\"a.duckdns.org\",\"token\":\"t\$1\"}}" && a=$(ddns_record_id 1) && ddns_apply_request "{\"op\":\"add\",\"copy_from\":\"$a\",\"provider\":\"duckdns\",\"fields\":{\"domain\":\"b.duckdns.org\"}}" && b=$(ddns_record_id 2) && [[ "$b" != "$a" && "${SECRETS[DDNS_${b^^}_TOKEN]}" == "t\$1" ]] && ! ddns_apply_request "{\"op\":\"add\",\"copy_from\":\"$a\",\"provider\":\"duckdns\",\"fields\":{\"domain\":\"A.duckdns.org\"}}" && [[ "$DDNS_MSG" == *"already exists"* ]] && ddns_apply_request "{\"op\":\"remove\",\"id\":\"$a\"}" && [[ "${SECRETS[DDNS_${b^^}_TOKEN]}" == "t\$1" && -z "${SECRETS[DDNS_${a^^}_TOKEN]:-}" ]] && mkdir -p $t/dc/www && printf "%s\n" "<table><tr><th>Domain</th></tr><tr><td data-label=\"Domain\"><a href=\"http://b.duckdns.org\">b.duckdns.org</a></td><td data-label=\"Owner\">@</td><td data-label=\"Provider\"><a href=\"https://www.duckdns.org/\">DuckDNS</a></td><td data-label=\"IP Version\">ipv4</td><td data-label=\"Update Status\"><span class=\"error\">Failure</span> (bad token), 3m0s ago</td><td data-label=\"Current IP\">N/A</td></tr></table>" >$t/dc/www/index.html && l=$(ddns_tool live "file://$t/dc/www/index.html") && [[ "$l" == "b.duckdns.org"$'"'"'\x1f'"'"'"Failure (bad token), 3m0s ago"$'"'"'\x1f'"'"'"bad"$'"'"'\x1f'"'"'"DuckDNS" ]] && render_statusboard_app | grep -q "DDNS_INTERNAL_URL" && render_statusboard_html | grep -q "data-cl" && render_statusboard_html | grep -q "data-add=" && render_statusboard_html | grep -q "const PAGE_VERSION = \"__MS_VERSION__\"" && render_statusboard_app | grep -q "/api/gluetun/servers" )'
     st "DDNS change recreates only DDNS-Updater" '( command -v python3 >/dev/null || exit 0; st_prep internet jellyfin tailscale core; MS_CONF_DIR=$t/da; MS_STATE_DIR=$t/da; mkdir -p $t/da; DDNS_RECORDS_FILE=$t/da/ddns-records.json; FOLDER_FOR_DATA=$t/da/none; save_secrets() { :; }; save_config() { :; }; require_config() { :; }; resolve_runtime() { :; }; load_secrets() { :; }; docker_up() { :; }; write_override() { echo override >>$t/da/calls; }; compose_run() { echo "compose $*" >>$t/da/calls; }; svc_enabled() { [[ "$1" == ddns-updater ]]; }; CFG[DDNS_PROVIDER]=records; ddns_tool catalog test $t/dd/docs >$t/da/ddns-catalog.json && ddns_apply_request "{\"op\":\"add\",\"provider\":\"duckdns\",\"fields\":{\"domain\":\"a.duckdns.org\",\"token\":\"t1\"}}" && ddns_apply >/dev/null && [[ "$(grep -c "^compose up" $t/da/calls)" == 1 ]] && grep -qx "compose up -d --no-deps ddns-updater" $t/da/calls && grep -qx override $t/da/calls && ! grep -qE "compose (pull|restart|stop|down)" $t/da/calls && [[ "$DDNS_CONFIG_RENDERED" == *a.duckdns.org* ]] && [[ $(ddns_pending_count) == 0 ]] && ddns_apply_request "{\"op\":\"add\",\"provider\":\"duckdns\",\"fields\":{\"domain\":\"b.duckdns.org\",\"token\":\"t2\"}}" && ddns_apply_request "{\"op\":\"add\",\"provider\":\"duckdns\",\"fields\":{\"domain\":\"c.duckdns.org\",\"token\":\"t3\"}}" && [[ $(ddns_pending_count) == 2 && "$(grep -c "^compose up" $t/da/calls)" == 1 ]] && id=$(ddns_record_id 1) && SECRETS[DDNS_${id^^}_TOKEN]=changed && [[ $(ddns_pending_count) == 3 ]] && ddns_apply >/dev/null && [[ $(ddns_pending_count) == 0 && "$(grep -c "^compose up" $t/da/calls)" == 2 ]] )'
+    st "board: which apps use the VPN"     '( FOLDER_FOR_DATA=$t/nw; mkdir -p $t/nw/statusboard/app; svc_enabled() { true; }; compose_run() { printf "services:\n  sonarr:\n    network_mode: service:gluetun\n  ddns-updater:\n    networks:\n      mediastack: null\n  tailscale:\n    network_mode: host\nnetworks: {}\n"; }; write_board_network && f=$t/nw/statusboard/app/network.json && grep -q "\"name\":\"sonarr\",\"title\":\"Sonarr\",\"via\":\"vpn\"" $f && grep -q "\"name\":\"ddns-updater\",[^}]*\"via\":\"direct\",\"why\":\"must see your real home IP" $f && grep -q "\"name\":\"tailscale\",[^}]*\"via\":\"host\"" $f && render_statusboard_html | grep -q "function netTable" )'
     st "VPN published server list fallback" '( FOLDER_FOR_DATA=$t/vp; mkdir -p $t/vp/gluetun/servers; printf "{\"protonvpn\":{\"filepath\":\"/gluetun/servers/protonvpn.json\"}}" >$t/vp/gluetun/servers/manifest.json; printf "{\n  \"version\": 4,\n  \"timestamp\": 1790000000,\n  \"servers\": []}" >$t/vp/gluetun/servers/protonvpn.json; TS=1793528514; curl() { local o; while (( $# )); do [[ $1 == -o ]] && o=$2; shift; done; printf "{\n  \"version\": 4,\n  \"timestamp\": $TS,\n  \"servers\": []}" >"$o"; }; vpn_fetch_published_list protonvpn && grep -q "\"timestamp\": 1793528514" $t/vp/gluetun/servers/protonvpn.json && [[ "$VPN_PUB_INFO" == *2026-11-01* ]] && TS=1793000000 && ! vpn_fetch_published_list protonvpn && [[ "$VPN_PUB_INFO" == *"not newer"* ]] && grep -q 1793528514 $t/vp/gluetun/servers/protonvpn.json && ! vpn_fetch_published_list "../etc" )'
     st "DDNS state: no error-trap noise"    '( command -v python3 >/dev/null || exit 0; mkdir -p $t/dn/none/statusboard/app && o=$(bash -c '"'"'source <(sed "\$d" "$1"); t=$2; trap - ERR; set +e; MS_CONF_DIR=$t/dn; MS_STATE_DIR=$t/dn; DDNS_RECORDS_FILE=$t/dn/ddns-records.json; FOLDER_FOR_DATA=$t/dn/none; set_default_config 2>/dev/null; CFG[DDNS_PROVIDER]=records; save_secrets() { :; }; ddns_tool catalog test $t/dd/docs >$t/dn/ddns-catalog.json; ddns_save_records "[{\"id\":\"e1\",\"provider\":\"duckdns\",\"fields\":{\"domain\":\"a.duckdns.org\"},\"secret_fields\":[]}]"; set -E; trap "echo TRAPPED >&2" ERR; ddns_publish_board; ddns_fingerprint >/dev/null; ddns_pending_count >/dev/null'"'"' _ "$SCRIPT_PATH" "$t" 2>&1) && [[ "$o" != *TRAPPED* ]] && grep -q "\"pending\": 1" $t/dn/none/statusboard/app/ddns-state.json )'
     st "WireGuard addresses + endpoint reset" '( [[ "$(wg_addresses_usable "10.2.0.2/32,2a07:b944::2:2/128")" == 10.2.0.2/32 && "$(wg_addresses_usable "10.64.1.2/32")" == 10.64.1.2/32 && "$(wg_addresses_usable "fd00::2/128")" == fd00::2/128 ]] && CFG[VPN_SERVICE_PROVIDER]=protonvpn CFG[VPN_ENDPOINT_IP]=1.2.3.4 CFG[VPN_ENDPOINT_PORT]=51820 CFG[WIREGUARD_PUBLIC_KEY]=x && vpn_normalize && [[ "${CFG[VPN_ENDPOINT_IP]}" == 1.2.3.4 && -z "$(vpn_wg_pubkey_env)" ]] && CFG[VPN_SERVICE_PROVIDER]=custom && [[ "$(vpn_wg_pubkey_env)" == x ]] && CFG[VPN_SERVICE_PROVIDER]=custom && CFG[VPN_TYPE]=wireguard && h=$(vpn_line_hints "ERROR VPN settings: provider settings: server selection: Wireguard server selection settings: endpoint IP is not set") && [[ "$h" == *"import your wg0.conf"* ]] && CFG[VPN_SERVICE_PROVIDER]=mullvad && h=$(vpn_line_hints "ERROR ... endpoint IP is not set") && [[ "$h" == *"must be blank"* ]] )'
