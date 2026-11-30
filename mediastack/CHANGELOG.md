@@ -3,6 +3,15 @@
 All notable changes to **mediastack-installer.sh**. Newest first.
 `SCRIPT_VERSION` in the script is the authoritative version string. Versions follow `MAJOR.MINOR.PATCH`.
 
+## v3.20.1 — 2026-11-29 — Audiobookshelf sign-in: redirect address fixed
+
+### Fixed
+- Signing in to Audiobookshelf with Authentik ended on "Redirect URI Error". Audiobookshelf sent
+  `https://<host>/undefined/auth/openid/callback`: its sub-folder setting defaults to undefined, which it writes into
+  the address. The installer now sets it to empty; the next Apply (or helper A) corrects an existing setup.
+- Authentik's allowed redirects now include every hostname Audiobookshelf has (`SERVICE_HOSTNAMES`, e.g.
+  `abs.<domain>`), not only the main one, besides the LAN address.
+
 ## v3.20.0 — 2026-11-29 — Audiobookshelf signs in with Authentik
 
 ### Added
