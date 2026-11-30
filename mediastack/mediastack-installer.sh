@@ -20,7 +20,7 @@
 set -Eeuo pipefail
 umask 022
 
-readonly SCRIPT_VERSION="3.17.0"
+readonly SCRIPT_VERSION="3.18.0"
 readonly SCRIPT_NAME="mediastack-installer"
 SCRIPT_PATH="$(readlink -f "${BASH_SOURCE[0]}")"
 readonly SCRIPT_PATH
@@ -106,7 +106,7 @@ CONF_KEYS=( FOLDER_FOR_MEDIA FOLDER_FOR_DATA FOLDER_FOR_YAML DOMAIN CLOUDFLARE_D
             DDNS_PROVIDER DDNS_RECORDS DDNS_CF_ZONE_ID DDNS_TTL DDNS_PROXIED DDNS_IP_VERSION DDNS_CONFIG_FILE
             SERVICE_HOSTNAMES SERVICE_PORTS VPN_PORT_FORWARDING VPN_PORT_FORWARDING_PROVIDER VPN_PF_QBITTORRENT
             CHROMIUM_VIA_VPN HOMEPAGE_LINK_CHECKS AUTO_UPDATE AUTO_UPDATE_TIME AUTO_UPDATE_DAY
-            AUTO_UPDATE_EXCLUDE AUTO_UPDATE_PRUNE )
+            AUTO_UPDATE_EXCLUDE AUTO_UPDATE_PRUNE VPN_ROUTING )
 # Settings that did not exist before v2.0.0: an existing config without them keeps its old behaviour
 declare -A CONF_LEGACY=( [ACCESS_MODE]=internet [CERT_MODE]=letsencrypt [SERVICE_PRESET]=custom
                          [TAILSCALE_CONTROL]=headscale [PLAYER]=both )
@@ -429,6 +429,7 @@ set_default_config() {
         [VPN_PORT_FORWARDING_PROVIDER]=""
         [VPN_PF_QBITTORRENT]="yes"
         [CHROMIUM_VIA_VPN]="yes"
+        [VPN_ROUTING]=""
         [HOMEPAGE_LINK_CHECKS]="yes"
         [AUTO_UPDATE]="off"
         [AUTO_UPDATE_TIME]="04:17"
@@ -1488,6 +1489,28 @@ EOF
     esac
 }
 
+# vpn_on_block APP -> service body that puts APP inside Gluetun's network (its ports move to gluetun)
+vpn_on_block() {
+    printf '    # %s behind Gluetun (VPN_ROUTING): its traffic leaves through the VPN; its port is published on gluetun\n' "$1"
+    printf '    network_mode: "service:gluetun"\n    networks: !reset []\n    ports: !reset []\n'
+    printf '    depends_on:\n      gluetun:\n        condition: service_healthy\n        restart: true\n'
+}
+# vpn_off_block APP -> service body that takes APP out of Gluetun's network (own network and ports, no wait on Gluetun)
+vpn_off_block() {
+    local a=$1 l lines=""
+    while IFS= read -r l; do
+        [[ -n "$l" ]] || continue
+        [[ "$(gluetun_port_owner "$l")" == "$a" ]] && lines+="${l%%[[:space:]]#*}"$'\n'
+    done < <(awk -v s="  gluetun:" '$0 == s {f = 1; next} f && /^  [A-Za-z0-9_.-]+:[[:space:]]*$/ {exit}
+                f && /^    [a-z_]+:/ {p = ($1 == "ports:"); next} f && p && /^      - / {print}' "$(vpn_compose)")
+    printf '    # %s off the VPN (VPN_ROUTING): its own network and ports; it no longer waits for Gluetun\n' "$a"
+    printf '    network_mode: !reset null\n    networks:\n      - mediastack\n'
+    [[ -n "$lines" ]] && printf '    ports:\n%s' "$(printf '%s' "$lines" | sed -E 's/[[:space:]]+$//')" && printf '\n'
+    # Tdarr's node finds its server at localhost inside Gluetun; off it, the two are separate containers
+    [[ "$a" == tdarr-node ]] && printf '    environment:\n      - serverIP=tdarr\n'
+    printf '    depends_on: !reset {}\n'
+}
+
 render_patch() {   # render_patch NAME -> body that changes an upstream service
     case "$1" in
         homarr)
@@ -1572,19 +1595,15 @@ EOF
             if svc_enabled statusboard; then   # control-server API key for the status board (all routes)
                 printf "      - 'HTTP_CONTROL_SERVER_AUTH_DEFAULT_ROLE={\"auth\":\"apikey\",\"apikey\":\"\${STATUSBOARD_GLUETUN_KEY:?err}\"}'\n"
             fi
-            if chromium_via_vpn; then   # after the environment list: Chromium's port, now published on gluetun
-                local cp; cp=$(service_ports "${compose:-$FOLDER_FOR_YAML/docker-compose.yaml}" chromium)
-                [[ -n "$cp" ]] && printf '    ports:\n%s\n' "$cp"
-            fi
+            # after the environment list: ports of apps moved onto / off the VPN (VPN_ROUTING, CHROMIUM_VIA_VPN)
+            local gp; gp=$(gluetun_ports_block); [[ -n "$gp" ]] && printf '%s\n' "$gp"
             ;;
         qbittorrent)
             printf '    # qBittorrent: start-up script keeping localhost login bypass on (Gluetun port hook)\n'
             printf '    volumes:\n      - ${FOLDER_FOR_DATA:?err}/%s:/custom-cont-init.d:ro\n' "$QBT_INIT_DIR_NAME"
             ;;
         chromium)
-            printf '    # Chromium behind Gluetun (CHROMIUM_VIA_VPN): it browses through the VPN; its port is published on gluetun\n'
-            printf '    network_mode: "service:gluetun"\n    networks: !reset []\n    ports: !reset []\n'
-            printf '    depends_on:\n      gluetun:\n        condition: service_healthy\n        restart: true\n'
+            vpn_on_block chromium
             ;;
         tailscale)
             printf '    # Tailscale: control server (TAILSCALE_CONTROL; Headscale over the stack network) / LocalAPI socket for the status board\n'
@@ -1610,6 +1629,7 @@ active_addons() {   # add-ons not 'removed'
 active_patches() {   # upstream services this installer modifies
     local compose=$1
     [[ -f "$compose" ]] || return 0
+    VPN_COMPOSE=$compose
     if grep -qE '^  homarr:[[:space:]]*$' "$compose" && ! is_removed homarr; then echo homarr; fi
     local a
     for a in homepage authentik authentic-worker ddns-updater; do
@@ -1617,7 +1637,8 @@ active_patches() {   # upstream services this installer modifies
     done
     if grep -qE '^  crowdsec:[[:space:]]*$' "$compose" && ! is_removed crowdsec; then echo crowdsec; fi
     if grep -qE '^  gluetun:[[:space:]]*$' "$compose" && ! is_removed gluetun \
-        && { [[ -n "$(vpn_update_period)" ]] || vpn_custom_wg_endpoint || vpn_pf_on || chromium_via_vpn || svc_enabled statusboard; }; then echo gluetun; fi
+        && { [[ -n "$(vpn_update_period)" ]] || vpn_custom_wg_endpoint || vpn_pf_on || svc_enabled statusboard \
+             || [[ -n "$(vpn_moved_on)$(vpn_moved_off)" ]]; }; then echo gluetun; fi
     if grep -qE '^  chromium:[[:space:]]*$' "$compose" && grep -qE '^  gluetun:[[:space:]]*$' "$compose" && chromium_via_vpn; then echo chromium; fi
     if grep -qE '^  qbittorrent:[[:space:]]*$' "$compose" && vpn_pf_qbt; then echo qbittorrent; fi
     if grep -qE '^  traefik:[[:space:]]*$' "$compose" && [[ -n "$(traefik_fixed_ip || true)" ]]; then echo traefik; fi
@@ -1627,6 +1648,7 @@ active_patches() {   # upstream services this installer modifies
 
 render_override() {   # render_override COMPOSEFILE -> stdout
     local compose=$1 s
+    VPN_COMPOSE=$compose
     local -a order=()
     local -A blk=()
     printf '%s\n' "$OVERRIDE_MARKER"
@@ -1642,6 +1664,17 @@ render_override() {   # render_override COMPOSEFILE -> stdout
         [[ -n "$s" ]] || continue
         order+=("$s"); blk[$s]="$(render_patch "$s")"$'\n'
     done < <(active_patches "$compose")
+    # per-app VPN routing: add-ons moved onto the VPN (network and ports replaced); upstream apps moved off it
+    local a
+    for a in $(vpn_moved_on); do
+        is_addon "$a" && [[ -n "${blk[$a]+x}" ]] || continue
+        blk[$a]=$(awk '/^    networks:[[:space:]]*$/ || /^    ports:[[:space:]]*$/ {skip = 1; next}
+                       skip && /^      - / {next} {skip = 0; print}' <<<"${blk[$a]}")$'\n'"$(vpn_on_block "$a")"$'\n'
+    done
+    for a in $(vpn_moved_off); do
+        [[ -n "${blk[$a]+x}" ]] || { order+=("$a"); blk[$a]=""; }
+        blk[$a]+="$(vpn_off_block "$a")"$'\n'
+    done
     # hostnames (SERVICE_HOSTNAMES): replace the router rule of add-ons in place, add a label line to upstream services
     local e rule line excl; excl=" $(excluded_services | xargs) "
     for e in ${CFG[SERVICE_HOSTNAMES]:-}; do
@@ -1693,7 +1726,7 @@ write_override() {
         return 0
     fi
     printf '%s\n' "$body" | write_file "$f" 640 root:root
-    log_ok "Add-ons: $(active_addons | xargs) | patches: $(active_patches "$compose" | xargs) | disabled: $( { disabled_services; forced_off; } | awk 'NF && !seen[$0]++' | xargs) | removed: ${CFG[REMOVED_SERVICES]:-none}"
+    log_ok "Add-ons: $(active_addons | xargs) | patches: $(active_patches "$compose" | xargs) | disabled: $( { disabled_services; forced_off; } | awk 'NF && !seen[$0]++' | xargs) | removed: ${CFG[REMOVED_SERVICES]:-none}$(VPN_COMPOSE=$compose; o=$(vpn_moved_off | xargs); n=$(vpn_moved_on | xargs); [[ -n "$o$n" ]] && printf ' | VPN: %s%s' "${n:+on $n}" "${o:+${n:+; }off $o}")"
     local s
     while IFS= read -r s; do
         [[ -n "$s" && -d "$FOLDER_FOR_DATA/$s" ]] && log_info "Removed service '$s' still has data in $FOLDER_FOR_DATA/$s (left in place; delete it if unwanted)"
@@ -2337,10 +2370,135 @@ vpn_pf_on() {
 }
 vpn_pf_qbt() { vpn_pf_on && svc_enabled qbittorrent && [[ "${CFG[VPN_PF_QBITTORRENT]:-yes}" == yes ]]; }
 
+# -----------------------------------------------------------------------------
+# PER-APP VPN ROUTING (VPN_ROUTING="app=vpn|direct ...": only apps that differ from upstream's layout need listing)
+#   off the VPN : an app upstream runs inside Gluetun's network gets its own network and ports back
+#   onto the VPN: a direct app (Chromium, Audiobookshelf) moves inside Gluetun's network; its ports go to gluetun
+# -----------------------------------------------------------------------------
+VPN_NEVER_MOVE=( gluetun qbittorrent sabnzbd tdarr-node )   # download clients always use the VPN; tdarr-node follows tdarr
+VPN_ON_CANDIDATES=( chromium audiobookshelf )               # direct apps that may move behind the VPN
+VPN_COMPOSE=""                                              # set by render_override; else the deployed compose file
+vpn_compose() { printf '%s' "${VPN_COMPOSE:-${FOLDER_FOR_YAML:-}/docker-compose.yaml}"; }
+# vpn_upstream_mode APP -> vpn | direct: where upstream's compose file puts the app (add-ons: direct)
+vpn_upstream_mode() {
+    awk -v s="  $1:" '$0 == s {f = 1; next} f && /^  [A-Za-z0-9_.-]+:[[:space:]]*$/ {exit}
+        f && /^    network_mode:/ && /service:gluetun|container:gluetun/ {v = 1; exit} END {print (v ? "vpn" : "direct")}' "$(vpn_compose)" 2>/dev/null || echo direct
+}
+# vpn_route APP -> vpn | direct: the effective choice
+vpn_route() {
+    local a=$1 v=""
+    [[ "$a" == tdarr-node ]] && { vpn_route tdarr; return 0; }
+    if ! in_list "$a" "${VPN_NEVER_MOVE[@]}"; then
+        v=$(map_get "${CFG[VPN_ROUTING]:-}" "$a" || true)
+        if [[ -z "$v" && "$a" == chromium ]]; then [[ "${CFG[CHROMIUM_VIA_VPN]:-yes}" == yes ]] && v=vpn || v=direct; fi
+        if [[ "$v" == vpn && "$(vpn_upstream_mode "$a")" == direct ]] && ! in_list "$a" "${VPN_ON_CANDIDATES[@]}"; then v=""; fi
+    fi
+    [[ "$v" == vpn || "$v" == direct ]] || v=$(vpn_upstream_mode "$a")
+    printf '%s' "$v"
+}
+# vpn_moved_off / vpn_moved_on -> enabled apps whose route differs from upstream (one per line)
+vpn_moved_off() {
+    svc_enabled gluetun || return 0
+    local a
+    for a in $(awk '/^  [A-Za-z0-9_.-]+:[[:space:]]*$/ {s = $1; sub(/:$/, "", s)} /^    network_mode:/ && /service:gluetun|container:gluetun/ {print s}' "$(vpn_compose)" 2>/dev/null); do
+        svc_enabled "$a" && [[ "$(vpn_route "$a")" == direct ]] && echo "$a"
+    done
+    return 0
+}
+vpn_moved_on() {
+    svc_enabled gluetun || return 0
+    local a
+    for a in "${VPN_ON_CANDIDATES[@]}"; do
+        if is_addon "$a" || grep -qE "^  ${a}:[[:space:]]*\$" "$(vpn_compose)" 2>/dev/null; then
+            svc_enabled "$a" && [[ "$(vpn_upstream_mode "$a")" == direct && "$(vpn_route "$a")" == vpn ]] && echo "$a"
+        fi
+    done
+    return 0
+}
+# gluetun_port_owner LINE -> the app a port line of gluetun's ports belongs to
+gluetun_port_owner() {
+    local l=$1 v
+    v=$(grep -oE '\$\{[A-Z0-9_]+' <<<"$l" | head -n 1 | tr -d '${' || true)
+    case "$v" in
+        WEBUI_PORT_*)       v=${v#WEBUI_PORT_}; printf '%s' "${v,,}" | tr '_' '-' ;;
+        QBIT_PORT)          printf qbittorrent ;;
+        FLARESOLVERR_PORT)  printf flaresolverr ;;
+        TDARR_SERVER_PORT)  printf tdarr ;;
+        "")                 if [[ "$l" == *[Pp]lex* ]]; then printf plex; else printf gluetun; fi ;;
+        *)                  printf gluetun ;;
+    esac
+}
+# svc_port_lines APP -> its published port lines ("      - a:b"), from the add-on or upstream's compose file
+svc_port_lines() {
+    if is_addon "$1"; then
+        render_addon "$1" | awk '/^    [a-z_]+:/ {p = ($1 == "ports:"); next} p && /^      - / {sub(/[[:space:]]+#.*$/, ""); print}'
+    else
+        service_ports "$(vpn_compose)" "$1"
+    fi
+}
+# gluetun_ports_block -> the ports section for the gluetun patch (blank when nothing moved)
+gluetun_ports_block() {
+    local off on a l lines="" moved
+    off=" $(vpn_moved_off | xargs) "; on=$(vpn_moved_on)
+    if [[ "$off" != "  " ]]; then
+        while IFS= read -r l; do
+            [[ -n "$l" ]] || continue
+            [[ "$off" == *" $(gluetun_port_owner "$l") "* ]] && continue
+            lines+="${l%%[[:space:]]#*}"$'\n'
+        done < <(awk -v s="  gluetun:" '$0 == s {f = 1; next} f && /^  [A-Za-z0-9_.-]+:[[:space:]]*$/ {exit}
+                    f && /^    [a-z_]+:/ {p = ($1 == "ports:"); next} f && p && /^      - / {print}' "$(vpn_compose)")
+    fi
+    for a in $on; do moved=$(svc_port_lines "$a"); [[ -n "$moved" ]] && lines+="$moved"$'\n'; done
+    [[ -n "$lines" ]] || { [[ "$off" != "  " ]] && printf '    ports: !override []\n'; return 0; }
+    if [[ "$off" != "  " ]]; then printf '    ports: !override   # upstream list without the apps moved off the VPN (VPN_ROUTING)\n'
+    else printf '    ports:\n'; fi
+    printf '%s' "$lines" | sed -E 's/[[:space:]]+$//'
+}
+
+# cfg_vpn_apps -- Settings -> VPN: which apps go out through the VPN (switch by number)
+cfg_vpn_apps() {
+    [[ -n "${FOLDER_FOR_YAML:-}" ]] || resolve_runtime
+    VPN_COMPOSE=""
+    if [[ ! -f "$(vpn_compose)" ]]; then log_info "Which apps use the VPN can be chosen after the first Apply."; return 0; fi
+    local -a apps=() ; local a i ch r d new
+    for a in $(awk '/^  [A-Za-z0-9_.-]+:[[:space:]]*$/ {s = $1; sub(/:$/, "", s)} /^    network_mode:/ && /service:gluetun|container:gluetun/ {print s}' "$(vpn_compose)") "${VPN_ON_CANDIDATES[@]}"; do
+        in_list "$a" "${VPN_NEVER_MOVE[@]}" "${apps[@]}" && continue
+        svc_enabled "$a" || continue
+        is_addon "$a" || grep -qE "^  ${a}:[[:space:]]*\$" "$(vpn_compose)" || continue
+        apps+=("$a")
+    done
+    (( ${#apps[@]} )) || return 0
+    while :; do
+        printf '\n  %sWhich apps use the VPN%s (upstream'"'"'s layout unless switched; qBittorrent and SABnzbd always use it)\n' "$B" "$NC"
+        for i in "${!apps[@]}"; do
+            a=${apps[$i]}; r=$(vpn_route "$a"); d=$(vpn_upstream_mode "$a")
+            printf '   %2d) %-18s %s%-6s%s %s\n' $((i + 1)) "$(homepage_title "$a")" "$([[ $r == vpn ]] && printf '%s' "$G" || printf '%s' "$Y")" \
+                "$([[ $r == vpn ]] && echo VPN || echo direct)" "$NC" "$([[ "$r" != "$d" ]] && echo "(changed; upstream: $d)")"
+        done
+        read -rp "  Number to switch (Enter = done): " ch || ch=""
+        [[ -n "$ch" ]] || break
+        [[ "$ch" =~ ^[0-9]+$ ]] && (( ch >= 1 && ch <= ${#apps[@]} )) || { log_warn "No app $ch"; continue; }
+        a=${apps[$((ch - 1))]}; r=$(vpn_route "$a"); d=$(vpn_upstream_mode "$a")
+        new=$([[ "$r" == vpn ]] && echo direct || echo vpn)
+        if [[ "$new" == "$d" ]]; then CFG[VPN_ROUTING]=$(map_set "${CFG[VPN_ROUTING]:-}" "$a" "")
+        else CFG[VPN_ROUTING]=$(map_set "${CFG[VPN_ROUTING]:-}" "$a" "$new"); fi
+        [[ "$a" == chromium ]] && CFG[CHROMIUM_VIA_VPN]=$([[ "$new" == vpn ]] && echo yes || echo no)
+        if [[ "$new" == direct && "$d" == vpn ]]; then
+            log_info "$(homepage_title "$a") leaves the VPN: its traffic uses your home IP, and it no longer restarts with Gluetun."
+            log_info "Apps still behind the VPN that reach it at localhost must now use http://$a:<port> (e.g. Seerr -> http://jellyfin:8096);"
+            log_info "and it reaches apps behind the VPN at http://gluetun:<port>."
+        elif [[ "$new" == vpn && "$d" == direct ]]; then
+            log_info "$(homepage_title "$a") goes through the VPN: same LAN port and hostname (published on gluetun); it stops when the VPN is down."
+        fi
+    done
+    log_info "Save + apply to use the change (the moved apps and Gluetun are recreated)."
+}
+
 # chromium_via_vpn -- upstream gives the browser its own network (it browses from your home IP); this moves it
 # behind Gluetun like the download apps: Gluetun's network, its port published on Gluetun
 chromium_via_vpn() {
-    [[ "${CFG[CHROMIUM_VIA_VPN]:-yes}" == yes ]] && svc_enabled chromium && svc_enabled gluetun
+    local m; m=$(vpn_moved_on)            # (not "| grep -q": grep stops early, the writer gets SIGPIPE under pipefail)
+    grep -qx chromium <<<"$m"
 }
 # service_ports COMPOSE SVC -> the service's "ports:" list entries in upstream's file (as written)
 service_ports() {
@@ -2741,7 +2899,7 @@ traefik_check() {
     if [[ -z "$rj" ]]; then
         log_warn "Traefik's API did not answer (http://127.0.0.1:8080 inside the container)."
     else
-        n=$(grep -o '"name":"' <<<"$rj" | wc -l)
+        n=$({ grep -o '"name":"' <<<"$rj" || true; } | wc -l)
         errs=$(traefik_router_errors "$rj")
         if [[ -n "$errs" ]]; then
             log_warn "$(grep -c . <<<"$errs") of $n router(s) are in error (these hostnames answer 404):"
@@ -3219,10 +3377,7 @@ cfg_vpn() {
         fi
     fi
     cfg_vpn_pf
-    if svc_enabled chromium; then
-        log_info "Chromium (browser in a container): upstream runs it outside the VPN, so sites see your home IP."
-        ask_valid "CFG[CHROMIUM_VIA_VPN]" "Run Chromium through the VPN (yes/no)" "${CFG[CHROMIUM_VIA_VPN]:-yes}" v_yesno "yes or no"
-    fi
+    svc_enabled gluetun && cfg_vpn_apps
     local probs l; probs=$(vpn_problems)
     if [[ -n "$probs" ]]; then while IFS= read -r l; do log_warn "VPN: $l"; done <<<"$probs"; else log_ok "VPN settings complete"; fi
 }
@@ -6209,7 +6364,7 @@ crowdsec_tidy_check() {
     while IFS= read -r b; do
         [[ "$b" == "traefik@$tip" ]] && continue
         docker exec crowdsec cscli bouncers delete "$b" >/dev/null 2>&1 && n=$((n + 1))
-    done < <(docker exec crowdsec cscli bouncers list -o raw 2>/dev/null | awk -F, 'NR > 1 && $1 ~ /^traefik@/ {print $1}' || true)
+    done < <(docker exec crowdsec cscli bouncers list -o json 2>/dev/null | grep -oE '"name": *"traefik@[0-9a-f.:]+"' | sed -E 's/.*"(traefik@[^"]+)"/\1/' || true)
     (( n )) && log_ok "CrowdSec: removed $n stale bouncer entries (old status board containers using Traefik's key)"
     out=$(docker exec crowdsec sh -c 'f=/logs/traefik/access.log; [ -s "$f" ] || exit 3
           tail -n 1 "$f" >/tmp/.ms-line; cscli explain -f /tmp/.ms-line --type traefik 2>&1; rm -f /tmp/.ms-line' 2>/dev/null) || true
@@ -6421,7 +6576,7 @@ ddns_tool() {
 }
 
 ddns_records_json() { [[ -s "$DDNS_RECORDS_FILE" ]] && cat "$DDNS_RECORDS_FILE" || echo "[]"; }
-ddns_record_count() { ddns_records_json | grep -o '"provider"' | wc -l; }
+ddns_record_count() { ddns_records_json | { grep -o '"provider"' || true; } | wc -l; }
 ddns_save_records() {   # ddns_save_records JSON
     (( DRY_RUN )) && return 0
     install -d -m 700 "$MS_CONF_DIR"
@@ -6499,7 +6654,7 @@ ddns_catalog_refresh() {
         return 1
     fi
     install -d -m 755 "$MS_STATE_DIR"; mv -f "$tmp" "$(ddns_catalog_file)"; chmod 644 "$(ddns_catalog_file)"
-    n=$(grep -o '"title"' "$(ddns_catalog_file)" | wc -l)
+    n=$({ grep -o '"title"' "$(ddns_catalog_file)" || true; } | wc -l)
     out=$(sed -n 's/^{"version": *"\([^"]*\)".*/\1/p' "$(ddns_catalog_file)")
     log_ok "DDNS: provider list updated ($n providers, DDNS-Updater ${out:-?})"
     ddns_publish_board
@@ -6511,7 +6666,7 @@ ddns_catalog_ensure() {   # missing, or made by an older parser: download again
 ddns_catalog_info() {
     local f; f=$(ddns_catalog_file)
     [[ -s "$f" ]] || { echo "not downloaded yet"; return 0; }
-    printf '%s providers, DDNS-Updater %s, downloaded %s' "$(grep -o '"title"' "$f" | wc -l)" \
+    printf '%s providers, DDNS-Updater %s, downloaded %s' "$({ grep -o '"title"' "$f" || true; } | wc -l)" \
         "$(sed -n 's/^{"version": *"\([^"]*\)".*/\1/p' "$f")" "$(date -r "$f" '+%F' 2>/dev/null)"
 }
 ddns_tool_input() { printf '{"catalog":%s,"entries":%s%s}' "$(cat "$(ddns_catalog_file)" 2>/dev/null || echo '{"providers":{}}')" "$(ddns_records_json)" "${1:+,\"request\":$1}"; }
@@ -8644,6 +8799,7 @@ declare -A CONF_HELP=(
     [VPN_PORT_FORWARDING_PROVIDER]="custom provider only: whose port forwarding the server uses (protonvpn, ...)"
     [VPN_PF_QBITTORRENT]="yes | no -- set qBittorrent's listening port to the forwarded port"
     [CHROMIUM_VIA_VPN]="yes | no -- run the Chromium browser behind Gluetun (its traffic leaves through the VPN)"
+    [VPN_ROUTING]="app=vpn|direct ... -- apps that differ from upstream: off the VPN (e.g. plex=direct) or onto it (audiobookshelf=vpn); qBittorrent/SABnzbd always use it"
     [HOMEPAGE_LINK_CHECKS]="yes | no -- Homepage checks every tile's link (status dot + response time)"
     [AUTO_UPDATE]="off | daily | weekly -- update container images on a schedule (Apply with pull)"
     [AUTO_UPDATE_TIME]="HH:MM (24 h) for automatic updates; containers with a new image restart"
@@ -8723,6 +8879,7 @@ validate_key() {   # validate_key KEY VALUE
         DDNS_PROXIED) v_yesno "$v" ;;
         DDNS_IP_VERSION) [[ "$v" =~ ^(ipv4|ipv6|ipv4\ or\ ipv6)$ ]] ;;
         SERVICE_HOSTNAMES) [[ -z "$v" ]] || v_hostmap "$v" ;;
+        VPN_ROUTING) [[ -z "$v" || "$v" =~ ^[a-z0-9-]+=(vpn|direct)([[:space:]]+[a-z0-9-]+=(vpn|direct))*$ ]] ;;
         SERVICE_PORTS)     [[ -z "$v" ]] || v_portmap "$v" ;;
         VPN_PORT_FORWARDING) v_onoff "$v" ;;
         VPN_PORT_FORWARDING_PROVIDER) v_pfprov "$v" ;;
@@ -9519,9 +9676,43 @@ FIX
     st "DDNS form prompts read the keyboard" '( command -v python3 >/dev/null || exit 0; st_prep internet jellyfin tailscale core; MS_CONF_DIR=$t/df; MS_STATE_DIR=$t/df; mkdir -p $t/df; DDNS_RECORDS_FILE=$t/df/ddns-records.json; FOLDER_FOR_DATA=$t/df/none; save_secrets() { :; }; save_config() { :; }; is_tty() { true; }; ASSUME_YES=0; ddns_tool catalog test $t/dd/docs >$t/df/ddns-catalog.json && grep -q "\"schema\": $DDNS_CATALOG_SCHEMA," $t/df/ddns-catalog.json && [[ "$(ddns_tool_input | ddns_tool fields opendns | awk -F"\037" "{printf \"%s=%s \", \$1, \$2}")" == "domain=1 username=1 password=1 hostname=0 ip_version=0 " ]] && ddns_edit_record opendns >/dev/null 2>&1 < <(printf "h.example.com\nmatt\np\$w\np\$w\n\n\n") && id=$(ddns_record_id 1) && grep -q "\"domain\": \"h.example.com\", \"username\": \"matt\"" $t/df/ddns-records.json && [[ "${SECRETS[DDNS_${id^^}_PASSWORD]}" == "p\$w" ]] )'
     st "DDNS clone + live status"          '( command -v python3 >/dev/null || exit 0; st_prep internet jellyfin tailscale core; MS_CONF_DIR=$t/dc; MS_STATE_DIR=$t/dc; mkdir -p $t/dc; DDNS_RECORDS_FILE=$t/dc/ddns-records.json; FOLDER_FOR_DATA=$t/dc/none; save_secrets() { :; }; save_config() { :; }; ddns_tool catalog test $t/dd/docs >$t/dc/ddns-catalog.json && ddns_apply_request "{\"op\":\"add\",\"provider\":\"duckdns\",\"fields\":{\"domain\":\"a.duckdns.org\",\"token\":\"t\$1\"}}" && a=$(ddns_record_id 1) && ddns_apply_request "{\"op\":\"add\",\"copy_from\":\"$a\",\"provider\":\"duckdns\",\"fields\":{\"domain\":\"b.duckdns.org\"}}" && b=$(ddns_record_id 2) && [[ "$b" != "$a" && "${SECRETS[DDNS_${b^^}_TOKEN]}" == "t\$1" ]] && ! ddns_apply_request "{\"op\":\"add\",\"copy_from\":\"$a\",\"provider\":\"duckdns\",\"fields\":{\"domain\":\"A.duckdns.org\"}}" && [[ "$DDNS_MSG" == *"already exists"* ]] && ddns_apply_request "{\"op\":\"remove\",\"id\":\"$a\"}" && [[ "${SECRETS[DDNS_${b^^}_TOKEN]}" == "t\$1" && -z "${SECRETS[DDNS_${a^^}_TOKEN]:-}" ]] && mkdir -p $t/dc/www && printf "%s\n" "<table><tr><th>Domain</th></tr><tr><td data-label=\"Domain\"><a href=\"http://b.duckdns.org\">b.duckdns.org</a></td><td data-label=\"Owner\">@</td><td data-label=\"Provider\"><a href=\"https://www.duckdns.org/\">DuckDNS</a></td><td data-label=\"IP Version\">ipv4</td><td data-label=\"Update Status\"><span class=\"error\">Failure</span> (bad token), 3m0s ago</td><td data-label=\"Current IP\">N/A</td></tr></table>" >$t/dc/www/index.html && l=$(ddns_tool live "file://$t/dc/www/index.html") && [[ "$l" == "b.duckdns.org"$'"'"'\x1f'"'"'"Failure (bad token), 3m0s ago"$'"'"'\x1f'"'"'"bad"$'"'"'\x1f'"'"'"DuckDNS" ]] && render_statusboard_app | grep -q "DDNS_INTERNAL_URL" && render_statusboard_html | grep -q "data-cl" && render_statusboard_html | grep -q "data-add=" && render_statusboard_html | grep -q "const PAGE_VERSION = \"__MS_VERSION__\"" && render_statusboard_app | grep -q "/api/gluetun/servers" )'
     st "DDNS change recreates only DDNS-Updater" '( command -v python3 >/dev/null || exit 0; st_prep internet jellyfin tailscale core; MS_CONF_DIR=$t/da; MS_STATE_DIR=$t/da; mkdir -p $t/da; DDNS_RECORDS_FILE=$t/da/ddns-records.json; FOLDER_FOR_DATA=$t/da/none; save_secrets() { :; }; save_config() { :; }; require_config() { :; }; resolve_runtime() { :; }; load_secrets() { :; }; docker_up() { :; }; write_override() { echo override >>$t/da/calls; }; compose_run() { echo "compose $*" >>$t/da/calls; }; svc_enabled() { [[ "$1" == ddns-updater ]]; }; CFG[DDNS_PROVIDER]=records; ddns_tool catalog test $t/dd/docs >$t/da/ddns-catalog.json && ddns_apply_request "{\"op\":\"add\",\"provider\":\"duckdns\",\"fields\":{\"domain\":\"a.duckdns.org\",\"token\":\"t1\"}}" && ddns_apply >/dev/null && [[ "$(grep -c "^compose up" $t/da/calls)" == 1 ]] && grep -qx "compose up -d --no-deps ddns-updater" $t/da/calls && grep -qx override $t/da/calls && ! grep -qE "compose (pull|restart|stop|down)" $t/da/calls && [[ "$DDNS_CONFIG_RENDERED" == *a.duckdns.org* ]] && [[ $(ddns_pending_count) == 0 ]] && ddns_apply_request "{\"op\":\"add\",\"provider\":\"duckdns\",\"fields\":{\"domain\":\"b.duckdns.org\",\"token\":\"t2\"}}" && ddns_apply_request "{\"op\":\"add\",\"provider\":\"duckdns\",\"fields\":{\"domain\":\"c.duckdns.org\",\"token\":\"t3\"}}" && [[ $(ddns_pending_count) == 2 && "$(grep -c "^compose up" $t/da/calls)" == 1 ]] && id=$(ddns_record_id 1) && SECRETS[DDNS_${id^^}_TOKEN]=changed && [[ $(ddns_pending_count) == 3 ]] && ddns_apply >/dev/null && [[ $(ddns_pending_count) == 0 && "$(grep -c "^compose up" $t/da/calls)" == 2 ]] )'
+    mkdir -p "$t/vr"; cat >"$t/vr/docker-compose.yaml" <<'FIX'
+services:
+  gluetun:
+    image: g
+    ports:
+      - 8888:8888/tcp                         # Gluetun Local Network HTTP proxy
+      - ${WEBUI_PORT_SONARR:?err}:8989        # WebUI Portal: Sonarr
+      - ${WEBUI_PORT_JELLYFIN:?err}:8096      # WebUI Portal: Jellyfin
+      - ${WEBUI_PORT_QBITTORRENT:?err}:${WEBUI_PORT_QBITTORRENT:?err}   # WebUI Portal: qBittorrent
+      - ${QBIT_PORT:?err}:6881                # Transmission Torrent Port
+      - ${TDARR_SERVER_PORT:?err}:${TDARR_SERVER_PORT:?err}   # Tdarr: Server Port
+      - ${WEBUI_PORT_PLEX:?err}:32400         # WebUI Portal: Plex
+      - 32410:32410/udp                         # Plex Network Port
+  sonarr:
+    network_mode: "service:gluetun"
+  jellyfin:
+    network_mode: "service:gluetun"
+  plex:
+    network_mode: "service:gluetun"
+  qbittorrent:
+    network_mode: "service:gluetun"
+  tdarr:
+    network_mode: "service:gluetun"
+  tdarr-node:
+    network_mode: "service:gluetun"
+  chromium:
+    networks:
+      - mediastack
+    ports:
+      - ${WEBUI_PORT_CHROMIUM:?err}:${WEBUI_PORT_CHROMIUM:?err}
+  homepage:
+    image: h
+FIX
+    st "per-app VPN routing"               '( st_prep internet both tailscale core; svc_enabled() { true; }; f=$t/vr/docker-compose.yaml; VPN_COMPOSE=$f; CFG[VPN_ROUTING]="plex=direct tdarr=direct qbittorrent=direct homepage=vpn audiobookshelf=vpn"; CFG[CHROMIUM_VIA_VPN]=no; o=$(render_override "$f"); b() { awk -v s="  $1:" "\$0==s{f=1;next} /^  [a-z]/{f=0} f" <<<"$o"; }; g=$(b gluetun); [[ "$(vpn_moved_off | xargs)" == "plex tdarr tdarr-node" && "$(vpn_moved_on | xargs)" == "audiobookshelf" ]] && [[ "$g" == *"ports: !override"* && "$g" == *":8989"* && "$g" == *":8096"* && "$g" != *":32400"* && "$g" != *"32410"* && "$g" != *TDARR_SERVER_PORT* && "$g" == *"QBIT_PORT"* && "$g" == *"WEBUI_PORT_AUDIOBOOKSHELF:?err}:80"* && "$g" != *WEBUI_PORT_CHROMIUM* ]] && [[ "$(b plex)" == *"network_mode: !reset null"*"- mediastack"*":32400"*"32410:32410/udp"*"depends_on: !reset {}"* && "$(b tdarr-node)" == *"serverIP=tdarr"* && "$(b audiobookshelf)" == *"network_mode: \"service:gluetun\""* && "$(b audiobookshelf)" != *"WEBUI_PORT_AUDIOBOOKSHELF"* ]] && [[ -z "$(b qbittorrent)" && -z "$(b homepage | grep network_mode)" ]] && [[ "$(gluetun_port_owner "      - 32410:32410/udp   # Plex Network Port")" == plex && "$(gluetun_port_owner "      - \${QBIT_PORT:?err}:6881")" == qbittorrent ]] && CFG[VPN_ROUTING]=""; CFG[CHROMIUM_VIA_VPN]=yes; o=$(render_override "$f") && [[ "$(vpn_moved_on | xargs)" == "chromium" && -z "$(vpn_moved_off)" ]] && g=$(b gluetun) && [[ "$g" == *"    ports:"* && "$g" != *"!override"* && "$g" == *WEBUI_PORT_CHROMIUM* ]] && validate_key VPN_ROUTING "plex=direct abs=vpn" && ! validate_key VPN_ROUTING "plex=off" )'
     st "board: which apps use the VPN"     '( FOLDER_FOR_DATA=$t/nw; mkdir -p $t/nw/statusboard/app; svc_enabled() { true; }; compose_run() { printf "services:\n  sonarr:\n    network_mode: service:gluetun\n  ddns-updater:\n    networks:\n      mediastack: null\n  tailscale:\n    network_mode: host\nnetworks: {}\n"; }; write_board_network && f=$t/nw/statusboard/app/network.json && grep -q "\"name\":\"sonarr\",\"title\":\"Sonarr\",\"via\":\"vpn\"" $f && grep -q "\"name\":\"ddns-updater\",[^}]*\"via\":\"direct\",\"why\":\"must see your real home IP" $f && grep -q "\"name\":\"tailscale\",[^}]*\"via\":\"host\"" $f && render_statusboard_html | grep -q "function netTable" )'
     st "VPN published server list fallback" '( FOLDER_FOR_DATA=$t/vp; mkdir -p $t/vp/gluetun/servers; printf "{\"protonvpn\":{\"filepath\":\"/gluetun/servers/protonvpn.json\"}}" >$t/vp/gluetun/servers/manifest.json; printf "{\n  \"version\": 4,\n  \"timestamp\": 1790000000,\n  \"servers\": []}" >$t/vp/gluetun/servers/protonvpn.json; TS=1793528514; curl() { local o; while (( $# )); do [[ $1 == -o ]] && o=$2; shift; done; printf "{\n  \"version\": 4,\n  \"timestamp\": $TS,\n  \"servers\": []}" >"$o"; }; vpn_fetch_published_list protonvpn && grep -q "\"timestamp\": 1793528514" $t/vp/gluetun/servers/protonvpn.json && [[ "$VPN_PUB_INFO" == *2026-11-01* ]] && TS=1793000000 && ! vpn_fetch_published_list protonvpn && [[ "$VPN_PUB_INFO" == *"not newer"* ]] && grep -q 1793528514 $t/vp/gluetun/servers/protonvpn.json && ! vpn_fetch_published_list "../etc" )'
-    st "DDNS state: no error-trap noise"    '( command -v python3 >/dev/null || exit 0; mkdir -p $t/dn/none/statusboard/app && o=$(bash -c '"'"'source <(sed "\$d" "$1"); t=$2; trap - ERR; set +e; MS_CONF_DIR=$t/dn; MS_STATE_DIR=$t/dn; DDNS_RECORDS_FILE=$t/dn/ddns-records.json; FOLDER_FOR_DATA=$t/dn/none; set_default_config 2>/dev/null; CFG[DDNS_PROVIDER]=records; save_secrets() { :; }; ddns_tool catalog test $t/dd/docs >$t/dn/ddns-catalog.json; ddns_save_records "[{\"id\":\"e1\",\"provider\":\"duckdns\",\"fields\":{\"domain\":\"a.duckdns.org\"},\"secret_fields\":[]}]"; set -E; trap "echo TRAPPED >&2" ERR; ddns_publish_board; ddns_fingerprint >/dev/null; ddns_pending_count >/dev/null'"'"' _ "$SCRIPT_PATH" "$t" 2>&1) && [[ "$o" != *TRAPPED* ]] && grep -q "\"pending\": 1" $t/dn/none/statusboard/app/ddns-state.json )'
+    st "DDNS state: no error-trap noise"    '( command -v python3 >/dev/null || exit 0; mkdir -p $t/dn/none/statusboard/app && o=$(bash -c '"'"'source <(sed "\$d" "$1"); t=$2; trap - ERR; set +e; MS_CONF_DIR=$t/dn; MS_STATE_DIR=$t/dn; DDNS_RECORDS_FILE=$t/dn/ddns-records.json; FOLDER_FOR_DATA=$t/dn/none; set_default_config 2>/dev/null; CFG[DDNS_PROVIDER]=records; save_secrets() { :; }; ddns_tool catalog test $t/dd/docs >$t/dn/ddns-catalog.json; ddns_save_records "[{\"id\":\"e1\",\"provider\":\"duckdns\",\"fields\":{\"domain\":\"a.duckdns.org\"},\"secret_fields\":[]}]"; set -E; trap "echo TRAPPED >&2" ERR; ddns_publish_board; ddns_fingerprint >/dev/null; ddns_pending_count >/dev/null; ddns_save_records "[]"; ddns_record_count >/dev/null; ddns_publish_board'"'"' _ "$SCRIPT_PATH" "$t" 2>&1) && [[ "$o" != *TRAPPED* ]] && grep -q "\"pending\": " $t/dn/none/statusboard/app/ddns-state.json )'
     st "WireGuard addresses + endpoint reset" '( [[ "$(wg_addresses_usable "10.2.0.2/32,2a07:b944::2:2/128")" == 10.2.0.2/32 && "$(wg_addresses_usable "10.64.1.2/32")" == 10.64.1.2/32 && "$(wg_addresses_usable "fd00::2/128")" == fd00::2/128 ]] && CFG[VPN_SERVICE_PROVIDER]=protonvpn CFG[VPN_ENDPOINT_IP]=1.2.3.4 CFG[VPN_ENDPOINT_PORT]=51820 CFG[WIREGUARD_PUBLIC_KEY]=x && vpn_normalize && [[ "${CFG[VPN_ENDPOINT_IP]}" == 1.2.3.4 && -z "$(vpn_wg_pubkey_env)" ]] && CFG[VPN_SERVICE_PROVIDER]=custom && [[ "$(vpn_wg_pubkey_env)" == x ]] && CFG[VPN_SERVICE_PROVIDER]=custom && CFG[VPN_TYPE]=wireguard && h=$(vpn_line_hints "ERROR VPN settings: provider settings: server selection: Wireguard server selection settings: endpoint IP is not set") && [[ "$h" == *"import your wg0.conf"* ]] && CFG[VPN_SERVICE_PROVIDER]=mullvad && h=$(vpn_line_hints "ERROR ... endpoint IP is not set") && [[ "$h" == *"must be blank"* ]] )'
     st "Gluetun server-list updater patch"  '( st_prep internet jellyfin tailscale core; CFG[VPN_SERVICE_PROVIDER]=mullvad; CFG[VPN_SERVERS_UPDATE_PERIOD]=480h; o=$(render_override "$t/y/docker-compose.yaml"); [[ "$o" == *"UPDATER_PERIOD=480h"* && "$o" != *PROTONVPN* ]] && CFG[VPN_SERVICE_PROVIDER]=protonvpn && o=$(render_override "$t/y/docker-compose.yaml") && [[ "$o" != *UPDATER_PERIOD* ]] && CFG[VPN_UPDATER_PROTON_EMAIL]=me@example.org && o=$(render_override "$t/y/docker-compose.yaml") && [[ "$o" != *UPDATER_PROTONVPN* && "$o" != *UPDATER_PERIOD* ]] && vpn_updates_on_host && mkdir -p $t/vs && MS_UNIT_DIR=$t/vs && systemctl() { :; }; run() { "$@"; }; write_file() { cat >"$1"; }; svc_enabled() { true; }; vpn_server_units >/dev/null && grep -qx "OnUnitActiveSec=480h" $t/vs/mediastack-vpn-servers.timer && grep -q -- "--helper vpn-servers --yes$" $t/vs/mediastack-vpn-servers.service && CFG[VPN_SERVERS_UPDATE_PERIOD]=off && o=$(render_override "$t/y/docker-compose.yaml") && [[ "$o" != *UPDATER_PERIOD* && "$o" != *UPDATER_PROTONVPN* ]] && validate_key VPN_SERVERS_UPDATE_PERIOD 480h && ! validate_key VPN_SERVERS_UPDATE_PERIOD 15d && validate_key SERVER_COUNTRIES "Switzerland,Netherlands" && ! validate_key SERVER_CITIES "a=b" )'
     st "portable backup crypto round-trip"  '( printf "secret data\n" | portable_encrypt "correct horse battery" >"$t/b.msbak" && is_portable_backup "$t/b.msbak" && [[ "$(portable_decrypt "$t/b.msbak" "correct horse battery")" == "secret data" ]] && ! portable_decrypt "$t/b.msbak" "wrong passphrase!!" >/dev/null 2>&1 && ! grep -q "secret data" "$t/b.msbak" )'
