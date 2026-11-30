@@ -3,6 +3,19 @@
 All notable changes to **mediastack-installer.sh**. Newest first.
 `SCRIPT_VERSION` in the script is the authoritative version string. Versions follow `MAJOR.MINOR.PATCH`.
 
+## v3.20.2 — 2026-11-29 — Differences document
+
+### Added
+- **DIFFERENCES.md:** how a stack deployed by the installer differs from upstream MediaStack set up by hand. It covers:
+  - how you run it and how configuration and secrets are handled;
+  - the services: selection, added, changed and why;
+  - access, certificates, VPN and dashboards;
+  - day-2 operations, what stays the same, and the upstream problems worked around.
+  - Linked from the README.
+
+### Fixed
+- README: the note about upstream's sample CrowdSec bouncer key now says the installer replaces it (since v2.7.0).
+
 ## v3.20.1 — 2026-11-29 — Audiobookshelf sign-in: redirect address fixed
 
 ### Fixed
