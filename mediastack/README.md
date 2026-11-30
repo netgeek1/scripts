@@ -646,10 +646,14 @@ later.
   Apply joins it to Headscale by itself:
   - creates the Headscale user `exit-node` and a reusable pre-auth key (365 days) and stores it as `TAILSCALE_AUTHKEY`
     (a Tailscale.com key can't log in to Headscale)
-  - points the container at Headscale over the stack network (`--login-server=http://headscale:8080`), so it
-    doesn't depend on DNS for `headscale.<domain>`
-  - sets aside the container's saved login when it belonged to another control server
-    (`<data>/tailscale/tailscaled.state.bak-<time>`)
+  - points the container at `https://headscale.<domain>` through Traefik, with that name mapped to Traefik's fixed
+    address on the stack network (`extra_hosts`), so it doesn't depend on DNS or port forwarding. HTTPS is needed:
+    after any failed attempt, current Tailscale versions retry the control server on port 443 only ("TLS forced: no
+    port 80 dialed"), which plain `http://headscale:8080` can't answer. With a self-signed certificate the container
+    also trusts the local CA. Without Traefik it falls back to `http://headscale:8080`.
+  - sets aside the container's saved login when its login URL changes (`<data>/tailscale/tailscaled.state.bak-<time>`)
+    and removes the container's old nodes from Headscale, so the fresh login is the only `exit-node`
+  - turns on IP forwarding inside the container (`sysctls`), which the advertised subnets and exit node need
   - approves its advertised subnets and exit node in Headscale. Apply updates upstream's Headscale config for
   Headscale 0.29+ (removed `randomize_client_port`, moved `ephemeral_node_inactivity_timeout`). Headplane needs
   Headscale running: its health check is Headscale's, and Traefik doesn't route to an unhealthy container.
@@ -1241,7 +1245,7 @@ password**.
 ## Testing
 
 ```bash
-./mediastack-installer.sh --self-test     # 117 checks, no root/Docker/network needed
+./mediastack-installer.sh --self-test     # 118 checks, no root/Docker/network needed
 ```
 
 The self-test covers:
