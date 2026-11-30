@@ -561,10 +561,26 @@ The download apps, the *ARR apps, Jellyfin, Plex, Seerr, FlareSolverr, FileBot a
 network (upstream's design): their internet traffic leaves through the VPN, and their ports are published on the
 `gluetun` container ("via VPN" in the URL view).
 
-**Chromium** is a browser, but upstream runs it on its own network, so websites see your home IP. With
-`CHROMIUM_VIA_VPN=yes` (default; Settings → 8) Apply moves it behind Gluetun the same way: Gluetun's network, its
-port published on Gluetun, same LAN port and hostname. It then stops whenever the VPN is down. `no` restores
-upstream's setup.
+**Chromium** is a browser, but upstream runs it on its own network, so websites see your home IP. By default the
+installer moves it behind Gluetun (`CHROMIUM_VIA_VPN=yes`): Gluetun's network, its port published on Gluetun, same LAN
+port and hostname. It then stops whenever the VPN is down.
+
+**Choosing per app (Settings → 8 → "Which apps use the VPN", or `VPN_ROUTING`).** Every app upstream runs behind
+Gluetun can be switched to direct, and Chromium and Audiobookshelf can be switched onto the VPN. The setting lists only
+the apps that differ from upstream, e.g. `VPN_ROUTING="plex=direct jellyfin=direct audiobookshelf=vpn"`.
+
+- **Off the VPN:** the app gets its own network and its ports back from Gluetun (Plex also takes its extra network
+  ports), and it no longer waits for or restarts with Gluetun. Its traffic uses your home IP.
+- **Onto the VPN:** the app moves into Gluetun's network; its LAN port and hostname stay the same (published on
+  Gluetun), and it stops whenever the VPN is down.
+- **Always on the VPN:** qBittorrent and SABnzbd (never offered). Tdarr's node always follows Tdarr; off the VPN it
+  finds its server at `tdarr` instead of localhost.
+- **Addresses between apps:** apps inside Gluetun share `localhost`. After moving an app off, apps still behind the VPN
+  that used `localhost:<port>` for it need `http://<app>:<port>` (e.g. Seerr → `http://jellyfin:8096`), and the moved
+  app reaches the ones behind the VPN at `http://gluetun:<port>`. Homepage, Homarr, Heimdall, the status board and the
+  URL view follow the change by themselves.
+- Apply's summary shows the moves ("VPN: on audiobookshelf; off jellyfin"), and only the moved apps and Gluetun are
+  recreated.
 
 The rest stay outside the VPN on purpose: they either must use your real connection (DDNS-Updater reports your
 public IP; Traefik, Authentik, CrowdSec, Tailscale and Headscale are reached from outside or by your devices), only
@@ -1203,7 +1219,7 @@ password**.
 ## Testing
 
 ```bash
-./mediastack-installer.sh --self-test     # 114 checks, no root/Docker/network needed
+./mediastack-installer.sh --self-test     # 115 checks, no root/Docker/network needed
 ```
 
 The self-test covers:
