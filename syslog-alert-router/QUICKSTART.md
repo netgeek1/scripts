@@ -83,8 +83,9 @@ sudo ./syslog-alert-router.sh webui enable      # start + enable the service
 
 Then open `http://<box>:8750/` (or `https://` if you enabled TLS). The GUI has
 full parity with the text menu: Status/recent alerts, Rules, Recipients, Relays
-(incl. apprise; each relay has a **test** button), Archive settings, and Tools
-(dry-run, test email, validate, regen, sweep, install). It runs as a systemd
+(incl. apprise; each relay has a **test** button), Archive settings, a **Logs**
+screen (browse received syslog by host/date, live tail, search, + the alert log),
+and Tools (dry-run, test email, validate, regen, sweep, install). It runs as a systemd
 unit (`alert-webui.service`).
 
 > It edits privileged config and can reload syslog-ng, so don't expose it
