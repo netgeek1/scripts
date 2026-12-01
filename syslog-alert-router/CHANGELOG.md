@@ -4,6 +4,25 @@ All notable changes to `syslog-alert-router.sh` are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [3.6.0] - 2026-11-30
+### Added
+- **`apprise` relay transport** — alerts can now be delivered as push/webhook
+  notifications (ntfy, Discord, Slack, Teams, Pushover, Telegram, generic
+  JSON/form webhooks) in addition to SMTP and sendmail, all from the one syslog
+  endpoint. The router keeps all classification/dedup/digest/escalation logic;
+  apprise is just another delivery leg in the failover chain.
+  - Relay fields: `transport: apprise` + `urls: [...]`. Tokens stay out of
+    `relays.yaml` via a `{secret}` placeholder substituted from the relay's 0600
+    secret file.
+  - Alert severity maps to notify type (critical→failure, high/medium→warning,
+    else info).
+  - Relay manager: `alert-relays.py add/edit --transport apprise --urls "..."`,
+    shown in `list`; interactive add-relay menu prompts for URLs and token.
+  - Installer pulls in the `apprise` library (apt, pip fallback) automatically
+    when an apprise relay is configured; email-only installs stay lean.
+- Mail-to-push bridges (e.g. Mailrise) need no new code: point an `smtp` relay at
+  the bridge's listener.
+
 ## [3.5.1] - 2026-06-27
 ### Added
 - **`program_exclude`** per-rule key (regex on `$PROGRAM`) to mirror `host_exclude`:
