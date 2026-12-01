@@ -113,5 +113,7 @@ unit (`alert-webui.service`).
   dispatcher.
 - Push/webhook needs the `apprise` library — the installer pulls it in
   automatically when an apprise relay is configured.
-- `uninstall` removes code/fragment/cron and the web GUI service but leaves your
-  managed `syslog-ng.conf`, config, secrets, and DB in place.
+- `uninstall` removes all traces by default (code, GUI service, cron, fragment,
+  config, secrets, DB, logs), restores your pre-install `syslog-ng.conf`, and
+  reverts Postfix. Your received-log archive and OS packages are kept unless you
+  add `--purge-archive` / `--purge-packages` / `--all`. Use `-y` to run unattended.
