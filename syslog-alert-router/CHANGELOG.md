@@ -4,6 +4,21 @@ All notable changes to `syslog-alert-router.sh` are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [3.8.1] - 2026-12-01
+### Changed
+- **`uninstall` now removes all traces by default.** Previously it kept config,
+  secrets, DB, logs, and the managed `syslog-ng.conf`. It now removes the code,
+  web GUI service, cron jobs, syslog-ng fragment, config (`/etc/alerts`), secrets,
+  TLS, state DB, and logs; **restores** your pre-install `syslog-ng.conf` from the
+  newest backup (or removes the managed one if none exists); and **reverts the
+  Postfix parameters** this tool set, removing `sasl_passwd`.
+  - Two irreversible/shared things are opt-in, not done by default: the
+    **received-log archive** (`--purge-archive`, with a typed `DELETE` confirm) and
+    **OS packages** (`--purge-packages`). `--all` does both; `--keep-config` keeps
+    `/etc/alerts`; `-y/--yes` runs unattended. The interactive menu asks for each.
+  - `rm -rf` is guarded against `/`, system directories, and shallow paths; the
+    summary prints exactly what was kept and how to remove it.
+
 ## [3.8.0] - 2026-12-01
 ### Added
 - **Web GUI: Logs screen** to view the syslog the appliance has **received**,
