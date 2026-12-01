@@ -4,6 +4,17 @@ All notable changes to `syslog-alert-router.sh` are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [3.7.1] - 2026-12-01
+### Fixed
+- **Web GUI: adding relays (and saving rules/groups/tools forms) did nothing.**
+  Form `<input>` ids are hyphenated (`rl-name`), but the JS read them as
+  underscore globals (`rl_name`), which don't exist — so every submit handler
+  threw a ReferenceError and failed silently. Replaced id-named-global access
+  with explicit `getElementById` helpers across all forms, added
+  required-field guards and visible error toasts, and stopped chaining a regen
+  after a failed save. Verified by executing the handlers against a stubbed DOM
+  and by a live add through the HTTP API.
+
 ## [3.7.0] - 2026-11-30
 ### Added
 - **Web GUI** (`alert-webui.py`, embedded in the script) with **full parity**
