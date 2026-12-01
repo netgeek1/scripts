@@ -31,7 +31,7 @@
 #   /etc/cron.d/alert-sweeper
 #
 set -euo pipefail
-VERSION="3.7.2"
+VERSION="3.8.0"
 
 ORIG_ARGV=("$@")
 SELF="$(readlink -f "$0" 2>/dev/null || echo "$0")"
@@ -440,7 +440,7 @@ try:
 except ImportError:  # surfaced with a clear message by callers
     yaml = None
 
-__version__ = "3.7.2"
+__version__ = "3.8.0"
 
 CONFIG_DIR = os.environ.get("ALERT_CONFIG_DIR", "/etc/alerts/config")
 TEMPLATE_DIR = os.environ.get("ALERT_TEMPLATE_DIR", "/etc/alerts/templates")
@@ -1828,6 +1828,7 @@ Modes:
     alert-webui.py --hash-password read one line from stdin, print the hash
 """
 import base64
+import gzip
 import hashlib
 import hmac
 import json
@@ -1839,13 +1840,14 @@ import subprocess
 import sys
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import urlparse, parse_qs
 
 try:
     import yaml
 except ImportError:
     yaml = None
 
-__version__ = "3.7.2"
+__version__ = "3.8.0"
 
 CONFIG_DIR = os.environ.get("ALERT_CONFIG_DIR", "/etc/alerts/config")
 SECRETS_DIR = os.environ.get("ALERT_SECRETS_DIR", "/etc/alerts/secrets")
@@ -1943,6 +1945,175 @@ def read_config():
         "groups": recips.get("groups") or {},
         "relays": (relays.get("relays") or {"order": [], "defs": {}}),
     }
+
+
+# --------------------------------------------------------------------------- #
+# received-log archive browsing (read-only, bounded, no shell)
+# --------------------------------------------------------------------------- #
+_TOKENMAP = {
+    "$YEAR": ("year", r"\d{4}"), "$R_YEAR": ("year", r"\d{4}"),
+    "$MONTH": ("month", r"\d{2}"), "$R_MONTH": ("month", r"\d{2}"),
+    "$DAY": ("day", r"\d{2}"), "$R_DAY": ("day", r"\d{2}"),
+    "$HOUR": ("hour", r"\d{2}"), "$R_HOUR": ("hour", r"\d{2}"),
+    "$HOST": ("host", r"[^/]+"),
+}
+_TOKEN_RE = re.compile(r"(\$R_YEAR|\$R_MONTH|\$R_DAY|\$R_HOUR|\$YEAR|\$MONTH|\$DAY|\$HOUR|\$HOST)")
+
+MAX_INDEX_FILES = 8000
+VIEW_MAX_BYTES = 512 * 1024
+VIEW_MAX_LINES = 3000
+
+
+def archive_root():
+    r = read_config()["settings"].get("archive_root") or "/logs"
+    return os.path.realpath(str(r).rstrip("/") or "/")
+
+
+def archive_subpath():
+    return read_config()["settings"].get("archive_subpath") \
+        or "$YEAR/$MONTH/$DAY/$HOST/$HOUR-syslog.log"
+
+
+def _subpath_regex(subpath):
+    """Turn an archive_subpath template into a regex with named groups so a
+    discovered file path yields host/year/month/day/hour whatever the layout."""
+    out, seen = [], set()
+    for part in _TOKEN_RE.split(subpath):
+        if part in _TOKENMAP:
+            grp, pat = _TOKENMAP[part]
+            if grp in seen:
+                out.append("(?:%s)" % pat)            # avoid duplicate group name
+            else:
+                seen.add(grp)
+                out.append("(?P<%s>%s)" % (grp, pat))
+        else:
+            out.append(re.escape(part))
+    return re.compile("^" + "".join(out) + r"(?P<gz>\.gz)?$")
+
+
+def _safe_archive_path(rel):
+    """Resolve a client-supplied relative path safely under archive_root."""
+    root = archive_root()
+    cand = os.path.realpath(os.path.join(root, rel.lstrip("/")))
+    if cand != root and not cand.startswith(root + os.sep):
+        return None
+    return cand if os.path.isfile(cand) else None
+
+
+def _iter_archive(root):
+    """Yield (relpath, match) for files under root matching the subpath."""
+    rx = _subpath_regex(archive_subpath())
+    n = 0
+    for dirpath, dirs, files in os.walk(root):
+        dirs.sort(reverse=True)                       # newest date dirs first-ish
+        for fn in files:
+            full = os.path.join(dirpath, fn)
+            rel = os.path.relpath(full, root)
+            m = rx.match(rel)
+            if not m:
+                continue
+            yield rel, m
+            n += 1
+            if n >= MAX_INDEX_FILES:
+                return
+
+
+def scan_index():
+    root = archive_root()
+    if not os.path.isdir(root):
+        return {"root": root, "ok": False, "err": "archive root not found", "tree": {}}
+    tree = {}
+    count = 0
+    for rel, m in _iter_archive(root):
+        g = m.groupdict()
+        host = g.get("host") or "(unknown)"
+        date = "-".join(x for x in (g.get("year"), g.get("month"), g.get("day")) if x) or "(nodate)"
+        label = (g.get("hour") + ":00") if g.get("hour") else os.path.basename(rel)
+        try:
+            sz = os.path.getsize(os.path.join(root, rel))
+        except OSError:
+            sz = 0
+        tree.setdefault(host, {}).setdefault(date, []).append(
+            {"label": label, "path": rel, "size": sz, "gz": bool(g.get("gz"))})
+        count += 1
+    for host in tree:
+        for date in tree[host]:
+            tree[host][date].sort(key=lambda e: e["label"])
+    return {"root": root, "ok": True, "files": count,
+            "truncated": count >= MAX_INDEX_FILES, "tree": tree}
+
+
+def read_archive_file(rel, n=VIEW_MAX_LINES):
+    path = _safe_archive_path(rel)
+    if not path:
+        return {"ok": False, "err": "not found or outside archive"}
+    try:
+        if path.endswith(".gz"):
+            with gzip.open(path, "rb") as f:
+                data = f.read(VIEW_MAX_BYTES * 8)
+        else:
+            with open(path, "rb") as f:
+                try:
+                    f.seek(-VIEW_MAX_BYTES, os.SEEK_END)
+                except OSError:
+                    f.seek(0)
+                data = f.read()
+        lines = data.decode("utf-8", "replace").splitlines()[-n:]
+        return {"ok": True, "path": rel, "lines": lines}
+    except Exception as e:
+        return {"ok": False, "err": "%s: %s" % (type(e).__name__, e)}
+
+
+def newest_received(n=120):
+    root = archive_root()
+    if not os.path.isdir(root):
+        return {"ok": False, "err": "archive root not found", "lines": []}
+    best, best_m = None, -1
+    for rel, _m in _iter_archive(root):
+        full = os.path.join(root, rel)
+        try:
+            mt = os.path.getmtime(full)
+        except OSError:
+            continue
+        if mt > best_m:
+            best_m, best = mt, rel
+    if not best:
+        return {"ok": True, "path": None, "lines": []}
+    r = read_archive_file(best, n)
+    r["path"] = best
+    return r
+
+
+def search_archive(q, host=None, days=14, limit=500, max_files=600):
+    root = archive_root()
+    if not q or not os.path.isdir(root):
+        return {"ok": False, "err": "empty query or no archive", "hits": []}
+    try:
+        rx = re.compile(q, re.IGNORECASE)
+    except re.error:
+        rx = None
+    ql = q.lower()
+    files = []
+    for rel, m in _iter_archive(root):
+        g = m.groupdict()
+        if host and g.get("host") != host:
+            continue
+        files.append((os.path.getmtime(os.path.join(root, rel)) if os.path.exists(os.path.join(root, rel)) else 0,
+                      rel, g))
+    files.sort(reverse=True)
+    files = files[:max_files]
+    hits = []
+    for _mt, rel, g in files:
+        r = read_archive_file(rel, VIEW_MAX_LINES)
+        if not r.get("ok"):
+            continue
+        for ln in r["lines"]:
+            ok = rx.search(ln) if rx else (ql in ln.lower())
+            if ok:
+                hits.append({"host": g.get("host"), "path": rel, "line": ln})
+                if len(hits) >= limit:
+                    return {"ok": True, "hits": hits, "truncated": True}
+    return {"ok": True, "hits": hits, "truncated": False}
 
 
 def run(cmd, timeout=120, stdin=None):
@@ -2184,6 +2355,26 @@ class Handler(BaseHTTPRequestHandler):
                 "status": (st.get("out", "") + st.get("err", "")),
                 "recent": tail(os.path.join(LOG_DIR, "dispatcher.log"), 80),
             })
+        q = parse_qs(urlparse(self.path).query)
+        q1 = lambda k, d="": (q.get(k, [d])[0])
+        if path == "/api/logs/index":
+            return self._json(scan_index())
+        if path == "/api/logs/view":
+            return self._json(read_archive_file(q1("path"), int(q1("n", "2000") or 2000)))
+        if path == "/api/logs/tail":
+            src = q1("source", "received")
+            if src == "alert":
+                return self._json({"ok": True, "path": "dispatcher.log",
+                                   "lines": tail(os.path.join(LOG_DIR, "dispatcher.log"),
+                                                 int(q1("n", "150") or 150))})
+            if src == "sweeper":
+                return self._json({"ok": True, "path": "sweeper.log",
+                                   "lines": tail(os.path.join(LOG_DIR, "sweeper.log"),
+                                                 int(q1("n", "150") or 150))})
+            return self._json(newest_received(int(q1("n", "150") or 150)))
+        if path == "/api/logs/search":
+            return self._json(search_archive(q1("q"), host=(q1("host") or None),
+                                             limit=int(q1("limit", "500") or 500)))
         return self._json({"ok": False, "err": "not found"}, 404)
 
     def do_POST(self):
@@ -2319,6 +2510,27 @@ display:none;max-width:90%;box-shadow:0 4px 16px rgba(0,0,0,.3)}
  <section id="s-relays"><h2>Relays</h2><div id="relays"></div>
    <div class="card"><b>Add relay</b><div id="relayform"></div></div></section>
  <section id="s-archive"><h2>Archive &amp; settings</h2><div id="archive"></div></section>
+ <section id="s-logs"><h2>Received logs</h2>
+   <div class="card">
+     <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:end">
+       <div><label>Source</label><select id="lg-src" onchange="logSrcChange()">
+         <option value="received">Received syslog (archive)</option>
+         <option value="alert">Alert log (dispatcher)</option>
+         <option value="sweeper">Sweeper log</option></select></div>
+       <div id="lg-hostwrap"><label>Host</label><select id="lg-host" onchange="logHostChange()"></select></div>
+       <div id="lg-datewrap"><label>Date</label><select id="lg-date" onchange="logDateChange()"></select></div>
+       <div id="lg-filewrap"><label>File</label><select id="lg-file"></select></div>
+       <button class="act" onclick="logView()">View</button>
+       <label style="display:flex;align-items:center;gap:4px;margin:0">
+         <input type="checkbox" id="lg-live" style="width:auto" onchange="logLiveToggle()"> live tail</label>
+     </div>
+     <div style="display:flex;gap:8px;margin-top:8px">
+       <input id="lg-q" placeholder="search text or /regex/ across recent received logs"
+         onkeydown="if(event.key=='Enter')logSearch()" style="flex:1">
+       <button class="sec" onclick="logSearch()">Search</button></div>
+     <p class="mut" id="lg-info" style="font-size:12px;margin:6px 0 0"></p>
+   </div>
+   <div class="card"><pre id="lg-out">(choose a source and View, or search)</pre></div></section>
  <section id="s-tools"><h2>Tools</h2>
    <div class="card"><b>Dry-run a rule</b>
      <div class="row"><div><label>Host</label><input id="t-host" value="test-host"></div>
@@ -2341,8 +2553,8 @@ display:none;max-width:90%;box-shadow:0 4px 16px rgba(0,0,0,.3)}
 <div id="toast"></div>
 <script>
 const TABS=[["status","Status"],["rules","Rules"],["recipients","Recipients"],
-["relays","Relays"],["archive","Archive"],["tools","Tools"]];
-let CFG={};
+["relays","Relays"],["archive","Archive"],["logs","Logs"],["tools","Tools"]];
+let CFG={}, LOGIDX=null, LIVETIMER=null;
 const $=s=>document.querySelector(s), esc=s=>(s==null?"":String(s))
  .replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
 // Explicit element access (hyphenated ids are NOT valid JS identifiers / globals).
@@ -2357,7 +2569,8 @@ function nav(){$("#nav").innerHTML=TABS.map(([id,l],i)=>
  `<button class="${i==0?'on':''}" data-t="${id}" onclick="show('${id}')">${l}</button>`).join("");}
 function show(id){document.querySelectorAll("section").forEach(s=>s.classList.remove("on"));
  document.querySelectorAll("nav button").forEach(b=>b.classList.toggle("on",b.dataset.t==id));
- $("#s-"+id).classList.add("on");}
+ $("#s-"+id).classList.add("on");
+ if(id!="logs")logLiveStop(); if(id=="logs"&&!LOGIDX)logInit();}
 async function api(path,body){const r=await fetch("/api/"+path,{method:body?"POST":"GET",
  headers:body?{"Content-Type":"application/json","X-Alert-UI":"1"}:{},
  body:body?JSON.stringify(body):undefined});
@@ -2512,6 +2725,52 @@ async function doTest(){await act('test',{host:gV('t-host'),program:gV('t-prog')
 async function doMailtest(){if(!gV('mt-to')){toast("recipient required");return;}
  await act('mailtest',{to:gV('mt-to'),relay:gV('mt-relay')});}
 async function action(c){await act('action',{cmd:c});if(c!='install')loadAll();}
+// ---- Logs tab ----
+function logSrcChange(){const archive=gV('lg-src')=='received';
+ ['lg-hostwrap','lg-datewrap','lg-filewrap'].forEach(w=>{const e=gE(w);if(e)e.style.display=archive?'':'none';});
+ logLiveStop();sC('lg-live',false);}
+async function logInit(){gE('lg-out').textContent="loading archive index...";
+ LOGIDX=await api('logs/index');
+ const sel=gE('lg-host');if(!sel)return;
+ if(!LOGIDX.ok){gE('lg-out').textContent=LOGIDX.err||"archive unavailable";gE('lg-info').textContent="";return;}
+ const hosts=Object.keys(LOGIDX.tree).sort();
+ sel.innerHTML=hosts.map(h=>`<option>${esc(h)}</option>`).join("")||"<option>(none)</option>";
+ if(hosts.length)sel.value=hosts[0];
+ gE('lg-info').textContent=`${hosts.length} host(s), ${LOGIDX.files} file(s) under ${esc(LOGIDX.root)}`
+  +(LOGIDX.truncated?" (index truncated)":"");
+ logHostChange();gE('lg-out').textContent="(choose host/date then View, or search)";}
+function logHostChange(){const h=gV('lg-host'),dsel=gE('lg-date');if(!LOGIDX||!dsel)return;
+ const dates=Object.keys((LOGIDX.tree[h]||{})).sort().reverse();
+ dsel.innerHTML=dates.map(d=>`<option>${esc(d)}</option>`).join("")||"<option>(none)</option>";
+ if(dates.length)dsel.value=dates[0];
+ logDateChange();}
+function logDateChange(){const h=gV('lg-host'),d=gV('lg-date'),fsel=gE('lg-file');if(!LOGIDX||!fsel)return;
+ const files=((LOGIDX.tree[h]||{})[d]||[]);
+ fsel.innerHTML=files.map(f=>`<option value="${esc(f.path)}">${esc(f.label)}${f.gz?" (gz)":""} · ${(f.size/1024).toFixed(0)}k</option>`).join("")||"<option value=''>(none)</option>";
+ if(files.length)fsel.value=files[files.length-1].path;}
+async function logView(){logLiveStop();sC('lg-live',false);
+ const src=gV('lg-src');const out=gE('lg-out');out.textContent="loading...";
+ let r;
+ if(src!='received'){r=await api('logs/tail?source='+src+'&n=400');}
+ else{const p=gV('lg-file');if(!p){out.textContent="(no file selected)";return;}
+   r=await api('logs/view?path='+encodeURIComponent(p)+'&n=3000');}
+ if(r.ok===false){out.textContent=r.err||"failed";return;}
+ out.textContent=(r.lines||[]).join("\n")||"(empty)";out.scrollTop=out.scrollHeight;}
+async function logSearch(){logLiveStop();sC('lg-live',false);
+ const q=gV('lg-q');if(!q){toast("enter a search term");return;}
+ const host=gV('lg-src')=='received'?gV('lg-host'):'';
+ const out=gE('lg-out');out.textContent="searching...";
+ const r=await api('logs/search?q='+encodeURIComponent(q)+(host?'&host='+encodeURIComponent(host):''));
+ if(r.ok===false){out.textContent=r.err||"failed";return;}
+ out.textContent=(r.hits||[]).map(h=>`[${esc(h.host||'?')}] ${esc(h.line)}`).join("\n")
+  ||"(no matches in recent received logs)";
+ gE('lg-info').textContent=`${(r.hits||[]).length} match(es)`+(r.truncated?" (capped)":"");}
+function logLiveToggle(){gC('lg-live')?logLiveStart():logLiveStop();}
+function logLiveStart(){logLiveStop();const src=gV('lg-src');
+ const pull=async()=>{const r=await api('logs/tail?source='+src+'&n=200');
+   if(r&&r.ok!==false){const o=gE('lg-out');o.textContent=(r.lines||[]).join("\n")||"(waiting for data)";o.scrollTop=o.scrollHeight;}};
+ pull();LIVETIMER=setInterval(pull,3000);}
+function logLiveStop(){if(LIVETIMER){clearInterval(LIVETIMER);LIVETIMER=null;}}
 nav();loadAll();
 </script></body></html>
 """
