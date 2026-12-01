@@ -1,7 +1,8 @@
-# syslog-alert-router — Quickstart (v3, dedicated appliance)
+# syslog-alert-router — Quickstart (dedicated appliance)
 
 For a clean Ubuntu 24.04 box that will do nothing but receive syslog and send
-alerts. The script owns syslog-ng on this host.
+alerts (email **and** push/webhook). The script owns syslog-ng and Postfix on
+this host.
 
 ## 1. Install
 
@@ -10,79 +11,105 @@ chmod +x syslog-alert-router.sh
 sudo ./syslog-alert-router.sh install
 ```
 
-This installs prerequisites (syslog-ng-core, python3-yaml, cron, openssl,
-ca-certificates, msmtp), writes a managed `/etc/syslog-ng/syslog-ng.conf` with
+Installs prerequisites (syslog-ng-core, python3-yaml, cron, openssl,
+ca-certificates, postfix), writes a managed `/etc/syslog-ng/syslog-ng.conf` with
 listeners on **UDP/TCP 514** and **TLS 6514** (self-signed cert auto-generated in
-`/etc/alerts/tls`) plus local logging, deploys the pipeline, and starts syslog-ng.
-
-Check it:
-
-```bash
-./syslog-alert-router.sh status     # expect library: 3.0.0 (current), listeners, mailer
-```
-
-## 2. Configure mail (msmtp smarthost)
-
-Either set it under `settings:` in `/etc/alerts/config/alerts.yaml`:
-
-```yaml
-  smarthost: smtp.dreamhost.com
-  smarthost_port: 587
-  smarthost_tls: true
-  smarthost_user: alerts@geektech.us     # omit for an unauthenticated relay
-```
-
-then store the password (0600) and apply:
+`/etc/alerts/tls`) plus local logging, archives everything received under
+`/logs/$YEAR/$MONTH/$DAY/$HOST/$HOUR-syslog.log` (with daily symlinks +
+compression + 90-day retention), brings up Postfix as an SMTP relay on **:25** for
+RFC 1918 clients, deploys the pipeline, and starts syslog-ng.
 
 ```bash
-sudo ./syslog-alert-router.sh setup-mta   # prompts for the password if a user is set
-./syslog-alert-router.sh mailtest you@example.com
+./syslog-alert-router.sh status      # listeners, mailer, smarthost, web GUI, library version
 ```
 
-…or do it inline: `sudo ./syslog-alert-router.sh setup-mta --relay smtp.dreamhost.com:587 --relay-tls`.
+## 2. Set the relay / smarthost (and optional push)
+
+Outbound mail goes through the **first SMTP relay in the order**. Add it:
+
+```bash
+sudo ./syslog-alert-router.sh relays
+#  a) add relay  -> smtp, host smtp.dreamhost.com, port 587, starttls, auth, user; set password
+#  o) set order  -> put your SMTP relay FIRST (becomes the default + smarthost)
+```
+
+For **push/webhook** (ntfy, Discord, Slack, Teams, generic webhook), add an
+`apprise` relay and list it alongside email on a rule or in the order:
+
+```bash
+#  a) add relay  -> transport apprise -> URL e.g.  ntfy://ntfy.certifiedgeeks.net/alerts
+```
+
+Test either path:
+
+```bash
+./syslog-alert-router.sh mailtest you@example.com            # email
+./syslog-alert-router.sh mailtest --relay ntfy anything      # push via the 'ntfy' relay
+```
 
 ## 3. Define alerts and recipients
 
 ```bash
-sudo ./syslog-alert-router.sh rules     # add/edit alerts; set recipients + relay per alert
-sudo ./syslog-alert-router.sh relays    # optional: additional SMTP relays + failover
+sudo ./syslog-alert-router.sh rules      # add/edit alerts; recipients, relay(s), filters per rule
 ```
 
-Per alert you set its own recipient group(s) and its own relay/failover chain.
-The editor warns if a regex matches every line (e.g. a stray leading `|`).
+Per rule you set recipient group(s), relay/failover chain (`relays: [email, ntfy]`
+to hit both), and optional filters: `host`/`host_exclude` and
+`program`/`program_exclude` (regex include/exclude on the sending host/program).
 
 ## 4. Point your gear at the box
 
-Send syslog from FortiGate / pfSense / Ubiquiti to this box's IP:
-- Plain: UDP or TCP **514**
-- Encrypted: TLS **6514** (senders that verify certs need to trust the cert in
-  `/etc/alerts/tls/cert.pem`, or replace it with a CA-signed pair)
-
-Watch it work:
+- Syslog: UDP/TCP **514**, or TLS **6514** (trust `/etc/alerts/tls/cert.pem` or
+  swap in a CA-signed pair).
+- Email from LAN devices: SMTP **25** (RFC 1918 only) — relayed out via your smarthost.
 
 ```bash
 tail -f /var/log/alerts/dispatcher.log
-ls /var/log/remote/                      # per-host archive of everything received
+ls /logs/                                # date-hierarchy archive of everything received
 ```
+
+## 5. Web GUI (optional)
+
+Manage everything from a browser instead of the menu:
+
+```bash
+sudo ./syslog-alert-router.sh webui config     # set bind/port/auth/TLS, enable it
+#   bind 0.0.0.0 to reach it from the LAN
+#   auth: 'basic' prompts for a username/password (stored hashed, 0600)
+#   TLS:  point at /etc/alerts/tls or your wildcard cert
+sudo ./syslog-alert-router.sh webui password   # (re)set the login password
+sudo ./syslog-alert-router.sh webui enable      # start + enable the service
+```
+
+Then open `http://<box>:8750/` (or `https://` if you enabled TLS). The GUI has
+full parity with the text menu: Status/recent alerts, Rules, Recipients, Relays
+(incl. apprise), Archive settings, and Tools (dry-run, test email, validate,
+regen, sweep, install). It runs as a systemd unit (`alert-webui.service`).
+
+> It edits privileged config and can reload syslog-ng, so don't expose it
+> unauthenticated on an untrusted network — use `basic` auth (and TLS) for anything
+> beyond a trusted segment.
 
 ## Day-to-day
 
 | Task | Command |
 |---|---|
-| Change alerts/recipients | `rules` (auto-regens) |
+| Edit alerts/recipients/relays | `rules`, `relays` (or the web GUI) |
 | Change listeners (ports/toggles) | edit `alerts.yaml` settings, then `install` |
+| Configure archive/retention | menu option 9, or web GUI → Archive |
 | Rebuild config + reload | `regen` |
-| Test mail path | `mailtest [--relay NAME] addr` |
+| Test mail/push path | `mailtest [--relay NAME] addr` |
 | Dry-run a log line | `test "<message>" [program]` |
 | Force escalation/digest pass | `sweep` |
+| Manage the web GUI | `webui {enable\|disable\|password\|config\|status}` |
 | State of everything | `status` |
 
 ## Notes
 
-- Changing a **regex** or **listener** needs `regen`/`install`; changing
-  recipients/severity/relay/template is picked up live by the dispatcher.
-- After editing the dispatcher/library code, `install` restarts syslog-ng so the
-  new code loads; `status` flags a stale library.
-- `uninstall` removes code/fragment/cron but leaves your managed `syslog-ng.conf`
-  in place (so logging keeps working) and keeps config/secrets/DB. To fully
-  revert syslog-ng, restore a `/etc/syslog-ng/syslog-ng.conf.bak.*`.
+- Changing a **regex** or **listener** needs `regen`/`install`; recipients,
+  severity, relay, template, match-mode, and rule order are picked up live by the
+  dispatcher.
+- Push/webhook needs the `apprise` library — the installer pulls it in
+  automatically when an apprise relay is configured.
+- `uninstall` removes code/fragment/cron and the web GUI service but leaves your
+  managed `syslog-ng.conf`, config, secrets, and DB in place.
