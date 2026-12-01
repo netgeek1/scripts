@@ -4,6 +4,20 @@ All notable changes to `syslog-alert-router.sh` are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [3.8.2] - 2026-12-01
+### Fixed
+- **Uninstall left syslog-ng still "managed" and did not purge packages.**
+  - syslog-ng restore picked the *newest* `.bak.*`, but every install backs up the
+    live config first, so newer backups are our own managed copies — uninstall was
+    reinstating a managed config (listeners still active). It now restores the
+    *oldest backup without our marker* (the genuine pre-install original), or
+    removes the managed config if there is no pristine one.
+  - Package purge ran as a single `apt-get purge a b c`; one unknown name (e.g.
+    `python3-apprise` when apprise was pip-installed) aborted the whole command,
+    leaving postfix and syslog-ng installed. It now purges each package
+    individually, only if `dpkg` shows it installed, pip-uninstalls apprise when
+    present, and warns if anything is still installed afterward.
+
 ## [3.8.1] - 2026-12-01
 ### Changed
 - **`uninstall` now removes all traces by default.** Previously it kept config,
