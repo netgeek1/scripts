@@ -4,6 +4,23 @@ All notable changes to `syslog-alert-router.sh` are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [3.7.0] - 2026-11-30
+### Added
+- **Web GUI** (`alert-webui.py`, embedded in the script) with **full parity**
+  with the text menu: status + recent alerts, alert rules (CRUD, reorder,
+  match-mode, host/program filters), recipient groups, relays (incl. apprise),
+  archive/retention settings, and tools (dry-run, test email, validate, regen,
+  sweep, install). Stdlib only; edits the same YAML through the same CLIs.
+  - Runs as a systemd unit (`alert-webui.service`). Manage with
+    `syslog-alert-router.sh webui {enable|disable|password|config|status}` or
+    menu option `w`. Config in `/etc/alerts/config/webui.yaml`.
+  - **All three access modes**: LAN-open, HTTP Basic auth, or Basic auth over
+    TLS (self-signed or wildcard cert). Passwords hashed with PBKDF2 in a 0600
+    file; refuses to start with `auth: basic` and no password. POSTs require a
+    CSRF header; the API never invokes a shell.
+  - Install now also copies the CLI to `/usr/local/sbin/syslog-alert-router` so
+    the GUI/service can run privileged actions (regen/install).
+
 ## [3.6.0] - 2026-11-30
 ### Added
 - **`apprise` relay transport** — alerts can now be delivered as push/webhook
