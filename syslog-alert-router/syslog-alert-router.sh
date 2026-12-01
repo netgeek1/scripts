@@ -31,7 +31,7 @@
 #   /etc/cron.d/alert-sweeper
 #
 set -euo pipefail
-VERSION="3.8.1"
+VERSION="3.8.2"
 
 ORIG_ARGV=("$@")
 SELF="$(readlink -f "$0" 2>/dev/null || echo "$0")"
@@ -443,7 +443,7 @@ try:
 except ImportError:  # surfaced with a clear message by callers
     yaml = None
 
-__version__ = "3.8.1"
+__version__ = "3.8.2"
 
 CONFIG_DIR = os.environ.get("ALERT_CONFIG_DIR", "/etc/alerts/config")
 TEMPLATE_DIR = os.environ.get("ALERT_TEMPLATE_DIR", "/etc/alerts/templates")
@@ -1850,7 +1850,7 @@ try:
 except ImportError:
     yaml = None
 
-__version__ = "3.8.1"
+__version__ = "3.8.2"
 
 CONFIG_DIR = os.environ.get("ALERT_CONFIG_DIR", "/etc/alerts/config")
 SECRETS_DIR = os.environ.get("ALERT_SECRETS_DIR", "/etc/alerts/secrets")
@@ -4092,17 +4092,22 @@ cmd_uninstall() {
   rmdir --ignore-fail-on-non-empty "$LIBDIR" 2>/dev/null || true
   command -v systemctl >/dev/null 2>&1 && systemctl daemon-reload >/dev/null 2>&1 || true
 
-  # 3) syslog-ng: restore newest pre-install backup if present, else remove our managed conf
-  local restored=0 b
-  b="$(ls -1t "${SYSLOGNG_CONF}".bak.* 2>/dev/null | head -1 || true)"
-  if [ -n "$b" ]; then
-    cp -a -- "$b" "$SYSLOGNG_CONF"; restored=1
-    info "Restored $SYSLOGNG_CONF from $b"
+  # 3) syslog-ng: restore the OLDEST backup that is NOT one of our managed configs
+  #    (that's the genuine pre-install original). Every install backs up the live
+  #    config first, so newer backups are our own managed copies -- never restore
+  #    those. If no pristine original exists, remove our managed config entirely.
+  local restored=0 b orig=""
+  for b in $(ls -1tr "${SYSLOGNG_CONF}".bak.* 2>/dev/null); do
+    if ! grep -q 'Managed by syslog-alert-router' "$b" 2>/dev/null; then orig="$b"; break; fi
+  done
+  if [ -n "$orig" ]; then
+    cp -a -- "$orig" "$SYSLOGNG_CONF"; restored=1
+    info "Restored original $SYSLOGNG_CONF from $orig"
   else
     rm -f -- "$SYSLOGNG_CONF"
-    warn "No pre-install backup of $SYSLOGNG_CONF found; removed our managed copy."
+    warn "No pristine pre-install $SYSLOGNG_CONF backup found; removed our managed copy."
   fi
-  if command -v systemctl >/dev/null 2>&1; then
+  if command -v systemctl >/dev/null 2>&1 && [ "$purge_packages" != 1 ]; then
     if [ "$restored" = 1 ]; then systemctl restart syslog-ng >/dev/null 2>&1 \
         || warn "syslog-ng restart failed; check: journalctl -xeu syslog-ng"
     else systemctl stop syslog-ng >/dev/null 2>&1 || true; fi
@@ -4135,15 +4140,35 @@ cmd_uninstall() {
     _safe_rmtree "$aroot" shallow-ok && info "Archive deleted." || warn "Archive not deleted (guard)."
   fi
 
-  # 8) optional: packages
+  # 8) optional: packages. Purge each INDIVIDUALLY and only if actually installed,
+  #    so one unknown/absent name can't abort the whole removal (the old bug).
   if [ "$purge_packages" = 1 ]; then
+    command -v systemctl >/dev/null 2>&1 && systemctl stop syslog-ng postfix >/dev/null 2>&1 || true
     if command -v apt-get >/dev/null 2>&1; then
-      warn "Purging packages: syslog-ng-core postfix python3-apprise"
-      DEBIAN_FRONTEND=noninteractive apt-get purge -y syslog-ng-core syslog-ng postfix python3-apprise >/dev/null 2>&1 || true
+      local p
+      for p in syslog-ng syslog-ng-core postfix python3-apprise; do
+        if dpkg -l "$p" 2>/dev/null | grep -q '^ii'; then
+          if DEBIAN_FRONTEND=noninteractive apt-get purge -y "$p" >/dev/null 2>&1; then
+            info "purged $p"
+          else
+            warn "apt purge failed for $p"
+          fi
+        fi
+      done
       DEBIAN_FRONTEND=noninteractive apt-get autoremove -y >/dev/null 2>&1 || true
     else
-      warn "No apt-get; remove packages manually (syslog-ng, postfix, python3-apprise)."
+      warn "No apt-get; remove packages manually."
     fi
+    # Apprise is often pip-installed (apt may lack it) -- remove that copy too.
+    if python3 -c 'import apprise' >/dev/null 2>&1; then
+      python3 -m pip uninstall -y apprise >/dev/null 2>&1 \
+        && info "pip-uninstalled apprise" \
+        || warn "apprise still importable; remove with: pip uninstall apprise"
+    fi
+    # Report anything still present so the result is honest.
+    for p in syslog-ng-core postfix; do
+      dpkg -l "$p" 2>/dev/null | grep -q '^ii' && warn "$p is STILL installed (purge did not complete)"
+    done
   fi
 
   echo
@@ -4151,8 +4176,13 @@ cmd_uninstall() {
   [ "$keep_config" = 1 ] && echo "  kept: $CFGDIR (config/secrets)"
   [ "$purge_archive" != 1 ] && echo "  kept: received-log archive at $aroot  (remove with: rm -rf $aroot)"
   [ "$purge_packages" != 1 ] && echo "  kept: OS packages  (remove with: apt-get purge syslog-ng-core postfix python3-apprise)"
-  [ "$restored" = 1 ] && echo "  syslog-ng: restored your pre-install config" \
-                      || echo "  syslog-ng: stopped (our managed config removed)"
+  if [ "$purge_packages" = 1 ]; then
+    echo "  syslog-ng/postfix: package removal attempted (see any warnings above)"
+  elif [ "$restored" = 1 ]; then
+    echo "  syslog-ng: restored your pre-install config"
+  else
+    echo "  syslog-ng: stopped (our managed config removed)"
+  fi
 }
 
 usage() {
