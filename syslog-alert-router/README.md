@@ -77,6 +77,7 @@ Running the script with no arguments prints current status, then this menu:
 | **8) Configure mail relay (Postfix/smarthost)** | (Re)configures Postfix from `settings` plus the default relay: listener on :25 for RFC 1918, smarthost = first SMTP relay, TLS and SASL credentials from that relay. |
 | **9) Configure log archive + retention** | Interactive submenu to set the archive root, subpath, line template, perms, today/yesterday symlinks, gzip/delete retention, and headerless facility/priority. Applies via regen on exit. |
 | **10) Run sweep now** | Runs the escalation/digest/prune pass immediately instead of waiting for the 5-minute cron. Sends any due escalations and digests. |
+| **w) Web GUI (configure/enable)** | Configure and enable the browser GUI: bind/port, auth (none/basic), TLS, password; starts the `alert-webui.service` systemd unit. See the Web GUI section. |
 | **u) Uninstall** | Removes the code, the alert fragment, and the cron job. Keeps config, secrets, the SQLite database, and the managed `syslog-ng.conf` (so logging keeps working). |
 | **q) Quit** | Exit the menu. |
 
@@ -294,6 +295,36 @@ default 90).
 
 ---
 
+## Web GUI (optional)
+
+A self-contained web interface (stdlib only, no framework) that manages
+everything the text menu does: status + recent alerts, alert rules (full CRUD,
+reorder, match-mode, host/program filters), recipient groups, relays (incl.
+apprise), archive/retention settings, and tools (dry-run, test email, validate,
+regenerate, sweep, install). It runs as a systemd unit (`alert-webui.service`)
+and edits the same YAML through the same CLIs, so GUI and CLI stay in sync.
+
+```bash
+sudo ./syslog-alert-router.sh webui config     # interactive: bind/port/auth/TLS/enable
+sudo ./syslog-alert-router.sh webui password   # set/reset the login password
+sudo ./syslog-alert-router.sh webui enable|disable|status
+```
+
+Config lives in `/etc/alerts/config/webui.yaml`:
+
+| Key | Meaning |
+|---|---|
+| `enabled` | start the service on install and now |
+| `bind` / `port` | listen address (default `127.0.0.1:8750`; use `0.0.0.0` for LAN) |
+| `auth` | `none` or `basic` (HTTP Basic; password hashed with PBKDF2 in a 0600 file) |
+| `tls` + `tls_cert`/`tls_key` | serve HTTPS (self-signed `/etc/alerts/tls` pair, or your wildcard cert) |
+
+All three access modes are configurable: open on LAN, Basic auth over HTTP, or
+Basic auth over HTTPS. Because the service runs as root (it edits `/etc/alerts`
+and can reload syslog-ng), it defaults to `127.0.0.1` with no auth; **enable
+`basic` + TLS before exposing it beyond a trusted segment.** POSTs require a
+custom header (simple CSRF guard) and the API never runs a shell.
+
 ## Command-line interface (for scripting)
 
 The menu is the primary interface, but every action has a subcommand:
@@ -312,6 +343,7 @@ syslog-alert-router.sh [command] [options]
   test "<msg>" [program]    Dry-run a rule (no send)
   check                     Validate the YAML config
   sweep                     Run escalation/digest/prune once
+  webui {enable|disable|password|config|status}   Manage the web GUI service
   uninstall                 Remove code + fragment + cron (keeps config/secrets/DB)
   version | help
 ```
