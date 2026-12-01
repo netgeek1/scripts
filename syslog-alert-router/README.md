@@ -300,7 +300,8 @@ default 90).
 A self-contained web interface (stdlib only, no framework) that manages
 everything the text menu does: status + recent alerts, alert rules (full CRUD,
 reorder, match-mode, host/program filters), recipient groups, relays (incl.
-apprise), archive/retention settings, and tools (dry-run, test email, validate,
+apprise, each with a one-click **test** button), archive/retention settings,
+and tools (dry-run, test email, validate,
 regenerate, sweep, install). It runs as a systemd unit (`alert-webui.service`)
 and edits the same YAML through the same CLIs, so GUI and CLI stay in sync.
 
