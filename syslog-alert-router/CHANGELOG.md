@@ -4,6 +4,20 @@ All notable changes to `syslog-alert-router.sh` are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [3.8.0] - 2026-12-01
+### Added
+- **Web GUI: Logs screen** to view the syslog the appliance has **received**,
+  plus the alert/sweeper logs.
+  - **Browse by host / date / hour** — the archive index is built by parsing the
+    configured `archive_subpath`, so it adapts to any layout and reads both plain
+    and gzipped (`.log.gz`) hourly files.
+  - **Live tail** of the newest received file (or the dispatcher/sweeper log),
+    polling every few seconds.
+  - **Search / filter** recent received logs by substring or `/regex/`, optionally
+    scoped to one host.
+  - Read-only and bounded (capped index, tail-only reads); paths are sandboxed to
+    the archive root (no traversal), and nothing shells out.
+
 ## [3.7.2] - 2026-12-01
 ### Added
 - **Web GUI: per-relay Test button.** Each relay row now has a `test` button
