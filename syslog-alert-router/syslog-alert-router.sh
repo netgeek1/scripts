@@ -31,7 +31,7 @@
 #   /etc/cron.d/alert-sweeper
 #
 set -euo pipefail
-VERSION="3.7.1"
+VERSION="3.7.2"
 
 ORIG_ARGV=("$@")
 SELF="$(readlink -f "$0" 2>/dev/null || echo "$0")"
@@ -440,7 +440,7 @@ try:
 except ImportError:  # surfaced with a clear message by callers
     yaml = None
 
-__version__ = "3.7.1"
+__version__ = "3.7.2"
 
 CONFIG_DIR = os.environ.get("ALERT_CONFIG_DIR", "/etc/alerts/config")
 TEMPLATE_DIR = os.environ.get("ALERT_TEMPLATE_DIR", "/etc/alerts/templates")
@@ -1845,7 +1845,7 @@ try:
 except ImportError:
     yaml = None
 
-__version__ = "3.7.1"
+__version__ = "3.7.2"
 
 CONFIG_DIR = os.environ.get("ALERT_CONFIG_DIR", "/etc/alerts/config")
 SECRETS_DIR = os.environ.get("ALERT_SECRETS_DIR", "/etc/alerts/secrets")
@@ -2444,7 +2444,8 @@ function renderRelays(){const r=CFG.relays||{order:[],defs:{}};let h=`<p class=m
   else if(t=="apprise")tgt=((x.urls||[]).map(u=>u.split("://")[0]).join(", "))+" ("+((x.urls||[]).length)+")";
   else tgt=`${esc(x.host)}:${esc(x.port||25)} ${esc(x.security||"none")}${x.auth?" auth":""}`;
   h+=`<tr><td><b>${esc(n)}</b></td><td>${esc(t)}</td><td>${esc(tgt)}</td>
-   <td><button class=sec onclick='relayPass(${JSON.stringify(n)})'>secret</button>
+   <td><button class=sec onclick='testRelay(${JSON.stringify(n)})'>test</button>
+   <button class=sec onclick='relayPass(${JSON.stringify(n)})'>secret</button>
    <button class="sec danger" onclick='delRelay(${JSON.stringify(n)})'>del</button></td></tr>`;});
  h+="</table><label>Failover order</label><input id=rord placeholder='"+esc((r.order||[]).join(", "))+"'>"
   +"<button class=sec onclick=\"act('relay/order',{order:$('#rord').value}).then(loadAll)\">Set order</button>";
@@ -2484,6 +2485,14 @@ async function relayAdd(){const t=gV('rl-tr'),name=gV('rl-name');
    if(gV('rl-pass')){const p=await act('relay/password',{name,secret:gV('rl-pass')});
      if(p.ok===false)return;d.secret_file=p.path;}}
  const r=await act('relay/add',d);if(r.ok!==false)loadAll();}
+async function testRelay(n){const defs=(CFG.relays||{}).defs||{};
+ const t=(defs[n]||{}).transport||"smtp";let to="alert-test@local";
+ if(t!="apprise"){to=prompt('Send a test through relay "'+n+'" to which email address?');
+   if(!to)return;}
+ toast("testing "+n+"...",true);
+ const r=await api("mailtest",{to:to,relay:n});
+ const msg=((r.out||"")+(r.err||"")).trim()||(r.ok?"sent":"failed");
+ $("#out").textContent=msg;toast(msg,r.ok);}
 async function relayPass(n){const s=prompt("New secret/token for relay "+n+" (stored 0600):");
  if(s)await act('relay/password',{name:n,secret:s});}
 async function delRelay(n){if(!confirm("Delete relay "+n+"?"))return;await act('relay/del',{name:n});loadAll();}
