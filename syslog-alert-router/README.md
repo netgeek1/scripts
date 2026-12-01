@@ -78,7 +78,7 @@ Running the script with no arguments prints current status, then this menu:
 | **9) Configure log archive + retention** | Interactive submenu to set the archive root, subpath, line template, perms, today/yesterday symlinks, gzip/delete retention, and headerless facility/priority. Applies via regen on exit. |
 | **10) Run sweep now** | Runs the escalation/digest/prune pass immediately instead of waiting for the 5-minute cron. Sends any due escalations and digests. |
 | **w) Web GUI (configure/enable)** | Configure and enable the browser GUI: bind/port, auth (none/basic), TLS, password; starts the `alert-webui.service` systemd unit. See the Web GUI section. |
-| **u) Uninstall** | Removes the code, the alert fragment, and the cron job. Keeps config, secrets, the SQLite database, and the managed `syslog-ng.conf` (so logging keeps working). |
+| **u) Uninstall** | Removes all traces: code, web GUI service, cron, syslog-ng fragment + managed config (restores your pre-install `syslog-ng.conf`), reverts Postfix, and deletes config/secrets/DB/logs. The received-log archive and OS packages are kept unless you opt in (`--purge-archive` / `--purge-packages` / `--all`). Interactive prompts, or `-y` to run unattended. |
 | **q) Quit** | Exit the menu. |
 
 ### Submenu: Alert rules + recipients (option 2)
