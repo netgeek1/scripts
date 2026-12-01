@@ -31,7 +31,7 @@
 #   /etc/cron.d/alert-sweeper
 #
 set -euo pipefail
-VERSION="3.7.0"
+VERSION="3.7.1"
 
 ORIG_ARGV=("$@")
 SELF="$(readlink -f "$0" 2>/dev/null || echo "$0")"
@@ -440,7 +440,7 @@ try:
 except ImportError:  # surfaced with a clear message by callers
     yaml = None
 
-__version__ = "3.7.0"
+__version__ = "3.7.1"
 
 CONFIG_DIR = os.environ.get("ALERT_CONFIG_DIR", "/etc/alerts/config")
 TEMPLATE_DIR = os.environ.get("ALERT_TEMPLATE_DIR", "/etc/alerts/templates")
@@ -1845,7 +1845,7 @@ try:
 except ImportError:
     yaml = None
 
-__version__ = "3.7.0"
+__version__ = "3.7.1"
 
 CONFIG_DIR = os.environ.get("ALERT_CONFIG_DIR", "/etc/alerts/config")
 SECRETS_DIR = os.environ.get("ALERT_SECRETS_DIR", "/etc/alerts/secrets")
@@ -2345,6 +2345,12 @@ const TABS=[["status","Status"],["rules","Rules"],["recipients","Recipients"],
 let CFG={};
 const $=s=>document.querySelector(s), esc=s=>(s==null?"":String(s))
  .replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+// Explicit element access (hyphenated ids are NOT valid JS identifiers / globals).
+const gE=id=>document.getElementById(id);
+const gV=id=>{const e=gE(id);return e?e.value:"";};
+const gC=id=>{const e=gE(id);return e?e.checked:false;};
+const sV=(id,v)=>{const e=gE(id);if(e)e.value=(v==null?"":v);};
+const sC=(id,v)=>{const e=gE(id);if(e)e.checked=!!v;};
 function toast(m,ok){const t=$("#toast");t.textContent=m;t.className=ok?"ok":"err";
  t.style.display="block";setTimeout(()=>t.style.display="none",ok?2500:6000);}
 function nav(){$("#nav").innerHTML=TABS.map(([id,l],i)=>
@@ -2405,19 +2411,21 @@ function renderRuleForm(){const groups=Object.keys(CFG.groups||{}).join(", ");
    <input type=checkbox id=r-stop style=width:auto> stop after match (match_mode: all)</label>
   <button class=act style=margin-top:8px onclick=ruleSave()>Save rule</button>`;}
 function editRule(n){const x=(CFG.alerts||{})[n]||{};show('rules');
- r_name.value=n;r_regex.value=x.regex||"";r_sev.value=x.severity||"";
- r_rcp.value=x.recipients||"";r_relay.value=x.relay||(x.relays?x.relays.join(","):"");
- r_prog.value=x.program||"";r_progx.value=x.program_exclude||"";
- r_host.value=x.host||"";r_hostx.value=x.host_exclude||"";r_tpl.value=x.template||"";
- r_esc.value=x.escalation_after||"";r_escg.value=x.escalation_group||"";
- r_digest.checked=!!x.digest;r_stop.checked=!!x.stop;
+ sV('r-name',n);sV('r-regex',x.regex);sV('r-sev',x.severity);
+ sV('r-rcp',x.recipients);sV('r-relay',x.relay||(x.relays?x.relays.join(","):""));
+ sV('r-prog',x.program);sV('r-progx',x.program_exclude);
+ sV('r-host',x.host);sV('r-hostx',x.host_exclude);sV('r-tpl',x.template);
+ sV('r-esc',x.escalation_after);sV('r-escg',x.escalation_group);
+ sC('r-digest',x.digest);sC('r-stop',x.stop);
  window.scrollTo(0,document.body.scrollHeight);}
-async function ruleSave(){const d={name:r_name.value,regex:r_regex.value,severity:r_sev.value,
- recipients:r_rcp.value,relay:r_relay.value,program:r_prog.value,program_exclude:r_progx.value,
- host:r_host.value,host_exclude:r_hostx.value,template:r_tpl.value,
- escalation_after:r_esc.value,escalation_group:r_escg.value,
- digest:r_digest.checked,stop:r_stop.checked};
- await act('rule/set',d);await act('action',{cmd:'regen'});loadAll();}
+async function ruleSave(){if(!gV('r-name')){toast("name required");return;}
+ const d={name:gV('r-name'),regex:gV('r-regex'),severity:gV('r-sev'),
+ recipients:gV('r-rcp'),relay:gV('r-relay'),program:gV('r-prog'),program_exclude:gV('r-progx'),
+ host:gV('r-host'),host_exclude:gV('r-hostx'),template:gV('r-tpl'),
+ escalation_after:gV('r-esc'),escalation_group:gV('r-escg'),
+ digest:gC('r-digest'),stop:gC('r-stop')};
+ const r=await act('rule/set',d);if(r.ok===false)return;
+ await act('action',{cmd:'regen'});loadAll();}
 async function delRule(n){if(!confirm("Delete rule "+n+"?"))return;
  await act('rule/del',{name:n});await act('action',{cmd:'regen'});loadAll();}
 function renderGroups(){const g=CFG.groups||{};let h="<table><tr><th>Group</th><th>Emails</th><th></th></tr>";
@@ -2425,8 +2433,9 @@ function renderGroups(){const g=CFG.groups||{};let h="<table><tr><th>Group</th><
   <td><button class=sec onclick='editGroup(${JSON.stringify(n)})'>edit</button>
   <button class="sec danger" onclick='delGroup(${JSON.stringify(n)})'>del</button></td></tr>`;});
  $("#groups").innerHTML=h+"</table>";}
-function editGroup(n){show('recipients');g_name.value=n;g_emails.value=[].concat((CFG.groups||{})[n]).join(", ");}
-async function groupSet(){await act('group/set',{name:g_name.value,emails:g_emails.value});loadAll();}
+function editGroup(n){show('recipients');sV('g-name',n);sV('g-emails',[].concat((CFG.groups||{})[n]).join(", "));}
+async function groupSet(){if(!gV('g-name')){toast("name required");return;}
+ const r=await act('group/set',{name:gV('g-name'),emails:gV('g-emails')});if(r.ok!==false)loadAll();}
 async function delGroup(n){if(!confirm("Delete group "+n+"?"))return;await act('group/del',{name:n});loadAll();}
 function renderRelays(){const r=CFG.relays||{order:[],defs:{}};let h=`<p class=mut>Failover order: ${esc((r.order||[]).join(" → "))||"(none)"}</p>
  <table><tr><th>Name</th><th>transport</th><th>target</th><th></th></tr>`;
@@ -2446,12 +2455,12 @@ function renderRelayForm(){$("#relayform").innerHTML=`
     <option>smtp</option><option>sendmail</option><option>apprise</option></select></div></div>
   <div id=rl-fields></div><button class=act style=margin-top:8px onclick=relayAdd()>Add relay</button>`;
  relayFields();}
-function relayFields(){const t=rl_tr.value;let h="";
+function relayFields(){const t=gV('rl-tr');let h="";
  if(t=="smtp")h=`<div class=row><div><label>Host</label><input id=rl-host></div>
    <div><label>Port</label><input id=rl-port value=587></div></div>
    <div class=row><div><label>Security</label><select id=rl-sec><option>starttls</option><option>tls</option><option>none</option></select></div>
    <div><label>From (blank=global)</label><input id=rl-from></div></div>
-   <label><input type=checkbox id=rl-auth style=width:auto onchange=rl_userwrap.style.display=this.checked?'block':'none'> requires auth</label>
+   <label><input type=checkbox id=rl-auth style=width:auto onchange="gE('rl-userwrap').style.display=this.checked?'block':'none'"> requires auth</label>
    <div id=rl-userwrap style=display:none><label>User</label><input id=rl-user>
     <label>Password (stored 0600)</label><input id=rl-pass type=password></div>`;
  else if(t=="sendmail")h=`<label>sendmail path (blank=system default)</label><input id=rl-sm>`;
@@ -2459,15 +2468,22 @@ function relayFields(){const t=rl_tr.value;let h="";
    <textarea id=rl-urls placeholder="ntfy://host/topic, discord://{secret}"></textarea>
    <label>Token for {secret} (optional, stored 0600)</label><input id=rl-pass type=password>
    <p class=mut style=font-size:11px>Examples: ntfy://host/topic · ntfys://{secret}@host/topic · discord://{secret} · slack://{secret} · json://host/path</p>`;
- $("#rl-fields").innerHTML=h;}
-async function relayAdd(){const t=rl_tr.value,name=rl_name.value;const d={name,transport:t};
- if(t=="smtp"){d.host=rl_host.value;d.port=rl_port.value;d.security=rl_sec.value;d.from=rl_from.value;
-   if(rl_auth.checked){d.auth=true;d.user=rl_user.value;
-    if(rl_pass.value){const p=await act('relay/password',{name,secret:rl_pass.value});d.secret_file=p.path;}}}
- else if(t=="sendmail"){if(rl_sm.value)d.sendmail=rl_sm.value;}
- else {d.urls=rl_urls.value;
-   if(rl_pass&&rl_pass.value){const p=await act('relay/password',{name,secret:rl_pass.value});d.secret_file=p.path;}}
- await act('relay/add',d);loadAll();}
+ gE('rl-fields').innerHTML=h;}
+async function relayAdd(){const t=gV('rl-tr'),name=gV('rl-name');
+ if(!name){toast("relay name required");return;}
+ const d={name,transport:t};
+ if(t=="smtp"){
+   if(!gV('rl-host')){toast("host required");return;}
+   d.host=gV('rl-host');d.port=gV('rl-port');d.security=gV('rl-sec');d.from=gV('rl-from');
+   if(gC('rl-auth')){d.auth=true;d.user=gV('rl-user');
+    if(gV('rl-pass')){const p=await act('relay/password',{name,secret:gV('rl-pass')});
+      if(p.ok===false)return;d.secret_file=p.path;}}}
+ else if(t=="sendmail"){if(gV('rl-sm'))d.sendmail=gV('rl-sm');}
+ else {if(!gV('rl-urls')){toast("at least one URL required");return;}
+   d.urls=gV('rl-urls');
+   if(gV('rl-pass')){const p=await act('relay/password',{name,secret:gV('rl-pass')});
+     if(p.ok===false)return;d.secret_file=p.path;}}
+ const r=await act('relay/add',d);if(r.ok!==false)loadAll();}
 async function relayPass(n){const s=prompt("New secret/token for relay "+n+" (stored 0600):");
  if(s)await act('relay/password',{name:n,secret:s});}
 async function delRelay(n){if(!confirm("Delete relay "+n+"?"))return;await act('relay/del',{name:n});loadAll();}
@@ -2483,8 +2499,9 @@ function renderArchive(){const s=CFG.settings||{};
    <td><button class=sec onclick="saveSetting('${k}')">save</button></td></tr>`;});
  $("#archive").innerHTML=h+"</table><button class=sec onclick=\"act('action',{cmd:'regen'})\">Apply (regen + reload)</button>";}
 async function saveSetting(k){await act('setting',{key:k,value:document.getElementById('set-'+k).value});loadAll();}
-async function doTest(){await act('test',{host:t_host.value,program:t_prog.value,message:t_msg.value});}
-async function doMailtest(){await act('mailtest',{to:mt_to.value,relay:mt_relay.value});}
+async function doTest(){await act('test',{host:gV('t-host'),program:gV('t-prog'),message:gV('t-msg')});}
+async function doMailtest(){if(!gV('mt-to')){toast("recipient required");return;}
+ await act('mailtest',{to:gV('mt-to'),relay:gV('mt-relay')});}
 async function action(c){await act('action',{cmd:c});if(c!='install')loadAll();}
 nav();loadAll();
 </script></body></html>
