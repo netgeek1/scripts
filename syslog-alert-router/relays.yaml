@@ -1,0 +1,45 @@
+# ============================================================================
+#  relays.yaml -- notification relays and failover order. Managed via:
+#      syslog-alert-router.sh relays        (interactive menu)
+#  or  alert-relays.py {list,add,edit,del,set-order}
+#
+#  CONTAINS NO SECRETS. Authenticated relays reference a 0600 secret file
+#  (or a secret_cmd). The dispatcher tries relays in 'order' until one accepts;
+#  an alert may override with its own 'relay:'/'relays:' in alerts.yaml.
+#
+#  transport: smtp     host/port/security(none|starttls|tls)/from/auth/user/
+#                      secret_file or secret_cmd / tls_verify
+#  transport: sendmail pipes to a local MTA binary (default /usr/sbin/sendmail)
+#  transport: apprise  push/webhook via Apprise URLs (ntfy, Discord, Slack,
+#                      Teams, Pushover, Telegram, generic JSON/form webhooks...).
+#                      Put {secret} in a URL and keep the token in secret_file,
+#                      so relays.yaml stays credential-free. Needs the apprise
+#                      library (apt install python3-apprise).
+# ============================================================================
+relays:
+  order:
+    - local
+    # - ntfy          # e.g. also push every alert to a phone
+  defs:
+    local:
+      transport: sendmail
+      sendmail: /usr/sbin/sendmail
+
+    # --- Apprise examples (uncomment / adapt) --------------------------------
+    # ntfy:                       # self-hosted ntfy, no auth
+    #   transport: apprise
+    #   urls: ['ntfy://ntfy.certifiedgeeks.net/alerts']
+    #
+    # ntfy_auth:                  # ntfy with an access token
+    #   transport: apprise
+    #   urls: ['ntfys://{secret}@ntfy.certifiedgeeks.net/alerts']
+    #   secret_file: /etc/alerts/secrets/ntfy_auth.pw      # holds ':tk_xxxxx'
+    #
+    # chat:                       # Discord / Slack / Teams (pick a URL)
+    #   transport: apprise
+    #   urls: ['discord://{secret}']        # secret holds 'webhook_id/webhook_token'
+    #   secret_file: /etc/alerts/secrets/chat.pw
+    #
+    # webhook:                    # generic JSON POST into other automation
+    #   transport: apprise
+    #   urls: ['json://automation.lan:8080/hooks/syslog']
