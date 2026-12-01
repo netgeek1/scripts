@@ -133,7 +133,7 @@ Failover order: local, default
 
 | Option | What it does |
 |---|---|
-| **a) add relay** | Adds a relay: `smtp` (host, port, security none/starttls/tls, optional auth + user) or `sendmail`. For auth, it prompts for and stores the password securely. |
+| **a) add relay** | Adds a relay: `smtp` (host, port, security none/starttls/tls, optional auth + user), `sendmail`, or `apprise` (push/webhook — ntfy, Discord, Slack, Teams, generic webhooks). For auth/tokens it prompts and stores the secret in a 0600 file. |
 | **e) edit relay** | Shows the current definition and changes only the fields you supply (blank = keep) — so you can change a port or security mode without re-entering host, user, auth, or secret. |
 | **o) set order** | Sets the failover order (comma-separated names). The first SMTP relay in the order is the default relay and Postfix's smarthost. |
 | **p) set password** | Stores/updates a relay's password in `/etc/alerts/secrets/<name>.pw` (mode 0600). |
@@ -233,6 +233,46 @@ groups:
 Managed through the relay submenu (option 3). Holds relay definitions under
 `relays.defs` and the failover `relays.order`; credentials are referenced by file
 (`secret_file`), never stored inline.
+
+Each relay has a `transport`:
+
+- **`smtp`** — host, port, `security` (none/starttls/tls), optional `auth` + `user` + secret.
+- **`sendmail`** — pipe to a local MTA binary.
+- **`apprise`** — push/webhook via [Apprise](https://github.com/caronc/apprise) URLs:
+  ntfy, Discord, Slack, Teams, Pushover, Telegram, generic JSON/form webhooks, and
+  more. Needs the `apprise` library (`apt install python3-apprise`; the installer
+  pulls it in automatically when an apprise relay is configured).
+
+Apprise relays keep tokens out of `relays.yaml` with a `{secret}` placeholder — the
+token lives in the relay's 0600 secret file and is substituted at send time:
+
+```yaml
+relays:
+  order: [dreamhost, ntfy]        # try email first, also push via ntfy
+  defs:
+    ntfy:
+      transport: apprise
+      urls: ['ntfys://{secret}@ntfy.certifiedgeeks.net/alerts']
+      secret_file: /etc/alerts/secrets/ntfy.pw     # holds ':tk_xxxxx'
+    chat:
+      transport: apprise
+      urls: ['discord://{secret}']                 # secret: 'webhook_id/webhook_token'
+      secret_file: /etc/alerts/secrets/chat.pw
+    hook:
+      transport: apprise
+      urls: ['json://automation.lan:8080/hooks/syslog']   # no secret needed
+```
+
+Because relays run as a **failover chain**, you can send the same alert to several
+channels by listing them (`relays: [email, ntfy]` on a rule, or in the global
+`order`). Alert **severity** maps to the push priority/type: `critical` → failure,
+`high`/`medium` → warning, else info. The router still owns all the
+regex/host/program/dedup/digest/escalation logic — apprise is purely the delivery
+leg.
+
+> Mail-to-push bridges like Mailrise need no new code: define an `smtp` relay
+> pointing at the Mailrise listener. Native apprise is preferred (fewer moving
+> parts, structured metadata), but the bridge is there if you want it.
 
 ---
 
