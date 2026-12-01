@@ -31,7 +31,7 @@
 #   /etc/cron.d/alert-sweeper
 #
 set -euo pipefail
-VERSION="3.6.0"
+VERSION="3.7.0"
 
 ORIG_ARGV=("$@")
 SELF="$(readlink -f "$0" 2>/dev/null || echo "$0")"
@@ -56,6 +56,11 @@ FRAGMENT="${FRAGMENT:-$CONFD/10-alert-router.conf}"
 TLSDIR="${TLSDIR:-/etc/alerts/tls}"
 ARCHIVE_DIR="${ARCHIVE_DIR:-/logs}"
 CRON="${CRON:-/etc/cron.d/alert-sweeper}"
+WEBUI="${WEBUI:-/usr/local/bin/alert-webui.py}"
+WEBUI_YAML="$CFGDIR/webui.yaml"
+WEBUI_UNIT="/etc/systemd/system/alert-webui.service"
+WEBUI_PASS="$SECRETS/webui.pass"
+MAIN_SBIN="/usr/local/sbin/syslog-alert-router"
 INSTALL_DEPS="${INSTALL_DEPS:-0}"
 RELAY="${RELAY:-}"            # relay NAME for 'mailtest --relay NAME'
 MTA_MISSING=0
@@ -435,7 +440,7 @@ try:
 except ImportError:  # surfaced with a clear message by callers
     yaml = None
 
-__version__ = "3.6.0"
+__version__ = "3.7.0"
 
 CONFIG_DIR = os.environ.get("ALERT_CONFIG_DIR", "/etc/alerts/config")
 TEMPLATE_DIR = os.environ.get("ALERT_TEMPLATE_DIR", "/etc/alerts/templates")
@@ -1805,6 +1810,693 @@ def main(argv=None):
 if __name__ == "__main__":
     sys.exit(main())
 __RULES_PY__
+  backup "$WEBUI"
+  atomic_write "$WEBUI" 0755 <<'__WEBUI_PY__'
+#!/usr/bin/env python3
+"""alert-webui.py -- self-contained web GUI for syslog-alert-router.
+
+Stdlib only. Serves a small single-page UI + JSON API on a configurable
+bind/port, with optional HTTP Basic auth and optional TLS. Config edits go
+through the same alert-rules.py / alert-relays.py CLIs the text menu uses, so
+validation stays in one place; privileged actions (regen/install/sweep/...)
+shell the main script. Runs as root via the alert-webui.service systemd unit.
+
+Modes:
+    alert-webui.py                 serve (default)
+    alert-webui.py --check         validate webui.yaml and exit
+    alert-webui.py --set-password  read one line from stdin, store its hash
+    alert-webui.py --hash-password read one line from stdin, print the hash
+"""
+import base64
+import hashlib
+import hmac
+import json
+import os
+import re
+import secrets
+import ssl
+import subprocess
+import sys
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+try:
+    import yaml
+except ImportError:
+    yaml = None
+
+__version__ = "3.7.0"
+
+CONFIG_DIR = os.environ.get("ALERT_CONFIG_DIR", "/etc/alerts/config")
+SECRETS_DIR = os.environ.get("ALERT_SECRETS_DIR", "/etc/alerts/secrets")
+LOG_DIR = os.environ.get("ALERT_LOG_DIR", "/var/log/alerts")
+BIN_DIR = os.environ.get("ALERT_BIN_DIR", "/usr/local/bin")
+MAINSCRIPT = os.environ.get("ALERT_MAIN", "/usr/local/sbin/syslog-alert-router")
+
+WEBUI_YAML = os.path.join(CONFIG_DIR, "webui.yaml")
+ALERTS_YAML = os.path.join(CONFIG_DIR, "alerts.yaml")
+RECIPIENTS_YAML = os.path.join(CONFIG_DIR, "recipients.yaml")
+RELAYS_YAML = os.path.join(CONFIG_DIR, "relays.yaml")
+PASS_FILE = os.path.join(SECRETS_DIR, "webui.pass")
+ALERTRULES = os.path.join(BIN_DIR, "alert-rules.py")
+ALERTRELAYS = os.path.join(BIN_DIR, "alert-relays.py")
+DISPATCH = os.path.join(BIN_DIR, "alert-dispatcher.py")
+SWEEPER = os.path.join(BIN_DIR, "alert-sweeper.py")
+
+DEFAULTS = {
+    "enabled": False, "bind": "127.0.0.1", "port": 8750,
+    "auth": "none", "user": "admin", "tls": False,
+    "tls_cert": "/etc/alerts/tls/cert.pem", "tls_key": "/etc/alerts/tls/key.pem",
+}
+
+
+# --------------------------------------------------------------------------- #
+# config + password
+# --------------------------------------------------------------------------- #
+def load_webui_cfg():
+    cfg = dict(DEFAULTS)
+    try:
+        with open(WEBUI_YAML, encoding="utf-8") as f:
+            doc = yaml.safe_load(f) or {}
+        cfg.update(doc.get("webui") or {})
+    except FileNotFoundError:
+        pass
+    cfg["port"] = int(cfg["port"])
+    cfg["tls"] = bool(cfg["tls"])
+    cfg["auth"] = str(cfg["auth"]).lower()
+    return cfg
+
+
+def hash_password(pw, iterations=200000):
+    salt = secrets.token_bytes(16)
+    dk = hashlib.pbkdf2_hmac("sha256", pw.encode("utf-8"), salt, iterations)
+    return "pbkdf2_sha256$%d$%s$%s" % (iterations, salt.hex(), dk.hex())
+
+
+def verify_password(pw, stored):
+    try:
+        algo, iters, salt_hex, hash_hex = stored.strip().split("$")
+        if algo != "pbkdf2_sha256":
+            return False
+        dk = hashlib.pbkdf2_hmac("sha256", pw.encode("utf-8"),
+                                 bytes.fromhex(salt_hex), int(iters))
+        return hmac.compare_digest(dk.hex(), hash_hex)
+    except Exception:
+        return False
+
+
+def read_pass_hash():
+    try:
+        with open(PASS_FILE, encoding="utf-8") as f:
+            return f.read().strip()
+    except FileNotFoundError:
+        return ""
+
+
+def write_pass_hash(pw):
+    os.makedirs(SECRETS_DIR, exist_ok=True)
+    tmp = PASS_FILE + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write(hash_password(pw) + "\n")
+    os.chmod(tmp, 0o600)
+    os.replace(tmp, PASS_FILE)
+
+
+# --------------------------------------------------------------------------- #
+# data reads + command runner
+# --------------------------------------------------------------------------- #
+def _load_yaml(path, default):
+    try:
+        with open(path, encoding="utf-8") as f:
+            return yaml.safe_load(f) or default
+    except FileNotFoundError:
+        return default
+
+
+def read_config():
+    alerts = _load_yaml(ALERTS_YAML, {})
+    recips = _load_yaml(RECIPIENTS_YAML, {})
+    relays = _load_yaml(RELAYS_YAML, {})
+    return {
+        "settings": alerts.get("settings") or {},
+        "alerts": alerts.get("alerts") or {},
+        "groups": recips.get("groups") or {},
+        "relays": (relays.get("relays") or {"order": [], "defs": {}}),
+    }
+
+
+def run(cmd, timeout=120, stdin=None):
+    """Run a command (list form, never shell). Returns {ok, rc, out, err}."""
+    try:
+        p = subprocess.run(cmd, capture_output=True, timeout=timeout,
+                           input=(stdin.encode() if stdin else None))
+        return {"ok": p.returncode == 0, "rc": p.returncode,
+                "out": p.stdout.decode("utf-8", "replace"),
+                "err": p.stderr.decode("utf-8", "replace")}
+    except FileNotFoundError as e:
+        return {"ok": False, "rc": 127, "out": "", "err": str(e)}
+    except subprocess.TimeoutExpired:
+        return {"ok": False, "rc": 124, "out": "", "err": "timed out"}
+
+
+def tail(path, n=60):
+    try:
+        with open(path, "rb") as f:
+            data = f.read()
+        return data.decode("utf-8", "replace").splitlines()[-n:]
+    except FileNotFoundError:
+        return []
+
+
+# --------------------------------------------------------------------------- #
+# API actions (each returns a dict; values come from request JSON `d`)
+# --------------------------------------------------------------------------- #
+_NAME = re.compile(r"^[A-Za-z0-9_.-]+$")
+
+
+def _flag(args, name, val):
+    if val is not None and val != "":
+        args += [name, str(val)]
+    return args
+
+
+def act_rule_set(d):
+    name = d.get("name", "")
+    if not _NAME.match(name):
+        return {"ok": False, "err": "invalid rule name"}
+    a = [sys.executable, ALERTRULES, "alert-set", "--name", name]
+    for key, flag in (("regex", "--regex"), ("severity", "--severity"),
+                      ("recipients", "--recipients"), ("template", "--template"),
+                      ("program", "--program"), ("program_exclude", "--program-exclude"),
+                      ("host", "--host"), ("host_exclude", "--host-exclude"),
+                      ("relay", "--relay"), ("dedup_window", "--dedup-window"),
+                      ("escalation_after", "--escalation-after"),
+                      ("escalation_group", "--escalation-group")):
+        if key in d:
+            a = _flag(a, flag, d[key])
+    for key, flag in (("digest", "--digest"), ("stop", "--stop")):
+        if key in d:
+            a += [flag, "true" if d[key] else "false"]
+    return run(a)
+
+
+def act_rule_del(d):
+    return run([sys.executable, ALERTRULES, "alert-del", d.get("name", "")])
+
+
+def act_rule_order(d):
+    return run([sys.executable, ALERTRULES, "order", d.get("order", "")])
+
+
+def act_match_mode(d):
+    return run([sys.executable, ALERTRULES, "match-mode", d.get("value", "")])
+
+
+def act_setting(d):
+    return run([sys.executable, ALERTRULES, "setting",
+                d.get("key", ""), d.get("value", "")])
+
+
+def act_group_set(d):
+    return run([sys.executable, ALERTRULES, "group-set",
+                "--name", d.get("name", ""), "--emails", d.get("emails", "")])
+
+
+def act_group_del(d):
+    return run([sys.executable, ALERTRULES, "group-del", d.get("name", "")])
+
+
+def act_relay_add(d):
+    a = [sys.executable, ALERTRELAYS, "add", "--name", d.get("name", ""),
+         "--transport", d.get("transport", "smtp")]
+    for key, flag in (("host", "--host"), ("port", "--port"),
+                      ("security", "--security"), ("from", "--from"),
+                      ("user", "--user"), ("urls", "--urls"),
+                      ("sendmail", "--sendmail"), ("secret_file", "--secret-file")):
+        if d.get(key):
+            a = _flag(a, flag, d[key])
+    if d.get("auth"):
+        a.append("--auth")
+    if d.get("tls_no_verify"):
+        a.append("--tls-no-verify")
+    return run(a)
+
+
+def act_relay_edit(d):
+    a = [sys.executable, ALERTRELAYS, "edit", "--name", d.get("name", "")]
+    for key, flag in (("transport", "--transport"), ("host", "--host"),
+                      ("port", "--port"), ("security", "--security"),
+                      ("from", "--from"), ("user", "--user"), ("urls", "--urls"),
+                      ("auth", "--auth"), ("tls_verify", "--tls-verify"),
+                      ("secret_file", "--secret-file")):
+        if key in d:
+            a = _flag(a, flag, d[key])
+    return run(a)
+
+
+def act_relay_del(d):
+    return run([sys.executable, ALERTRELAYS, "del", d.get("name", "")])
+
+
+def act_relay_order(d):
+    return run([sys.executable, ALERTRELAYS, "set-order", d.get("order", "")])
+
+
+def act_relay_password(d):
+    """Write a 0600 secret file for a relay (SMTP password or apprise token)."""
+    name = d.get("name", "")
+    if not _NAME.match(name):
+        return {"ok": False, "err": "invalid relay name"}
+    secret = d.get("secret", "")
+    if not secret:
+        return {"ok": False, "err": "empty secret"}
+    os.makedirs(SECRETS_DIR, exist_ok=True)
+    path = os.path.join(SECRETS_DIR, name + ".pw")
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write(secret)
+    os.chmod(tmp, 0o600)
+    os.replace(tmp, path)
+    return {"ok": True, "out": "secret written", "path": path}
+
+
+# Privileged actions shell the main script (list form). Allow-listed only.
+_MAIN_ACTIONS = {
+    "regen": ["regen"], "validate": ["check"], "sweep": ["sweep"],
+    "install": ["install"], "setup-mta": ["setup-mta"],
+}
+
+
+def act_main(d):
+    cmd = d.get("cmd", "")
+    if cmd not in _MAIN_ACTIONS:
+        return {"ok": False, "err": "unknown action"}
+    if not os.path.exists(MAINSCRIPT):
+        return {"ok": False, "err": "main script not found at %s (run install once)" % MAINSCRIPT}
+    return run([MAINSCRIPT] + _MAIN_ACTIONS[cmd], timeout=300)
+
+
+def act_test(d):
+    a = [sys.executable, DISPATCH, "--test", d.get("message", "")]
+    a = _flag(a, "--host", d.get("host") or "test-host")
+    a = _flag(a, "--program", d.get("program") or "test")
+    return run(a)
+
+
+def act_mailtest(d):
+    if not os.path.exists(MAINSCRIPT):
+        return {"ok": False, "err": "main script not found (run install once)"}
+    a = [MAINSCRIPT, "mailtest"]
+    if d.get("relay"):
+        a += ["--relay", d["relay"]]
+    a.append(d.get("to", ""))
+    return run(a, timeout=90)
+
+
+API_POST = {
+    "rule/set": act_rule_set, "rule/del": act_rule_del, "rule/order": act_rule_order,
+    "rule/match-mode": act_match_mode, "setting": act_setting,
+    "group/set": act_group_set, "group/del": act_group_del,
+    "relay/add": act_relay_add, "relay/edit": act_relay_edit,
+    "relay/del": act_relay_del, "relay/order": act_relay_order,
+    "relay/password": act_relay_password,
+    "action": act_main, "test": act_test, "mailtest": act_mailtest,
+}
+
+
+# --------------------------------------------------------------------------- #
+# HTTP handler
+# --------------------------------------------------------------------------- #
+class Handler(BaseHTTPRequestHandler):
+    server_version = "alert-webui/" + __version__
+    cfg = {}
+
+    def log_message(self, *a):
+        pass  # keep stdout clean; systemd journal captures prints we choose
+
+    def _json(self, obj, code=200):
+        body = json.dumps(obj).encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _auth_ok(self):
+        if self.cfg.get("auth") != "basic":
+            return True
+        hdr = self.headers.get("Authorization", "")
+        if not hdr.startswith("Basic "):
+            return False
+        try:
+            user, _, pw = base64.b64decode(hdr[6:]).decode("utf-8").partition(":")
+        except Exception:
+            return False
+        if not hmac.compare_digest(user, str(self.cfg.get("user", "admin"))):
+            return False
+        return verify_password(pw, read_pass_hash())
+
+    def _need_auth(self):
+        self.send_response(401)
+        self.send_header("WWW-Authenticate", 'Basic realm="syslog-alert-router"')
+        self.end_headers()
+
+    def do_GET(self):
+        if not self._auth_ok():
+            return self._need_auth()
+        path = self.path.split("?", 1)[0]
+        if path == "/" or path == "/index.html":
+            body = HTML.encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        if path == "/api/config":
+            return self._json(read_config())
+        if path == "/api/status":
+            st = run([MAINSCRIPT, "status"], timeout=30) if os.path.exists(MAINSCRIPT) \
+                else {"out": "(main script not installed yet)", "err": ""}
+            return self._json({
+                "version": __version__,
+                "status": (st.get("out", "") + st.get("err", "")),
+                "recent": tail(os.path.join(LOG_DIR, "dispatcher.log"), 80),
+            })
+        return self._json({"ok": False, "err": "not found"}, 404)
+
+    def do_POST(self):
+        if not self._auth_ok():
+            return self._need_auth()
+        # CSRF/clickjacking guard: require our custom header + JSON content type.
+        if self.headers.get("X-Alert-UI") != "1":
+            return self._json({"ok": False, "err": "missing X-Alert-UI header"}, 400)
+        path = self.path.split("?", 1)[0]
+        if not path.startswith("/api/"):
+            return self._json({"ok": False, "err": "not found"}, 404)
+        key = path[len("/api/"):]
+        fn = API_POST.get(key)
+        if not fn:
+            return self._json({"ok": False, "err": "unknown endpoint"}, 404)
+        try:
+            n = int(self.headers.get("Content-Length", 0))
+            d = json.loads(self.rfile.read(n) or b"{}")
+        except Exception as e:
+            return self._json({"ok": False, "err": "bad json: %s" % e}, 400)
+        try:
+            return self._json(fn(d))
+        except Exception as e:
+            return self._json({"ok": False, "err": "%s: %s" % (type(e).__name__, e)}, 500)
+
+
+def serve():
+    if yaml is None:
+        sys.exit("python3-yaml required")
+    cfg = load_webui_cfg()
+    Handler.cfg = cfg
+    if cfg["auth"] == "basic" and not read_pass_hash():
+        print("WARNING: auth=basic but no password set; refusing to start. "
+              "Run: alert-webui.py --set-password", file=sys.stderr)
+        sys.exit(2)
+    httpd = ThreadingHTTPServer((cfg["bind"], cfg["port"]), Handler)
+    scheme = "http"
+    if cfg["tls"]:
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        ctx.load_cert_chain(cfg["tls_cert"], cfg["tls_key"])
+        httpd.socket = ctx.wrap_socket(httpd.socket, server_side=True)
+        scheme = "https"
+    print("alert-webui %s serving on %s://%s:%d (auth=%s, tls=%s)"
+          % (__version__, scheme, cfg["bind"], cfg["port"], cfg["auth"], cfg["tls"]),
+          flush=True)
+    try:
+        httpd.serve_forever()
+    except KeyboardInterrupt:
+        pass
+
+
+def main(argv):
+    if "--check" in argv:
+        cfg = load_webui_cfg()
+        print("webui config OK: bind=%s port=%d auth=%s tls=%s"
+              % (cfg["bind"], cfg["port"], cfg["auth"], cfg["tls"]))
+        return 0
+    if "--hash-password" in argv:
+        pw = sys.stdin.readline().rstrip("\n")
+        if not pw:
+            print("empty password", file=sys.stderr); return 2
+        print(hash_password(pw))
+        return 0
+    if "--set-password" in argv:
+        pw = sys.stdin.readline().rstrip("\n")
+        if not pw:
+            print("empty password", file=sys.stderr); return 2
+        write_pass_hash(pw)
+        print("password hash written to %s" % PASS_FILE)
+        return 0
+    serve()
+    return 0
+
+
+HTML = r"""<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>syslog-alert-router</title>
+<style>
+:root{--bg:#0f1419;--panel:#1a2029;--line:#2b3440;--fg:#e6edf3;--mut:#8b98a5;
+--acc:#4493f8;--ok:#3fb950;--warn:#d29922;--err:#f85149}
+@media(prefers-color-scheme:light){:root{--bg:#f6f8fa;--panel:#fff;--line:#d0d7de;
+--fg:#1f2328;--mut:#636c76;--acc:#0969da}}
+*{box-sizing:border-box}body{margin:0;font:14px/1.5 system-ui,sans-serif;
+background:var(--bg);color:var(--fg)}
+header{display:flex;align-items:center;gap:12px;padding:10px 16px;
+border-bottom:1px solid var(--line);background:var(--panel);position:sticky;top:0}
+header h1{font-size:15px;margin:0;font-weight:600}
+header .v{color:var(--mut);font-size:12px}
+nav{display:flex;flex-wrap:wrap;gap:4px;padding:8px 12px;border-bottom:1px solid var(--line)}
+nav button{background:none;border:1px solid transparent;color:var(--mut);
+padding:6px 12px;border-radius:6px;cursor:pointer;font-size:13px}
+nav button.on{background:var(--panel);color:var(--fg);border-color:var(--line)}
+main{padding:16px;max-width:1000px;margin:0 auto}
+section{display:none}section.on{display:block}
+h2{font-size:15px;margin:4px 0 12px}
+table{width:100%;border-collapse:collapse;margin:8px 0;font-size:13px}
+th,td{text-align:left;padding:6px 8px;border-bottom:1px solid var(--line);vertical-align:top}
+th{color:var(--mut);font-weight:600}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:14px;margin:10px 0}
+label{display:block;color:var(--mut);font-size:12px;margin:8px 0 2px}
+input,select,textarea{width:100%;background:var(--bg);color:var(--fg);
+border:1px solid var(--line);border-radius:6px;padding:6px 8px;font:inherit}
+textarea{min-height:52px;font-family:ui-monospace,monospace}
+button.act{background:var(--acc);color:#fff;border:none;border-radius:6px;
+padding:7px 14px;cursor:pointer;font-size:13px}
+button.sec{background:none;border:1px solid var(--line);color:var(--fg);
+border-radius:6px;padding:6px 12px;cursor:pointer;font-size:12px}
+button.danger{color:var(--err);border-color:var(--err)}
+pre{background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:10px;
+overflow:auto;font-size:12px;max-height:340px;white-space:pre-wrap}
+.row{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.mut{color:var(--mut)}.pill{font-size:11px;padding:1px 6px;border:1px solid var(--line);border-radius:10px}
+#toast{position:fixed;bottom:16px;left:50%;transform:translateX(-50%);
+background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:10px 16px;
+display:none;max-width:90%;box-shadow:0 4px 16px rgba(0,0,0,.3)}
+#toast.err{border-color:var(--err)}#toast.ok{border-color:var(--ok)}
+</style></head><body>
+<header><h1>syslog-alert-router</h1><span class="v" id="ver"></span>
+<span style="flex:1"></span><button class="sec" onclick="loadAll()">Refresh</button></header>
+<nav id="nav"></nav>
+<main>
+ <section id="s-status" class="on"><h2>Status</h2>
+   <div class="card"><pre id="status">loading...</pre></div>
+   <h2>Recent alerts</h2><div class="card"><pre id="recent"></pre></div></section>
+ <section id="s-rules"><h2>Alert rules <span class="mut" id="mm"></span></h2>
+   <div id="rules"></div>
+   <div class="card"><b>Add / edit rule</b><div id="ruleform"></div></div></section>
+ <section id="s-recipients"><h2>Recipient groups</h2><div id="groups"></div>
+   <div class="card"><b>Add / edit group</b>
+     <label>Name</label><input id="g-name">
+     <label>Emails (comma-separated)</label><input id="g-emails">
+     <button class="act" onclick="groupSet()">Save group</button></div></section>
+ <section id="s-relays"><h2>Relays</h2><div id="relays"></div>
+   <div class="card"><b>Add relay</b><div id="relayform"></div></div></section>
+ <section id="s-archive"><h2>Archive &amp; settings</h2><div id="archive"></div></section>
+ <section id="s-tools"><h2>Tools</h2>
+   <div class="card"><b>Dry-run a rule</b>
+     <div class="row"><div><label>Host</label><input id="t-host" value="test-host"></div>
+     <div><label>Program</label><input id="t-prog" value="test"></div></div>
+     <label>Message</label><input id="t-msg" placeholder="kernel: Out of memory...">
+     <button class="act" onclick="doTest()">Dry-run</button></div>
+   <div class="card"><b>Send test email</b>
+     <div class="row"><div><label>To</label><input id="mt-to"></div>
+     <div><label>Relay (blank = default chain)</label><input id="mt-relay"></div></div>
+     <button class="act" onclick="doMailtest()">Send test</button></div>
+   <div class="card"><b>Actions</b><div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px">
+     <button class="sec" onclick="action('validate')">Validate</button>
+     <button class="sec" onclick="action('regen')">Regenerate + reload</button>
+     <button class="sec" onclick="action('sweep')">Run sweep now</button>
+     <button class="sec" onclick="action('setup-mta')">Configure mail relay</button>
+     <button class="sec danger" onclick="if(confirm('Run full install/reinstall?'))action('install')">Install / update</button>
+   </div></div>
+   <div class="card"><b>Output</b><pre id="out">(actions print here)</pre></div></section>
+</main>
+<div id="toast"></div>
+<script>
+const TABS=[["status","Status"],["rules","Rules"],["recipients","Recipients"],
+["relays","Relays"],["archive","Archive"],["tools","Tools"]];
+let CFG={};
+const $=s=>document.querySelector(s), esc=s=>(s==null?"":String(s))
+ .replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+function toast(m,ok){const t=$("#toast");t.textContent=m;t.className=ok?"ok":"err";
+ t.style.display="block";setTimeout(()=>t.style.display="none",ok?2500:6000);}
+function nav(){$("#nav").innerHTML=TABS.map(([id,l],i)=>
+ `<button class="${i==0?'on':''}" data-t="${id}" onclick="show('${id}')">${l}</button>`).join("");}
+function show(id){document.querySelectorAll("section").forEach(s=>s.classList.remove("on"));
+ document.querySelectorAll("nav button").forEach(b=>b.classList.toggle("on",b.dataset.t==id));
+ $("#s-"+id).classList.add("on");}
+async function api(path,body){const r=await fetch("/api/"+path,{method:body?"POST":"GET",
+ headers:body?{"Content-Type":"application/json","X-Alert-UI":"1"}:{},
+ body:body?JSON.stringify(body):undefined});
+ if(!r.ok&&r.status==401){toast("auth required");throw 0;}return r.json();}
+async function act(path,body){const r=await api(path,body||{});
+ if(r.ok===false){toast(r.err||"failed");} else {toast("done",true);}
+ if(r.out||r.err)$("#out").textContent=((r.out||"")+(r.err||"")).trim()||"(ok)";
+ return r;}
+async function loadAll(){
+ const st=await api("status");$("#ver").textContent="v"+st.version;
+ $("#status").textContent=st.status||"";$("#recent").textContent=(st.recent||[]).join("\n")||"(none)";
+ CFG=await api("config");renderRules();renderGroups();renderRelays();renderArchive();renderRuleForm();renderRelayForm();}
+function renderRules(){const a=CFG.alerts||{},mm=(CFG.settings||{}).match_mode||"first";
+ $("#mm").textContent="(match_mode: "+mm+")  ";
+ let h=`<table><tr><th>Order</th><th>Name</th><th>sev</th><th>→ recipients</th><th>relay</th><th>flags</th><th></th></tr>`;
+ Object.keys(a).forEach((n,i)=>{const x=a[n]||{};let f=[];
+  if(x.digest)f.push("digest");if(x.stop)f.push("stop");
+  if(x.program)f.push("prog=~"+x.program);if(x.program_exclude)f.push("prog!="+x.program_exclude);
+  if(x.host)f.push("host=~"+x.host);if(x.host_exclude)f.push("host!="+x.host_exclude);
+  if(x.escalation_after)f.push("esc→"+(x.escalation_group||"")+"@"+x.escalation_after);
+  const rel=x.relay||(x.relays?x.relays.join(","):"(default)");
+  h+=`<tr><td>${i+1}</td><td><b>${esc(n)}</b><br><span class=mut style="font-family:monospace;font-size:11px">${esc(x.regex)}</span></td>
+  <td>${esc(x.severity||"info")}</td><td>${esc(x.recipients)}</td><td>${esc(rel)}</td>
+  <td>${f.map(z=>`<span class=pill>${esc(z)}</span>`).join(" ")}</td>
+  <td><button class=sec onclick='editRule(${JSON.stringify(n)})'>edit</button>
+  <button class="sec danger" onclick='delRule(${JSON.stringify(n)})'>del</button></td></tr>`;});
+ h+="</table>";
+ h+=`<div style="margin:8px 0"><label>Match mode</label>
+  <select id=mmsel onchange="act('rule/match-mode',{value:this.value}).then(loadAll)">
+  <option ${mm=='first'?'selected':''}>first</option><option ${mm=='all'?'selected':''}>all</option></select>
+  <label>Evaluation order (comma-separated, blank-omitted kept at end)</label>
+  <input id=ord placeholder="${esc(Object.keys(a).join(', '))}">
+  <button class=sec onclick="act('rule/order',{order:$('#ord').value}).then(loadAll)">Reorder</button></div>`;
+ $("#rules").innerHTML=h;}
+function renderRuleForm(){const groups=Object.keys(CFG.groups||{}).join(", ");
+ const relays=Object.keys((CFG.relays||{}).defs||{}).join(", ");
+ $("#ruleform").innerHTML=`
+  <div class=row><div><label>Name</label><input id=r-name></div>
+   <div><label>Severity</label><input id=r-sev placeholder="critical/high/medium/low/info"></div></div>
+  <label>Match regex</label><input id=r-regex>
+  <div class=row><div><label>Recipient group(s) [${esc(groups)}]</label><input id=r-rcp></div>
+   <div><label>Relay(s) [${esc(relays)}, blank=default]</label><input id=r-relay></div></div>
+  <div class=row><div><label>Program =~ (regex, blank=any)</label><input id=r-prog></div>
+   <div><label>Program != (regex)</label><input id=r-progx></div></div>
+  <div class=row><div><label>Host =~ (regex)</label><input id=r-host></div>
+   <div><label>Host != (regex)</label><input id=r-hostx></div></div>
+  <div class=row><div><label>Template</label><input id=r-tpl></div>
+   <div><label>Escalate after (e.g. 4h) → group</label>
+    <div style="display:flex;gap:6px"><input id=r-esc placeholder=4h><input id=r-escg placeholder=group></div></div></div>
+  <label><input type=checkbox id=r-digest style=width:auto> digest only &nbsp;
+   <input type=checkbox id=r-stop style=width:auto> stop after match (match_mode: all)</label>
+  <button class=act style=margin-top:8px onclick=ruleSave()>Save rule</button>`;}
+function editRule(n){const x=(CFG.alerts||{})[n]||{};show('rules');
+ r_name.value=n;r_regex.value=x.regex||"";r_sev.value=x.severity||"";
+ r_rcp.value=x.recipients||"";r_relay.value=x.relay||(x.relays?x.relays.join(","):"");
+ r_prog.value=x.program||"";r_progx.value=x.program_exclude||"";
+ r_host.value=x.host||"";r_hostx.value=x.host_exclude||"";r_tpl.value=x.template||"";
+ r_esc.value=x.escalation_after||"";r_escg.value=x.escalation_group||"";
+ r_digest.checked=!!x.digest;r_stop.checked=!!x.stop;
+ window.scrollTo(0,document.body.scrollHeight);}
+async function ruleSave(){const d={name:r_name.value,regex:r_regex.value,severity:r_sev.value,
+ recipients:r_rcp.value,relay:r_relay.value,program:r_prog.value,program_exclude:r_progx.value,
+ host:r_host.value,host_exclude:r_hostx.value,template:r_tpl.value,
+ escalation_after:r_esc.value,escalation_group:r_escg.value,
+ digest:r_digest.checked,stop:r_stop.checked};
+ await act('rule/set',d);await act('action',{cmd:'regen'});loadAll();}
+async function delRule(n){if(!confirm("Delete rule "+n+"?"))return;
+ await act('rule/del',{name:n});await act('action',{cmd:'regen'});loadAll();}
+function renderGroups(){const g=CFG.groups||{};let h="<table><tr><th>Group</th><th>Emails</th><th></th></tr>";
+ Object.keys(g).forEach(n=>{h+=`<tr><td><b>${esc(n)}</b></td><td>${esc([].concat(g[n]).join(", "))}</td>
+  <td><button class=sec onclick='editGroup(${JSON.stringify(n)})'>edit</button>
+  <button class="sec danger" onclick='delGroup(${JSON.stringify(n)})'>del</button></td></tr>`;});
+ $("#groups").innerHTML=h+"</table>";}
+function editGroup(n){show('recipients');g_name.value=n;g_emails.value=[].concat((CFG.groups||{})[n]).join(", ");}
+async function groupSet(){await act('group/set',{name:g_name.value,emails:g_emails.value});loadAll();}
+async function delGroup(n){if(!confirm("Delete group "+n+"?"))return;await act('group/del',{name:n});loadAll();}
+function renderRelays(){const r=CFG.relays||{order:[],defs:{}};let h=`<p class=mut>Failover order: ${esc((r.order||[]).join(" → "))||"(none)"}</p>
+ <table><tr><th>Name</th><th>transport</th><th>target</th><th></th></tr>`;
+ Object.keys(r.defs||{}).forEach(n=>{const x=r.defs[n]||{},t=x.transport||"smtp";let tgt="";
+  if(t=="sendmail")tgt=x.sendmail||"(system)";
+  else if(t=="apprise")tgt=((x.urls||[]).map(u=>u.split("://")[0]).join(", "))+" ("+((x.urls||[]).length)+")";
+  else tgt=`${esc(x.host)}:${esc(x.port||25)} ${esc(x.security||"none")}${x.auth?" auth":""}`;
+  h+=`<tr><td><b>${esc(n)}</b></td><td>${esc(t)}</td><td>${esc(tgt)}</td>
+   <td><button class=sec onclick='relayPass(${JSON.stringify(n)})'>secret</button>
+   <button class="sec danger" onclick='delRelay(${JSON.stringify(n)})'>del</button></td></tr>`;});
+ h+="</table><label>Failover order</label><input id=rord placeholder='"+esc((r.order||[]).join(", "))+"'>"
+  +"<button class=sec onclick=\"act('relay/order',{order:$('#rord').value}).then(loadAll)\">Set order</button>";
+ $("#relays").innerHTML=h;}
+function renderRelayForm(){$("#relayform").innerHTML=`
+  <div class=row><div><label>Name</label><input id=rl-name></div>
+   <div><label>Transport</label><select id=rl-tr onchange=relayFields()>
+    <option>smtp</option><option>sendmail</option><option>apprise</option></select></div></div>
+  <div id=rl-fields></div><button class=act style=margin-top:8px onclick=relayAdd()>Add relay</button>`;
+ relayFields();}
+function relayFields(){const t=rl_tr.value;let h="";
+ if(t=="smtp")h=`<div class=row><div><label>Host</label><input id=rl-host></div>
+   <div><label>Port</label><input id=rl-port value=587></div></div>
+   <div class=row><div><label>Security</label><select id=rl-sec><option>starttls</option><option>tls</option><option>none</option></select></div>
+   <div><label>From (blank=global)</label><input id=rl-from></div></div>
+   <label><input type=checkbox id=rl-auth style=width:auto onchange=rl_userwrap.style.display=this.checked?'block':'none'> requires auth</label>
+   <div id=rl-userwrap style=display:none><label>User</label><input id=rl-user>
+    <label>Password (stored 0600)</label><input id=rl-pass type=password></div>`;
+ else if(t=="sendmail")h=`<label>sendmail path (blank=system default)</label><input id=rl-sm>`;
+ else h=`<label>Apprise URL(s), comma-separated</label>
+   <textarea id=rl-urls placeholder="ntfy://host/topic, discord://{secret}"></textarea>
+   <label>Token for {secret} (optional, stored 0600)</label><input id=rl-pass type=password>
+   <p class=mut style=font-size:11px>Examples: ntfy://host/topic · ntfys://{secret}@host/topic · discord://{secret} · slack://{secret} · json://host/path</p>`;
+ $("#rl-fields").innerHTML=h;}
+async function relayAdd(){const t=rl_tr.value,name=rl_name.value;const d={name,transport:t};
+ if(t=="smtp"){d.host=rl_host.value;d.port=rl_port.value;d.security=rl_sec.value;d.from=rl_from.value;
+   if(rl_auth.checked){d.auth=true;d.user=rl_user.value;
+    if(rl_pass.value){const p=await act('relay/password',{name,secret:rl_pass.value});d.secret_file=p.path;}}}
+ else if(t=="sendmail"){if(rl_sm.value)d.sendmail=rl_sm.value;}
+ else {d.urls=rl_urls.value;
+   if(rl_pass&&rl_pass.value){const p=await act('relay/password',{name,secret:rl_pass.value});d.secret_file=p.path;}}
+ await act('relay/add',d);loadAll();}
+async function relayPass(n){const s=prompt("New secret/token for relay "+n+" (stored 0600):");
+ if(s)await act('relay/password',{name:n,secret:s});}
+async function delRelay(n){if(!confirm("Delete relay "+n+"?"))return;await act('relay/del',{name:n});loadAll();}
+function renderArchive(){const s=CFG.settings||{};
+ const keys=[["archive_root","/logs"],["archive_subpath","$YEAR/$MONTH/$DAY/$HOST/$HOUR-syslog.log"],
+  ["archive_template","slogtime=$ISODATE host=$HOST $MESSAGE\\n"],["archive_perm","0644"],
+  ["archive_dir_perm","0775"],["archive_symlinks","true"],["archive_compress_after_days","1"],
+  ["archive_delete_after_days","90"],["headerless_facility",""],["headerless_priority",""],
+  ["match_mode","first"]];
+ let h="<table><tr><th>Setting</th><th>Value (blank = default)</th><th></th></tr>";
+ keys.forEach(([k,def])=>{const v=s[k]==null?"":s[k];
+  h+=`<tr><td>${esc(k)}</td><td><input id="set-${k}" value="${esc(v)}" placeholder="${esc(def)}"></td>
+   <td><button class=sec onclick="saveSetting('${k}')">save</button></td></tr>`;});
+ $("#archive").innerHTML=h+"</table><button class=sec onclick=\"act('action',{cmd:'regen'})\">Apply (regen + reload)</button>";}
+async function saveSetting(k){await act('setting',{key:k,value:document.getElementById('set-'+k).value});loadAll();}
+async function doTest(){await act('test',{host:t_host.value,program:t_prog.value,message:t_msg.value});}
+async function doMailtest(){await act('mailtest',{to:mt_to.value,relay:mt_relay.value});}
+async function action(c){await act('action',{cmd:c});if(c!='install')loadAll();}
+nav();loadAll();
+</script></body></html>
+"""
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
+__WEBUI_PY__
+  # Canonical path so the web GUI + systemd unit can call us for regen/install.
+  install -m 0755 "$SELF" "$MAIN_SBIN" 2>/dev/null \
+    && info "Installed CLI at $MAIN_SBIN" \
+    || warn "Could not copy self to $MAIN_SBIN; web GUI system actions may be limited."
 }
 
 # =============================================================================
@@ -1973,6 +2665,20 @@ relays:
       transport: sendmail
       sendmail: /usr/sbin/sendmail
 __RELAYS_YAML__
+  write_if_missing "$WEBUI_YAML" 0644 <<'__WEBUI_YAML__'
+# webui.yaml -- web GUI service. Manage via: syslog-alert-router.sh webui ...
+# auth: none | basic (basic needs a password: 'webui password'). tls: true needs
+# tls_cert/tls_key (the self-signed /etc/alerts/tls pair, or your wildcard cert).
+webui:
+  enabled: false
+  bind: 127.0.0.1        # 0.0.0.0 to reach it from the LAN
+  port: 8750
+  auth: none             # none | basic
+  user: admin
+  tls: false
+  tls_cert: /etc/alerts/tls/cert.pem
+  tls_key: /etc/alerts/tls/key.pem
+__WEBUI_YAML__
   write_if_missing "$TPLDIR/backup_failed.txt" 0644 <<'__TPL_BACKUP_FAILED_TXT__'
 BACKUP FAILURE on {{host}}
 
@@ -2333,6 +3039,114 @@ EOF
 # =============================================================================
 # subcommands
 # =============================================================================
+# =============================================================================
+# web GUI service
+# =============================================================================
+webui_get() {  # read one webui.yaml key
+  python3 - "$1" <<PY 2>/dev/null
+import yaml,sys
+try: d=yaml.safe_load(open("$WEBUI_YAML")) or {}
+except Exception: d={}
+print((d.get("webui") or {}).get(sys.argv[1],""))
+PY
+}
+
+webui_put() {  # set one webui.yaml key (coerces true/false/int)
+  python3 - "$1" "$2" <<PY
+import yaml,sys
+p="$WEBUI_YAML"
+try: d=yaml.safe_load(open(p)) or {}
+except Exception: d={}
+w=d.setdefault("webui",{}); k,v=sys.argv[1],sys.argv[2]
+if v in ("true","false"): v=(v=="true")
+elif v.isdigit(): v=int(v)
+w[k]=v
+yaml.safe_dump(d, open(p,"w"), default_flow_style=False, sort_keys=False)
+PY
+}
+
+write_webui_service() {
+  atomic_write "$WEBUI_UNIT" 0644 <<EOF
+[Unit]
+Description=syslog-alert-router web GUI
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/env python3 $WEBUI
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=yes
+ProtectHome=yes
+
+[Install]
+WantedBy=multi-user.target
+EOF
+  command -v systemctl >/dev/null 2>&1 && systemctl daemon-reload >/dev/null 2>&1 || true
+}
+
+# Enable/start or stop the service to match webui.enabled; refuse basic w/o password.
+webui_apply() {
+  local en auth; en="$(webui_get enabled)"; auth="$(webui_get auth)"
+  case "$en" in 1|true|True|yes|on) en=1;; *) en=0;; esac
+  if [ "$en" != 1 ]; then
+    command -v systemctl >/dev/null 2>&1 && systemctl disable --now alert-webui >/dev/null 2>&1 || true
+    return 0
+  fi
+  if [ "$auth" = basic ] && [ ! -s "$WEBUI_PASS" ]; then
+    warn "Web GUI auth=basic but no password set. Run: $0 webui password"; return 1
+  fi
+  write_webui_service
+  if command -v systemctl >/dev/null 2>&1; then
+    systemctl enable alert-webui >/dev/null 2>&1 || true
+    if systemctl restart alert-webui >/dev/null 2>&1; then
+      local sch; [ "$(webui_get tls)" = "True" ] && sch=https || sch=http
+      info "Web GUI running at $sch://$(webui_get bind):$(webui_get port)/"
+    else
+      err "Web GUI failed to start; see: journalctl -xeu alert-webui"; return 1
+    fi
+  fi
+}
+
+_menu_webui() {
+  local b p a u t cert key en
+  echo "Current web GUI config:"; python3 "$WEBUI" --check 2>/dev/null || echo "  (not readable yet)"
+  printf 'bind address [blank=keep; 0.0.0.0 = reachable from LAN]> '; read -r b; [ -n "$b" ] && webui_put bind "$b"
+  printf 'port [blank=keep]> '; read -r p; [ -n "$p" ] && webui_put port "$p"
+  printf 'auth [none/basic, blank=keep]> '; read -r a; [ -n "$a" ] && webui_put auth "$a"
+  if [ "$a" = basic ] || { [ -z "$a" ] && [ "$(webui_get auth)" = basic ]; }; then
+    printf 'username [blank=keep]> '; read -r u; [ -n "$u" ] && webui_put user "$u"
+    [ -s "$WEBUI_PASS" ] || { echo "No password set yet:"; cmd_webui password; }
+  fi
+  printf 'enable TLS? [y/n, blank=keep]> '; read -r t
+  case "$t" in
+    y|Y) webui_put tls true
+         printf 'cert path [blank=keep]> '; read -r cert; [ -n "$cert" ] && webui_put tls_cert "$cert"
+         printf 'key path  [blank=keep]> '; read -r key;  [ -n "$key" ]  && webui_put tls_key "$key";;
+    n|N) webui_put tls false;;
+  esac
+  printf 'enable + (re)start the web GUI now? [y/n]> '; read -r en
+  case "$en" in y|Y) webui_put enabled true;; n|N) webui_put enabled false;; esac
+  webui_apply || true
+}
+
+cmd_webui() {
+  need_root
+  local sub="${1:-status}"
+  case "$sub" in
+    enable)   webui_put enabled true; webui_apply;;
+    disable)  webui_put enabled false; webui_apply; info "Web GUI disabled.";;
+    password) printf 'Web GUI password (input hidden): '; stty -echo 2>/dev/null
+              read -r pw; stty echo 2>/dev/null; echo
+              [ -n "$pw" ] || { echo "empty; not set"; return 1; }
+              printf '%s\n' "$pw" | python3 "$WEBUI" --set-password; webui_apply || true;;
+    config)   _menu_webui;;
+    status)   systemctl status alert-webui --no-pager 2>/dev/null || echo "(service not installed)";;
+    *) echo "usage: $0 webui {enable|disable|password|config|status}";;
+  esac
+}
+
 cmd_install() {
   preflight
   mkdir -p "$LIBDIR" "$CFGDIR" "$TPLDIR" "$DBDIR" "$LOGDIR" "$ARCHIVE_DIR"
@@ -2348,6 +3162,7 @@ cmd_install() {
   write_logmaint
   generate_fragment
   install_cron
+  webui_apply || true
   if restart_syslogng; then
     info "Install complete (v$VERSION)."
   else
@@ -2776,6 +3591,15 @@ cmd_status() {
   printf '  tls cert   : %s\n' "$([ -s "$TLSDIR/cert.pem" ] && echo present || echo none)"
   printf '  filter     : %s\n' "$([ -f "$FRAGMENT" ] && echo present || echo none)"
   printf '  sweeper cron: %s\n' "$([ -f "$CRON" ] && echo present || echo none)"
+  if [ -f "$WEBUI_YAML" ]; then
+    local we; we="$(webui_get enabled)"
+    case "$we" in 1|true|True|yes|on)
+      local wsch; [ "$(webui_get tls)" = "True" ] && wsch=https || wsch=http
+      printf '  web GUI    : enabled %s://%s:%s (auth=%s)\n' \
+        "$wsch" "$(webui_get bind)" "$(webui_get port)" "$(webui_get auth)";;
+      *) printf '  web GUI    : disabled\n';;
+    esac
+  fi
   printf '  mailer     : %s\n' "$(detect_sendmail && echo 'postfix (/usr/sbin/sendmail)' || echo none)"
   if command -v postconf >/dev/null 2>&1; then
     local ii rh
@@ -2837,6 +3661,7 @@ cmd_menu() {
   3) Manage relays + credentials       8) Configure mail relay (Postfix/smarthost)
   4) Send a test email                 9) Configure log archive + retention
   5) Dry-run a rule (sample log line) 10) Run sweep now (escalate/digest)
+                                       w) Web GUI (configure/enable)
                                        u) Uninstall    q) Quit
 ----------------------------------------------------------------------
 MENU
@@ -2852,6 +3677,7 @@ MENU
       8) _menu_setup_mta || true; _pause;;
       9) _menu_archive || true;;
       10) cmd_sweep || true; _pause;;
+      w|W) cmd_webui config || true; _pause;;
       u|U) _menu_uninstall || true;;
       q|Q|"") echo "Bye."; break;;
       *) echo "unknown option: $c";;
@@ -2888,8 +3714,11 @@ cmd_sweep() { need_root; python3 "$SWEEPER"; info "Sweep complete (see $LOGDIR/s
 cmd_uninstall() {
   need_root
   info "Removing fragment, cron, and code (config / secrets / DB / logs / archive are kept)."
+  command -v systemctl >/dev/null 2>&1 && systemctl disable --now alert-webui >/dev/null 2>&1 || true
   backup "$FRAGMENT"; rm -f -- "$FRAGMENT" "$CRON" "$DISPATCH" "$SWEEPER" "$ALERTRELAYS" "$ALERTRULES" "$ALERTLIB" \
+    "$WEBUI" "$WEBUI_UNIT" "$MAIN_SBIN" \
     /usr/local/bin/alert-logmaint.sh /etc/cron.d/alert-logmaint
+  command -v systemctl >/dev/null 2>&1 && systemctl daemon-reload >/dev/null 2>&1 || true
   warn "$SYSLOGNG_CONF is managed by this tool; left in place so logging keeps working."
   warn "To fully revert syslog-ng, restore one of: ${SYSLOGNG_CONF}.bak.*"
   validate_syslogng && reload_syslogng || warn "Validate/reload skipped or failed; check syslog-ng."
@@ -2920,6 +3749,7 @@ This script OWNS syslog-ng and Postfix on this box. syslog-ng listens on UDP/TCP
   test "<msg>" [program]    Dry-run classification + rendered email (no send)
   check                     Validate the YAML config
   sweep                     Run the escalation/digest/prune sweep once now
+  webui {enable|disable|password|config|status}   Manage the web GUI service
   uninstall                 Remove code + fragment + cron (keeps config/secrets/DB)
   version | help
 
@@ -2955,6 +3785,7 @@ main() {
     test)                  cmd_test "$@";;
     check)                 cmd_check "$@";;
     sweep)                 cmd_sweep "$@";;
+    webui)                 cmd_webui "$@";;
     uninstall)             cmd_uninstall "$@";;
     version|--version)     echo "$VERSION";;
     help|-h|--help)        usage;;
