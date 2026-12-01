@@ -4,6 +4,14 @@ All notable changes to `syslog-alert-router.sh` are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [3.7.2] - 2026-12-01
+### Added
+- **Web GUI: per-relay Test button.** Each relay row now has a `test` button
+  that sends a test through that specific relay. For `apprise` relays it fires a
+  test push/webhook immediately; for `smtp`/`sendmail` it prompts for a
+  destination address. The result (delivered / failure detail) is shown as a
+  toast. Previously relay testing was only reachable from the Tools tab.
+
 ## [3.7.1] - 2026-12-01
 ### Fixed
 - **Web GUI: adding relays (and saving rules/groups/tools forms) did nothing.**
