@@ -4,6 +4,19 @@ All notable changes to `syslog-alert-router.sh` are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [3.13.0] - 2026-12-01
+### Added
+- **Guided Apprise URL builder** in the relay form (web GUI). Pick a service —
+  Discord, Slack, Telegram, ntfy, Pushover, Microsoft Teams, or a generic
+  JSON/form webhook — enter the friendly values (e.g. paste a Discord webhook
+  URL), and it generates the correct Apprise URL and stores the secret via
+  `{secret}`. Offline, no external dependencies. Raw-URL entry is still available.
+
+### Fixed
+- Clarified that a Discord webhook URL (`https://discord.com/api/webhooks/ID/TOKEN`)
+  is **not** an Apprise URL; the builder converts it to `discord://ID/TOKEN`
+  automatically, avoiding the confusing "invalid name" path.
+
 ## [3.12.0] - 2026-12-01
 ### Added
 - **Web GUI: Templates tab** to edit email templates. Each template has a
