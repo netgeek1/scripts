@@ -31,7 +31,7 @@
 #   /etc/cron.d/alert-sweeper
 #
 set -euo pipefail
-VERSION="3.13.0"
+VERSION="3.13.1"
 
 ORIG_ARGV=("$@")
 SELF="$(readlink -f "$0" 2>/dev/null || echo "$0")"
@@ -444,7 +444,7 @@ try:
 except ImportError:  # surfaced with a clear message by callers
     yaml = None
 
-__version__ = "3.13.0"
+__version__ = "3.13.1"
 
 CONFIG_DIR = os.environ.get("ALERT_CONFIG_DIR", "/etc/alerts/config")
 TEMPLATE_DIR = os.environ.get("ALERT_TEMPLATE_DIR", "/etc/alerts/templates")
@@ -1883,7 +1883,7 @@ try:
 except ImportError:
     yaml = None
 
-__version__ = "3.13.0"
+__version__ = "3.13.1"
 
 CONFIG_DIR = os.environ.get("ALERT_CONFIG_DIR", "/etc/alerts/config")
 SECRETS_DIR = os.environ.get("ALERT_SECRETS_DIR", "/etc/alerts/secrets")
@@ -3106,7 +3106,7 @@ function renderRelays(){const r=CFG.relays||{order:[],defs:{}};let h=`<p class=m
   +"<button class=sec onclick=\"act('relay/order',{order:$('#rord').value}).then(loadAll)\">Set order</button>";
  $("#relays").innerHTML=h;}
 function renderRelayForm(){$("#relayform").innerHTML=`
-  <div class=row><div><label>Name</label><input id=rl-name></div>
+  <div class=row><div><label>Name (short label, not the URL)</label><input id=rl-name placeholder="e.g. discord-alerts"></div>
    <div><label>Transport</label><select id=rl-tr onchange=relayFields()>
     <option>smtp</option><option>sendmail</option><option>apprise</option></select></div></div>
   <div id=rl-fields></div><button class=act style=margin-top:8px onclick=relayAdd()>Add relay</button>`;
@@ -3177,9 +3177,12 @@ function apBuild(){const s=gV('rl-svc');let url="",secret="";
   else{toast('pick a service');return;}
  }catch(e){return;}
  sV('rl-urls',url);sV('rl-pass',secret);
- toast(secret?'Built: '+url+' (secret stored on add)':'Built: '+url,true);}
+ if(!gV('rl-name'))sV('rl-name',s);   // suggest a name so the label field isn't left blank
+ toast(secret?'Built '+url+' — name set to "'+gV('rl-name')+'"; adjust if you like, then Add relay':'Built '+url,true);}
 async function relayAdd(){const t=gV('rl-tr'),name=gV('rl-name');
- if(!name){toast("relay name required");return;}
+ if(!name){toast("relay name required (a short label, not the URL)");return;}
+ if(!/^[A-Za-z0-9_-]+$/.test(name)){
+   toast("Relay name must be a short label — letters, digits, _ or - only (not the webhook URL). The URL goes in the Apprise URL field.");return;}
  const d={name,transport:t};
  if(t=="smtp"){
    if(!gV('rl-host')){toast("host required");return;}
