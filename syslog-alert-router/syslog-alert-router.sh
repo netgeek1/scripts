@@ -31,7 +31,7 @@
 #   /etc/cron.d/alert-sweeper
 #
 set -euo pipefail
-VERSION="3.8.4"
+VERSION="3.9.0"
 
 ORIG_ARGV=("$@")
 SELF="$(readlink -f "$0" 2>/dev/null || echo "$0")"
@@ -443,7 +443,7 @@ try:
 except ImportError:  # surfaced with a clear message by callers
     yaml = None
 
-__version__ = "3.8.4"
+__version__ = "3.9.0"
 
 CONFIG_DIR = os.environ.get("ALERT_CONFIG_DIR", "/etc/alerts/config")
 TEMPLATE_DIR = os.environ.get("ALERT_TEMPLATE_DIR", "/etc/alerts/templates")
@@ -837,6 +837,7 @@ Modes:
 import os
 import sys
 import time
+import json
 import argparse
 
 sys.path.insert(0, os.environ.get("ALERT_LIB_DIR", "/usr/local/lib/alerts"))
@@ -1003,7 +1004,38 @@ def main(argv=None):
     ap.add_argument("--test", metavar="MSG")
     ap.add_argument("--host", default="test-host")
     ap.add_argument("--program", default="test")
+    ap.add_argument("--classify", action="store_true",
+                    help="read JSON [{host,program,message},...] from stdin; "
+                         "print matches as JSON (no send, no dedup)")
     args = ap.parse_args(argv)
+
+    if args.classify:
+        settings, alerts, groups = A.load_config()
+        order, relays = A.load_relays()
+        mode = str(settings.get("match_mode", "first")).lower()
+        try:
+            items = json.loads(sys.stdin.read() or "[]")
+        except Exception as e:
+            print(json.dumps({"ok": False, "err": "bad json: %s" % e}))
+            return 2
+        results = []
+        for it in items:
+            host = str(it.get("host", "") or "")
+            prog = str(it.get("program", "") or "")
+            msg = str(it.get("message", "") or "")
+            rules = []
+            for al in matches(alerts, host, prog, msg, mode):
+                ctx = build_ctx(al, time.strftime("%Y-%m-%dT%H:%M:%S"), host, prog, msg, 1)
+                rules.append({
+                    "name": al.name, "severity": al.severity,
+                    "recipients": A.resolve_recipients(al.recipients, groups),
+                    "relay": (al.relay_chain or order or ["(default chain)"]),
+                    "digest": bool(al.digest), "stop": bool(al.stop),
+                    "subject": A.render(al.subject, ctx, escape=False),
+                })
+            results.append({"host": host, "program": prog, "message": msg, "matches": rules})
+        print(json.dumps({"ok": True, "mode": mode, "results": results}))
+        return 0
 
     if args.check:
         try:
@@ -1850,7 +1882,7 @@ try:
 except ImportError:
     yaml = None
 
-__version__ = "3.8.4"
+__version__ = "3.9.0"
 
 CONFIG_DIR = os.environ.get("ALERT_CONFIG_DIR", "/etc/alerts/config")
 SECRETS_DIR = os.environ.get("ALERT_SECRETS_DIR", "/etc/alerts/secrets")
@@ -2302,13 +2334,56 @@ def act_mailtest(d):
     return run(a, timeout=90)
 
 
+_ARCHIVE_LINE = re.compile(r"^slogtime=\S+\s+host=(\S+)\s+(.*)$")
+
+
+def act_ruletest(d):
+    """Run rules against pasted lines or a replayed archive file, non-destructively
+    (uses alert-dispatcher.py --classify: no email, no dedup state)."""
+    cap = 500
+    items = []
+    if d.get("mode") == "archive":
+        r = read_archive_file(d.get("path", ""), 2000)
+        if not r.get("ok"):
+            return {"ok": False, "err": r.get("err", "archive read failed")}
+        host0 = d.get("host", "") or ""
+        for ln in r["lines"][-cap:]:
+            if not ln.strip():
+                continue
+            m = _ARCHIVE_LINE.match(ln)
+            if m:
+                items.append({"host": m.group(1), "program": "", "message": m.group(2)})
+            else:
+                items.append({"host": host0, "program": "", "message": ln})
+    else:
+        host0 = d.get("host", "") or "test-host"
+        prog0 = d.get("program", "") or ""
+        for ln in (d.get("text", "") or "").splitlines():
+            if not ln.strip():
+                continue
+            items.append({"host": host0, "program": prog0, "message": ln})
+            if len(items) >= cap:
+                break
+    if not items:
+        return {"ok": True, "mode": "", "results": [], "note": "no input lines"}
+    res = run([sys.executable, DISPATCH, "--classify"], stdin=json.dumps(items))
+    if not res["ok"]:
+        return {"ok": False, "err": res.get("err") or res.get("out") or "classify failed"}
+    try:
+        out = json.loads(res["out"])
+        out["count"] = len(items)
+        return out
+    except Exception as e:
+        return {"ok": False, "err": "bad classify output: %s" % e}
+
+
 API_POST = {
     "rule/set": act_rule_set, "rule/del": act_rule_del, "rule/order": act_rule_order,
     "rule/match-mode": act_match_mode, "setting": act_setting,
     "group/set": act_group_set, "group/del": act_group_del,
     "relay/add": act_relay_add, "relay/edit": act_relay_edit,
     "relay/del": act_relay_del, "relay/order": act_relay_order,
-    "relay/password": act_relay_password,
+    "relay/password": act_relay_password, "ruletest": act_ruletest,
     "action": act_main, "test": act_test, "mailtest": act_mailtest,
 }
 
@@ -2559,6 +2634,28 @@ display:none;max-width:90%;box-shadow:0 4px 16px rgba(0,0,0,.3)}
      <p class="mut" id="lg-info" style="font-size:12px;margin:6px 0 0"></p>
    </div>
    <div class="card"><pre id="lg-out">(choose a source and View, or search)</pre></div></section>
+ <section id="s-ruletest"><h2>Rule test <span class="mut" id="rt-mm"></span></h2>
+   <p class="mut" style="font-size:12px;margin:0 0 8px">Run your rules against sample
+     or recorded log lines. Non-destructive: no email is sent and dedup state is untouched.</p>
+   <div class="card">
+     <label>Source</label>
+     <select id="rt-src" onchange="rtSrcChange()">
+       <option value="paste">Paste sample lines</option>
+       <option value="archive">Replay from received-log archive</option></select>
+     <div id="rt-paste">
+       <div class="row"><div><label>Host (applied to all lines)</label><input id="rt-host" value="test-host"></div>
+       <div><label>Program (optional)</label><input id="rt-prog"></div></div>
+       <label>Log lines (one per line)</label>
+       <textarea id="rt-text" style="min-height:120px" placeholder="kernel: Out of memory: Killed process 1&#10;sshd: session opened for user root"></textarea>
+     </div>
+     <div id="rt-archive" style="display:none">
+       <div class="row"><div><label>Host</label><select id="rt-ahost" onchange="rtAHostChange()"></select></div>
+       <div><label>File</label><select id="rt-afile"></select></div></div>
+       <p class="mut" style="font-size:12px;margin:4px 0">Replays up to 500 lines from the chosen file through the rule engine.</p>
+     </div>
+     <button class="act" style="margin-top:8px" onclick="rtRun()">Test rules</button>
+   </div>
+   <div id="rt-results"></div></section>
  <section id="s-tools"><h2>Tools</h2>
    <div class="card"><b>Dry-run a rule</b>
      <div class="row"><div><label>Host</label><input id="t-host" value="test-host"></div>
@@ -2581,7 +2678,7 @@ display:none;max-width:90%;box-shadow:0 4px 16px rgba(0,0,0,.3)}
 <div id="toast"></div>
 <script>
 const TABS=[["status","Status"],["rules","Rules"],["recipients","Recipients"],
-["relays","Relays"],["archive","Archive"],["logs","Logs"],["tools","Tools"]];
+["relays","Relays"],["archive","Archive"],["logs","Logs"],["ruletest","Rule Test"],["tools","Tools"]];
 let CFG={}, LOGIDX=null, LIVETIMER=null;
 const $=s=>document.querySelector(s), esc=s=>(s==null?"":String(s))
  .replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
@@ -2817,6 +2914,44 @@ function logLiveStart(){logLiveStop();const src=gV('lg-src');
    if(r&&r.ok!==false){const o=gE('lg-out');o.textContent=(r.lines||[]).join("\n")||"(waiting for data)";o.scrollTop=o.scrollHeight;}};
  pull();LIVETIMER=setInterval(pull,3000);}
 function logLiveStop(){if(LIVETIMER){clearInterval(LIVETIMER);LIVETIMER=null;}}
+// ---- Rule Test tab ----
+function rtSrcChange(){const arch=gV('rt-src')=='archive';
+ gE('rt-paste').style.display=arch?'none':'';
+ gE('rt-archive').style.display=arch?'':'none';
+ if(arch)rtArchiveInit();}
+async function rtArchiveInit(){if(!LOGIDX||LOGIDX.ok===false||(LOGIDX.files|0)===0){
+   try{LOGIDX=await api('logs/index');}catch(e){}}
+ const sel=gE('rt-ahost');if(!sel)return;
+ const hosts=LOGIDX&&LOGIDX.tree?Object.keys(LOGIDX.tree).sort():[];
+ sel.innerHTML=hosts.map(h=>`<option>${esc(h)}</option>`).join("")||"<option value=''>(no archive indexed)</option>";
+ if(hosts.length)sel.value=hosts[0];
+ rtAHostChange();}
+function rtAHostChange(){const h=gV('rt-ahost'),fsel=gE('rt-afile');if(!fsel)return;
+ let files=[];const tree=(LOGIDX&&LOGIDX.tree)||{};
+ Object.keys(tree[h]||{}).sort().reverse().forEach(dt=>{(tree[h][dt]||[]).forEach(f=>files.push({label:dt+" "+f.label,path:f.path}));});
+ fsel.innerHTML=files.map(f=>`<option value="${esc(f.path)}">${esc(f.label)}</option>`).join("")||"<option value=''>(none)</option>";
+ if(files.length)fsel.value=files[0].path;}
+async function rtRun(){const src=gV('rt-src');let body;
+ if(src=='archive'){const p=gV('rt-afile');if(!p){toast("no archive file selected");return;}
+   body={mode:'archive',path:p,host:gV('rt-ahost')};}
+ else{const t=gV('rt-text');if(!t.trim()){toast("paste at least one line");return;}
+   body={mode:'paste',host:gV('rt-host'),program:gV('rt-prog'),text:t};}
+ gE('rt-results').innerHTML='<div class=card>testing...</div>';
+ const r=await api('ruletest',body);
+ if(r.ok===false){gE('rt-results').innerHTML='<div class=card>'+esc(r.err||'failed')+'</div>';return;}
+ gE('rt-mm').textContent='(match_mode: '+esc(r.mode||'?')+')';
+ const rows=(r.results||[]);let matched=0;
+ let h=`<p class=mut style="font-size:12px">${rows.length} line(s) tested, `
+  +`${rows.filter(x=>x.matches.length).length} matched.</p>`
+  +`<table><tr><th>Line</th><th>Host</th><th>Matches</th></tr>`;
+ rows.forEach(x=>{if(x.matches.length)matched++;
+  const mz=x.matches.length?x.matches.map(m=>
+    `<span class=pill>${esc(m.name)} <span class=mut>${esc(m.severity)}→${esc([].concat(m.recipients).join(","))}</span>${m.stop?" ·stop":""}${m.digest?" ·digest":""}</span>`).join(" ")
+    :'<span class=mut>— no match</span>';
+  h+=`<tr><td style="font-family:monospace;font-size:12px">${esc((x.message||"").slice(0,160))}</td>`
+   +`<td>${esc(x.host||"")}</td><td>${mz}</td></tr>`;});
+ h+="</table>";
+ gE('rt-results').innerHTML='<div class=card>'+h+'</div>';}
 nav();loadAll();
 </script></body></html>
 """
