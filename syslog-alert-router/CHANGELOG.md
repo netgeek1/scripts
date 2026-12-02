@@ -4,6 +4,15 @@ All notable changes to `syslog-alert-router.sh` are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [3.16.0] - 2026-12-02
+### Added
+- **12 more services in the guided Apprise URL builder**: Google Chat, Signal
+  (signal-cli REST), WhatsApp, Home Assistant, httpSMS, IFTTT, Jellyfin,
+  Kodi/XBMC, Mailgun, Mastodon, Notifiarr, and SMTP2Go — each with friendly fields
+  and the sensitive token stored via `{secret}`. The generated URLs were verified
+  against the Apprise library's own schema, and TLS variants (signals/hassios/
+  jellyfins/kodis/mastodons) are selectable where applicable.
+
 ## [3.15.0] - 2026-12-02
 ### Added
 - **WYSIWYG editor for HTML templates** (Templates tab). HTML templates now have a
