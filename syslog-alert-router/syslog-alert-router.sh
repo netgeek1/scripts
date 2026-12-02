@@ -31,7 +31,7 @@
 #   /etc/cron.d/alert-sweeper
 #
 set -euo pipefail
-VERSION="3.8.2"
+VERSION="3.8.3"
 
 ORIG_ARGV=("$@")
 SELF="$(readlink -f "$0" 2>/dev/null || echo "$0")"
@@ -443,7 +443,7 @@ try:
 except ImportError:  # surfaced with a clear message by callers
     yaml = None
 
-__version__ = "3.8.2"
+__version__ = "3.8.3"
 
 CONFIG_DIR = os.environ.get("ALERT_CONFIG_DIR", "/etc/alerts/config")
 TEMPLATE_DIR = os.environ.get("ALERT_TEMPLATE_DIR", "/etc/alerts/templates")
@@ -1850,7 +1850,7 @@ try:
 except ImportError:
     yaml = None
 
-__version__ = "3.8.2"
+__version__ = "3.8.3"
 
 CONFIG_DIR = os.environ.get("ALERT_CONFIG_DIR", "/etc/alerts/config")
 SECRETS_DIR = os.environ.get("ALERT_SECRETS_DIR", "/etc/alerts/secrets")
@@ -2003,17 +2003,25 @@ def _safe_archive_path(rel):
     return cand if os.path.isfile(cand) else None
 
 
-def _iter_archive(root):
-    """Yield (relpath, match) for files under root matching the subpath."""
+def _iter_archive(root, unmatched=None):
+    """Yield (relpath, match) for files under root matching the subpath. Prunes
+    symlinked dirs (e.g. today/yesterday) so nothing is walked twice. If a list
+    `unmatched` is passed, a few non-matching relpaths are collected for display."""
     rx = _subpath_regex(archive_subpath())
     n = 0
     for dirpath, dirs, files in os.walk(root):
+        # don't descend symlinked directories (today/yesterday/lastmonth, etc.)
+        dirs[:] = [d for d in dirs if not os.path.islink(os.path.join(dirpath, d))]
         dirs.sort(reverse=True)                       # newest date dirs first-ish
         for fn in files:
             full = os.path.join(dirpath, fn)
+            if os.path.islink(full):
+                continue
             rel = os.path.relpath(full, root)
             m = rx.match(rel)
             if not m:
+                if unmatched is not None and len(unmatched) < 5:
+                    unmatched.append(rel)
                 continue
             yield rel, m
             n += 1
@@ -2023,11 +2031,14 @@ def _iter_archive(root):
 
 def scan_index():
     root = archive_root()
+    subpath = archive_subpath()
     if not os.path.isdir(root):
-        return {"root": root, "ok": False, "err": "archive root not found", "tree": {}}
+        return {"root": root, "subpath": subpath, "ok": False,
+                "err": "archive root %s not found" % root, "tree": {}}
     tree = {}
     count = 0
-    for rel, m in _iter_archive(root):
+    unmatched = []
+    for rel, m in _iter_archive(root, unmatched):
         g = m.groupdict()
         host = g.get("host") or "(unknown)"
         date = "-".join(x for x in (g.get("year"), g.get("month"), g.get("day")) if x) or "(nodate)"
@@ -2042,8 +2053,12 @@ def scan_index():
     for host in tree:
         for date in tree[host]:
             tree[host][date].sort(key=lambda e: e["label"])
-    return {"root": root, "ok": True, "files": count,
-            "truncated": count >= MAX_INDEX_FILES, "tree": tree}
+    out = {"root": root, "subpath": subpath, "ok": True, "files": count,
+           "truncated": count >= MAX_INDEX_FILES, "tree": tree}
+    if count == 0:
+        out["err"] = ("no files under %s matched the archive layout '%s'" % (root, subpath))
+        out["unmatched_sample"] = unmatched
+    return out
 
 
 def read_archive_file(rel, n=VIEW_MAX_LINES):
@@ -2314,6 +2329,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))
         self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Cache-Control", "no-store")
         self.end_headers()
         self.wfile.write(body)
 
@@ -2345,6 +2361,7 @@ class Handler(BaseHTTPRequestHandler):
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store, must-revalidate")
             self.end_headers()
             self.wfile.write(body)
             return
@@ -2360,24 +2377,31 @@ class Handler(BaseHTTPRequestHandler):
             })
         q = parse_qs(urlparse(self.path).query)
         q1 = lambda k, d="": (q.get(k, [d])[0])
-        if path == "/api/logs/index":
-            return self._json(scan_index())
-        if path == "/api/logs/view":
-            return self._json(read_archive_file(q1("path"), int(q1("n", "2000") or 2000)))
-        if path == "/api/logs/tail":
-            src = q1("source", "received")
-            if src == "alert":
-                return self._json({"ok": True, "path": "dispatcher.log",
-                                   "lines": tail(os.path.join(LOG_DIR, "dispatcher.log"),
-                                                 int(q1("n", "150") or 150))})
-            if src == "sweeper":
-                return self._json({"ok": True, "path": "sweeper.log",
-                                   "lines": tail(os.path.join(LOG_DIR, "sweeper.log"),
-                                                 int(q1("n", "150") or 150))})
-            return self._json(newest_received(int(q1("n", "150") or 150)))
-        if path == "/api/logs/search":
-            return self._json(search_archive(q1("q"), host=(q1("host") or None),
-                                             limit=int(q1("limit", "500") or 500)))
+        if path.startswith("/api/logs/"):
+            try:
+                if path == "/api/logs/index":
+                    return self._json(scan_index())
+                if path == "/api/logs/view":
+                    return self._json(read_archive_file(q1("path"), int(q1("n", "2000") or 2000)))
+                if path == "/api/logs/tail":
+                    src = q1("source", "received")
+                    if src == "alert":
+                        return self._json({"ok": True, "path": "dispatcher.log",
+                                           "lines": tail(os.path.join(LOG_DIR, "dispatcher.log"),
+                                                         int(q1("n", "150") or 150))})
+                    if src == "sweeper":
+                        return self._json({"ok": True, "path": "sweeper.log",
+                                           "lines": tail(os.path.join(LOG_DIR, "sweeper.log"),
+                                                         int(q1("n", "150") or 150))})
+                    return self._json(newest_received(int(q1("n", "150") or 150)))
+                if path == "/api/logs/search":
+                    return self._json(search_archive(q1("q"), host=(q1("host") or None),
+                                                     limit=int(q1("limit", "500") or 500)))
+            except Exception as e:
+                sys.stderr.write("logs endpoint error on %s: %s: %s\n"
+                                 % (path, type(e).__name__, e))
+                sys.stderr.flush()
+                return self._json({"ok": False, "err": "%s: %s" % (type(e).__name__, e)}, 200)
         return self._json({"ok": False, "err": "not found"}, 404)
 
     def do_POST(self):
@@ -2530,7 +2554,8 @@ display:none;max-width:90%;box-shadow:0 4px 16px rgba(0,0,0,.3)}
      <div style="display:flex;gap:8px;margin-top:8px">
        <input id="lg-q" placeholder="search text or /regex/ across recent received logs"
          onkeydown="if(event.key=='Enter')logSearch()" style="flex:1">
-       <button class="sec" onclick="logSearch()">Search</button></div>
+       <button class="sec" onclick="logSearch()">Search</button>
+       <button class="sec" onclick="logInit()">↻ Reload index</button></div>
      <p class="mut" id="lg-info" style="font-size:12px;margin:6px 0 0"></p>
    </div>
    <div class="card"><pre id="lg-out">(choose a source and View, or search)</pre></div></section>
@@ -2573,7 +2598,8 @@ function nav(){$("#nav").innerHTML=TABS.map(([id,l],i)=>
 function show(id){document.querySelectorAll("section").forEach(s=>s.classList.remove("on"));
  document.querySelectorAll("nav button").forEach(b=>b.classList.toggle("on",b.dataset.t==id));
  $("#s-"+id).classList.add("on");
- if(id!="logs")logLiveStop(); if(id=="logs"&&!LOGIDX)logInit();}
+ if(id!="logs")logLiveStop();
+ if(id=="logs"&&(!LOGIDX||LOGIDX.ok===false||(LOGIDX.files|0)===0))logInit();}
 async function api(path,body){const r=await fetch("/api/"+path,{method:body?"POST":"GET",
  headers:body?{"Content-Type":"application/json","X-Alert-UI":"1"}:{},
  body:body?JSON.stringify(body):undefined});
@@ -2733,15 +2759,25 @@ function logSrcChange(){const archive=gV('lg-src')=='received';
  ['lg-hostwrap','lg-datewrap','lg-filewrap'].forEach(w=>{const e=gE(w);if(e)e.style.display=archive?'':'none';});
  logLiveStop();sC('lg-live',false);}
 async function logInit(){gE('lg-out').textContent="loading archive index...";
- LOGIDX=await api('logs/index');
+ gE('lg-info').textContent="scanning archive...";
+ try{LOGIDX=await api('logs/index');}
+ catch(e){LOGIDX=null;gE('lg-info').textContent="index request failed: "+e;
+  gE('lg-out').textContent="The archive index request failed. Check the service log: journalctl -u alert-webui";return;}
  const sel=gE('lg-host');if(!sel)return;
- if(!LOGIDX.ok){gE('lg-out').textContent=LOGIDX.err||"archive unavailable";gE('lg-info').textContent="";return;}
+ if(!LOGIDX||LOGIDX.ok===false){
+  const msg=(LOGIDX&&LOGIDX.err)||"archive unavailable";
+  gE('lg-info').textContent=msg;
+  gE('lg-out').textContent=msg+(LOGIDX&&LOGIDX.unmatched_sample&&LOGIDX.unmatched_sample.length?
+    "\n\nExample files that did not match:\n  "+LOGIDX.unmatched_sample.join("\n  ")+
+    "\n\nCheck Archive → archive_subpath matches your layout.":"");
+  sel.innerHTML="<option>(none)</option>";return;}
  const hosts=Object.keys(LOGIDX.tree).sort();
  sel.innerHTML=hosts.map(h=>`<option>${esc(h)}</option>`).join("")||"<option>(none)</option>";
  if(hosts.length)sel.value=hosts[0];
  gE('lg-info').textContent=`${hosts.length} host(s), ${LOGIDX.files} file(s) under ${esc(LOGIDX.root)}`
-  +(LOGIDX.truncated?" (index truncated)":"");
- logHostChange();gE('lg-out').textContent="(choose host/date then View, or search)";}
+  +(LOGIDX.truncated?" (index truncated at "+LOGIDX.files+")":"");
+ logHostChange();
+ gE('lg-out').textContent=hosts.length?"(choose host/date then View, or search)":"(no received logs indexed yet)";}
 function logHostChange(){const h=gV('lg-host'),dsel=gE('lg-date');if(!LOGIDX||!dsel)return;
  const dates=Object.keys((LOGIDX.tree[h]||{})).sort().reverse();
  dsel.innerHTML=dates.map(d=>`<option>${esc(d)}</option>`).join("")||"<option>(none)</option>";
