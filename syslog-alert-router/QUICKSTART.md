@@ -106,7 +106,7 @@ unit (`alert-webui.service`).
 | Batch-test rules (paste or replay archive); create a rule from a match | web GUI → Rule Test |
 | Force escalation/digest pass | `sweep` |
 | Manage the web GUI | `webui {enable\|disable\|password\|config\|status}` |
-| Back up / restore config | `backup` / `restore <file>` (or web GUI → Tools) |
+| Back up / restore config (optionally AES-256 encrypted) | `backup [--password]` / `restore <file> [--password]` (or web GUI → Tools: create/download/delete/import/restore) |
 | State of everything | `status` |
 
 ## Notes
