@@ -99,7 +99,7 @@ unit (`alert-webui.service`).
 | Task | Command |
 |---|---|
 | Edit alerts/recipients/relays | `rules`, `relays` (or the web GUI) |
-| Edit email templates | web GUI → Templates (text + HTML, with preview) |
+| Edit email templates | web GUI → Templates (text + HTML WYSIWYG, with preview) |
 | Change listeners (ports/toggles) | edit `alerts.yaml` settings, then `install` |
 | Configure archive/retention | menu option 9, or web GUI → Archive |
 | Rebuild config + reload | `regen` |
