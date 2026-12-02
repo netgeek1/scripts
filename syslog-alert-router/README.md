@@ -303,7 +303,7 @@ reorder, match-mode, host/program filters), recipient groups, relays (incl.
 apprise, each with a one-click **test** button), archive/retention settings,
 a **Logs** screen (browse received syslog by host/date, live tail, search, plus
 the alert log), a **Rule Test** screen (classify pasted or replayed log lines
-against your rules, non-destructively), and tools (dry-run, test email via a relay dropdown, validate,
+against your rules, non-destructively, and create a rule from any line), and tools (dry-run, test email via a relay dropdown, validate,
 regenerate, sweep, install). It runs as a systemd unit (`alert-webui.service`)
 and edits the same YAML through the same CLIs, so GUI and CLI stay in sync.
 
