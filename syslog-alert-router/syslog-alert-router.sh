@@ -31,7 +31,7 @@
 #   /etc/cron.d/alert-sweeper
 #
 set -euo pipefail
-VERSION="3.8.3"
+VERSION="3.8.4"
 
 ORIG_ARGV=("$@")
 SELF="$(readlink -f "$0" 2>/dev/null || echo "$0")"
@@ -443,7 +443,7 @@ try:
 except ImportError:  # surfaced with a clear message by callers
     yaml = None
 
-__version__ = "3.8.3"
+__version__ = "3.8.4"
 
 CONFIG_DIR = os.environ.get("ALERT_CONFIG_DIR", "/etc/alerts/config")
 TEMPLATE_DIR = os.environ.get("ALERT_TEMPLATE_DIR", "/etc/alerts/templates")
@@ -1850,7 +1850,7 @@ try:
 except ImportError:
     yaml = None
 
-__version__ = "3.8.3"
+__version__ = "3.8.4"
 
 CONFIG_DIR = os.environ.get("ALERT_CONFIG_DIR", "/etc/alerts/config")
 SECRETS_DIR = os.environ.get("ALERT_SECRETS_DIR", "/etc/alerts/secrets")
@@ -2567,7 +2567,7 @@ display:none;max-width:90%;box-shadow:0 4px 16px rgba(0,0,0,.3)}
      <button class="act" onclick="doTest()">Dry-run</button></div>
    <div class="card"><b>Send test email</b>
      <div class="row"><div><label>To</label><input id="mt-to"></div>
-     <div><label>Relay (blank = default chain)</label><input id="mt-relay"></div></div>
+     <div><label>Relay</label><select id="mt-relay"><option value="">(default chain)</option></select></div></div>
      <button class="act" onclick="doMailtest()">Send test</button></div>
    <div class="card"><b>Actions</b><div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px">
      <button class="sec" onclick="action('validate')">Validate</button>
@@ -2611,7 +2611,14 @@ async function act(path,body){const r=await api(path,body||{});
 async function loadAll(){
  const st=await api("status");$("#ver").textContent="v"+st.version;
  $("#status").textContent=st.status||"";$("#recent").textContent=(st.recent||[]).join("\n")||"(none)";
- CFG=await api("config");renderRules();renderGroups();renderRelays();renderArchive();renderRuleForm();renderRelayForm();}
+ CFG=await api("config");renderRules();renderGroups();renderRelays();renderArchive();renderRuleForm();renderRelayForm();renderToolsRelays();}
+function renderToolsRelays(){const sel=gE('mt-relay');if(!sel)return;
+ const order=(CFG.relays||{}).order||[];const defs=(CFG.relays||{}).defs||{};
+ const names=order.concat(Object.keys(defs).filter(n=>!order.includes(n)));
+ const cur=sel.value;
+ sel.innerHTML='<option value="">(default chain)</option>'
+  +names.map(n=>`<option value="${esc(n)}">${esc(n)} (${esc((defs[n]||{}).transport||'smtp')})</option>`).join("");
+ if(cur&&names.includes(cur))sel.value=cur;}
 function renderRules(){const a=CFG.alerts||{},mm=(CFG.settings||{}).match_mode||"first";
  $("#mm").textContent="(match_mode: "+mm+")  ";
  let h=`<table><tr><th>Order</th><th>Name</th><th>sev</th><th>→ recipients</th><th>relay</th><th>flags</th><th></th></tr>`;
