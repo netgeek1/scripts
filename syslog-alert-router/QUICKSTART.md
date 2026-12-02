@@ -85,6 +85,7 @@ Then open `http://<box>:8750/` (or `https://` if you enabled TLS). The GUI has
 full parity with the text menu: Status/recent alerts, Rules, Recipients, Relays
 (incl. apprise; each relay has a **test** button), Archive settings, a **Logs**
 screen (browse received syslog by host/date, live tail, search, + the alert log),
+a **Rule Test** screen (classify pasted or replayed lines against your rules),
 and Tools (dry-run, test email, validate, regen, sweep, install). It runs as a systemd
 unit (`alert-webui.service`).
 
@@ -102,6 +103,7 @@ unit (`alert-webui.service`).
 | Rebuild config + reload | `regen` |
 | Test mail/push path | `mailtest [--relay NAME] addr` |
 | Dry-run a log line | `test "<message>" [program]` |
+| Batch-test rules (paste or replay archive) | web GUI → Rule Test |
 | Force escalation/digest pass | `sweep` |
 | Manage the web GUI | `webui {enable\|disable\|password\|config\|status}` |
 | State of everything | `status` |
