@@ -246,8 +246,9 @@ Each relay has a `transport`:
 - **`sendmail`** — pipe to a local MTA binary.
 - **`apprise`** — push/webhook via [Apprise](https://github.com/caronc/apprise) URLs:
   ntfy, Discord, Slack, Teams, Pushover, Telegram, generic JSON/form webhooks, and
-  more. Needs the `apprise` library (`apt install python3-apprise`; the installer
-  pulls it in automatically when an apprise relay is configured). The web GUI's
+  more. Needs the `apprise` library — installed automatically when you add an apprise
+  relay (GUI or at install), or on demand via `ensure-apprise` / the Relays tab's
+  **Install Apprise library** button (`apt install python3-apprise` to do it by hand). The web GUI's
   relay form has a **guided builder** for these services — pick the service and
   paste friendly values (e.g. a Discord webhook URL) instead of hand-writing the
   Apprise URL. (A Discord webhook URL is not itself an Apprise URL — the builder
@@ -380,6 +381,7 @@ syslog-alert-router.sh [command] [options]
   check                     Validate the YAML config
   sweep                     Run escalation/digest/prune once
   webui {enable|disable|password|config|status}   Manage the web GUI service
+  ensure-apprise            Install the Apprise library (for push/webhook relays)
   backup [outfile] [--password]   Back up config/templates/secrets/TLS; --password
                             encrypts with AES-256 (.tar.gz.enc)
   restore <file> [-y] [--password]   Restore from a .tar.gz or encrypted .tar.gz.enc
