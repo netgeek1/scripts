@@ -60,8 +60,8 @@ to hit both), and optional filters: `host`/`host_exclude` and
 
 ## 4. Point your gear at the box
 
-- Syslog: UDP/TCP **514**, or TLS **6514** (trust `/etc/alerts/tls/cert.pem` or
-  swap in a CA-signed pair).
+- Syslog: UDP/TCP **514**, or TLS **6514** (trust `/etc/alerts/tls/cert.pem`, or
+  install a CA-signed pair — see Certificates below).
 - Email from LAN devices: SMTP **25** (RFC 1918 only) — relayed out via your smarthost.
 
 ```bash
@@ -94,6 +94,21 @@ unit (`alert-webui.service`).
 > unauthenticated on an untrusted network — use `basic` auth (and TLS) for anything
 > beyond a trusted segment.
 
+## 6. Certificates (TLS)
+
+One keypair at `/etc/alerts/tls/{cert,key}.pem` serves **both** the 6514 syslog
+listener and the web GUI HTTPS. A self-signed pair is made at install; manage it
+with `cert` (menu option `c`). Every change validates key↔cert, then reloads both.
+
+```bash
+sudo ./syslog-alert-router.sh cert status                              # subject/SAN/expiry/key-match
+sudo ./syslog-alert-router.sh cert self-signed --cn syslog.lan --san "10.0.0.9"
+sudo ./syslog-alert-router.sh cert import --cert c.pem --key k.pem --chain chain.pem
+sudo ./syslog-alert-router.sh cert pull --cert user@host:/certs/fullchain.pem \
+     --key user@host:/certs/privkey.pem --cron "0 3 * * 0"             # scp, optionally scheduled
+sudo ./syslog-alert-router.sh cert acme --domain syslog.example.net --dns dns_cf  # acme.sh DNS-01
+```
+
 ## Day-to-day
 
 | Task | Command |
@@ -109,6 +124,7 @@ unit (`alert-webui.service`).
 | Force escalation/digest pass | `sweep` |
 | Manage the web GUI | `webui {enable\|disable\|password\|config\|status}` |
 | Back up / restore config (optionally AES-256 encrypted) | `backup [--password]` / `restore <file> [--password]` (or web GUI → Tools: create/download/delete/import/restore) |
+| Manage the TLS cert (6514 + web GUI) | `cert {status\|self-signed\|import\|pull\|acme}` (or menu `c`) |
 | State of everything | `status` |
 
 ## Notes
