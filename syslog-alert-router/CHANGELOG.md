@@ -4,6 +4,15 @@ All notable changes to `syslog-alert-router.sh` are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [3.14.1] - 2026-12-01
+### Fixed
+- **Apprise relays added after install failed with "apprise not installed".** The
+  library was only pulled in at install time. Now adding or editing an apprise
+  relay in the web GUI installs the Apprise library automatically (apt, then pip
+  fallback), there is a manual **Install Apprise library** button on the Relays
+  tab, and a new `ensure-apprise` CLI command. If auto-install can't run, the
+  relay still saves and the UI says how to install it.
+
 ## [3.14.0] - 2026-12-01
 ### Added
 - **Web GUI: edit relays.** Each relay row now has an **edit** button that loads
