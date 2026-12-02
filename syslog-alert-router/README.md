@@ -319,8 +319,11 @@ editor for HTML and a preview), relays (incl. apprise, each with one-click **tes
 archive/retention settings,
 a **Logs** screen (browse received syslog by host/date, live tail, search, plus
 the alert log), a **Rule Test** screen (classify pasted or replayed log lines
-against your rules, non-destructively, and create a rule from any line), and tools (dry-run, test email via a relay dropdown, validate,
-regenerate, sweep, install, and config backup/restore). It runs as a systemd unit (`alert-webui.service`)
+against your rules, non-destructively, and create a rule from any line), tools (dry-run, test email via a relay dropdown, validate,
+regenerate, sweep, install, and config backup/restore), and a **Certificates** tab
+(view the current TLS cert and install a new one by self-signed regen, pasting
+PEM, importing, pulling from a path/host, or ACME — see Certificate management).
+It runs as a systemd unit (`alert-webui.service`)
 and edits the same YAML through the same CLIs, so GUI and CLI stay in sync.
 
 ```bash
@@ -412,6 +415,13 @@ Four ways to install a certificate:
   ```
   `acme.sh` installs the keypair, registers its own renewal cron, and re-runs the
   appliance's reload hook (`cert reload-hook`) on every renewal.
+
+The menu (option `c`) and the web GUI's **Certificates** tab do the same. In the
+menu, option `i` imports from files and option `t` lets you **paste** the cert/key
+PEM directly (end each block with a line containing only `.`); the GUI uses
+textareas for the same paste-in flow. Since installing a cert restarts the web
+GUI, a GUI-initiated change is applied out-of-band and the page reconnects after a
+few seconds.
 
 > Senders that verify the 6514 certificate (and browsers hitting the GUI) must
 > trust whatever is installed — distribute your CA or the self-signed `cert.pem`
