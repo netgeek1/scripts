@@ -31,7 +31,7 @@
 #   /etc/cron.d/alert-sweeper
 #
 set -euo pipefail
-VERSION="3.11.0"
+VERSION="3.12.0"
 
 ORIG_ARGV=("$@")
 SELF="$(readlink -f "$0" 2>/dev/null || echo "$0")"
@@ -444,7 +444,7 @@ try:
 except ImportError:  # surfaced with a clear message by callers
     yaml = None
 
-__version__ = "3.11.0"
+__version__ = "3.12.0"
 
 CONFIG_DIR = os.environ.get("ALERT_CONFIG_DIR", "/etc/alerts/config")
 TEMPLATE_DIR = os.environ.get("ALERT_TEMPLATE_DIR", "/etc/alerts/templates")
@@ -1883,12 +1883,13 @@ try:
 except ImportError:
     yaml = None
 
-__version__ = "3.11.0"
+__version__ = "3.12.0"
 
 CONFIG_DIR = os.environ.get("ALERT_CONFIG_DIR", "/etc/alerts/config")
 SECRETS_DIR = os.environ.get("ALERT_SECRETS_DIR", "/etc/alerts/secrets")
 LOG_DIR = os.environ.get("ALERT_LOG_DIR", "/var/log/alerts")
 BIN_DIR = os.environ.get("ALERT_BIN_DIR", "/usr/local/bin")
+TEMPLATE_DIR = os.environ.get("ALERT_TEMPLATE_DIR", "/etc/alerts/templates")
 BACKUP_DIR = os.environ.get("ALERT_BACKUP_DIR", "/var/backups/alerts")
 MAINSCRIPT = os.environ.get("ALERT_MAIN", "/usr/local/sbin/syslog-alert-router")
 
@@ -2460,9 +2461,90 @@ def act_backup_delete(d):
         return {"ok": False, "err": str(e)}
 
 
+# --------------------------------------------------------------------------- #
+# email templates (<base>.txt / <base>.html in TEMPLATE_DIR)
+# --------------------------------------------------------------------------- #
+_TPL_NAME = re.compile(r"^[A-Za-z0-9._-]+$")
+TPL_VARS = ["alert", "host", "time", "program", "message", "severity", "level", "count"]
+
+
+def list_templates():
+    bases = {}
+    try:
+        for fn in os.listdir(TEMPLATE_DIR):
+            for ext in ("txt", "html"):
+                if fn.endswith("." + ext):
+                    base = fn[: -(len(ext) + 1)]
+                    if _TPL_NAME.match(base):
+                        bases.setdefault(base, {"name": base, "txt": False, "html": False})
+                        bases[base][ext] = True
+    except FileNotFoundError:
+        pass
+    return sorted(bases.values(), key=lambda e: e["name"])
+
+
+def _tpl_path(name, ext):
+    if not _TPL_NAME.match(name or "") or ext not in ("txt", "html"):
+        return None
+    p = os.path.realpath(os.path.join(TEMPLATE_DIR, "%s.%s" % (name, ext)))
+    root = os.path.realpath(TEMPLATE_DIR)
+    if p != root and not p.startswith(root + os.sep):
+        return None
+    return p
+
+
+def read_template(name, ext):
+    p = _tpl_path(name, ext)
+    if not p:
+        return {"ok": False, "err": "bad template name/format"}
+    try:
+        with open(p, encoding="utf-8") as f:
+            return {"ok": True, "name": name, "ext": ext, "content": f.read()}
+    except FileNotFoundError:
+        return {"ok": True, "name": name, "ext": ext, "content": ""}
+    except OSError as e:
+        return {"ok": False, "err": str(e)}
+
+
+def act_template_save(d):
+    name, ext = d.get("name", ""), d.get("ext", "")
+    p = _tpl_path(name, ext)
+    if not p:
+        return {"ok": False, "err": "name must be letters/digits/._- and format txt or html"}
+    os.makedirs(TEMPLATE_DIR, exist_ok=True)
+    tmp = p + ".tmp"
+    try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.write(d.get("content", ""))
+        os.chmod(tmp, 0o644)
+        os.replace(tmp, p)
+    except OSError as e:
+        return {"ok": False, "err": str(e)}
+    return {"ok": True, "name": name, "ext": ext}
+
+
+def act_template_delete(d):
+    name = d.get("name", "")
+    if not _TPL_NAME.match(name or ""):
+        return {"ok": False, "err": "bad template name"}
+    if name == "generic":
+        return {"ok": False, "err": "the 'generic' fallback template cannot be deleted"}
+    removed = []
+    for ext in ("txt", "html"):
+        p = _tpl_path(name, ext)
+        if p and os.path.exists(p):
+            try:
+                os.remove(p)
+                removed.append("%s.%s" % (name, ext))
+            except OSError as e:
+                return {"ok": False, "err": str(e)}
+    return {"ok": True, "removed": removed}
+
+
 API_POST = {
     "rule/set": act_rule_set, "rule/del": act_rule_del, "rule/order": act_rule_order,
     "backup": act_backup, "restore": act_restore, "backup/delete": act_backup_delete,
+    "template/save": act_template_save, "template/delete": act_template_delete,
     "rule/match-mode": act_match_mode, "setting": act_setting,
     "group/set": act_group_set, "group/del": act_group_del,
     "relay/add": act_relay_add, "relay/edit": act_relay_edit,
@@ -2536,6 +2618,10 @@ class Handler(BaseHTTPRequestHandler):
             })
         q = parse_qs(urlparse(self.path).query)
         q1 = lambda k, d="": (q.get(k, [d])[0])
+        if path == "/api/templates":
+            return self._json({"ok": True, "templates": list_templates(), "vars": TPL_VARS})
+        if path == "/api/template":
+            return self._json(read_template(q1("name"), q1("ext", "txt")))
         if path == "/api/backups":
             return self._json({"ok": True, "backups": list_backups(), "dir": BACKUP_DIR})
         if path == "/api/backup/get":
@@ -2746,6 +2832,31 @@ display:none;max-width:90%;box-shadow:0 4px 16px rgba(0,0,0,.3)}
      <label>Name</label><input id="g-name">
      <label>Emails (comma-separated)</label><input id="g-emails">
      <button class="act" onclick="groupSet()">Save group</button></div></section>
+ <section id="s-templates"><h2>Email templates</h2>
+   <p class="mut" style="font-size:12px;margin:0 0 8px">Each template has a plain-text
+     (<code>.txt</code>) and an optional HTML (<code>.html</code>) body. Rules pick a template
+     by name; <code>generic</code> is the fallback. Placeholders: <span id="tpl-vars"></span></p>
+   <div style="display:flex;gap:16px;flex-wrap:wrap">
+     <div style="min-width:180px"><div id="tpl-list"></div>
+       <div class="card" style="margin-top:8px"><b>New template</b>
+         <label>Name</label><input id="tpl-new-name" placeholder="e.g. ssh_alert">
+         <button class="sec" style="margin-top:6px" onclick="tplNew()">Create</button></div></div>
+     <div style="flex:1;min-width:320px">
+       <div class="card">
+         <div style="display:flex;gap:8px;align-items:center">
+           <b id="tpl-editing">(select a template)</b><span style="flex:1"></span>
+           <select id="tpl-fmt" onchange="tplLoad()"><option value="txt">text (.txt)</option><option value="html">HTML (.html)</option></select>
+         </div>
+         <textarea id="tpl-body" style="min-height:220px;margin-top:8px" placeholder="Template body with {{host}} {{message}} ..."></textarea>
+         <div style="display:flex;gap:8px;margin-top:8px;flex-wrap:wrap">
+           <button class="act" onclick="tplSave()">Save</button>
+           <button class="sec" onclick="tplPreview()">Preview (sample)</button>
+           <button class="sec danger" onclick="tplDelete()">Delete template</button>
+         </div>
+       </div>
+       <div class="card"><b>Preview</b><div id="tpl-preview"><span class=mut>(click Preview)</span></div></div>
+     </div>
+   </div></section>
  <section id="s-relays"><h2>Relays</h2><div id="relays"></div>
    <div class="card"><b>Add relay</b><div id="relayform"></div></div></section>
  <section id="s-archive"><h2>Archive &amp; settings</h2><div id="archive"></div></section>
@@ -2828,8 +2939,9 @@ display:none;max-width:90%;box-shadow:0 4px 16px rgba(0,0,0,.3)}
 <div id="toast"></div>
 <script>
 const TABS=[["status","Status"],["rules","Rules"],["recipients","Recipients"],
-["relays","Relays"],["archive","Archive"],["logs","Logs"],["ruletest","Rule Test"],["tools","Tools"]];
-let CFG={}, LOGIDX=null, LIVETIMER=null, RTRESULTS=[];
+["templates","Templates"],["relays","Relays"],["archive","Archive"],["logs","Logs"],
+["ruletest","Rule Test"],["tools","Tools"]];
+let CFG={}, LOGIDX=null, LIVETIMER=null, RTRESULTS=[], TEMPLATES=[], TPLVARS=[];
 const $=s=>document.querySelector(s), esc=s=>(s==null?"":String(s))
  .replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
 // Explicit element access (hyphenated ids are NOT valid JS identifiers / globals).
@@ -2858,7 +2970,9 @@ async function act(path,body){const r=await api(path,body||{});
 async function loadAll(){
  const st=await api("status");$("#ver").textContent="v"+st.version;
  $("#status").textContent=st.status||"";$("#recent").textContent=(st.recent||[]).join("\n")||"(none)";
- CFG=await api("config");renderRules();renderGroups();renderRelays();renderArchive();renderRuleForm();renderRelayForm();renderToolsRelays();renderBackups();}
+ CFG=await api("config");
+ try{const t=await api('templates');TEMPLATES=(t&&t.templates)||[];TPLVARS=(t&&t.vars)||[];}catch(e){TEMPLATES=[];}
+ renderRules();renderGroups();renderRelays();renderArchive();renderRuleForm();renderRelayForm();renderToolsRelays();renderBackups();renderTemplates();}
 async function renderBackups(){const el=gE('backups');if(!el)return;
  let r;try{r=await api('backups');}catch(e){el.textContent="(backup list unavailable)";return;}
  const b=(r&&r.backups)||[];
@@ -2921,19 +3035,31 @@ function renderRules(){const a=CFG.alerts||{},mm=(CFG.settings||{}).match_mode||
   <input id=ord placeholder="${esc(Object.keys(a).join(', '))}">
   <button class=sec onclick="act('rule/order',{order:$('#ord').value}).then(loadAll)">Reorder</button></div>`;
  $("#rules").innerHTML=h;}
-function renderRuleForm(){const groups=Object.keys(CFG.groups||{}).join(", ");
+function setMulti(id,values){const el=gE(id);if(!el)return;
+ const set=new Set([].concat(values==null?[]:values).map(String));
+ [...el.options].forEach(o=>{o.selected=set.has(o.value);});}
+function getMulti(id){const el=gE(id);if(!el)return "";
+ return [...el.selectedOptions].map(o=>o.value).join(",");}
+function renderRuleForm(){
+ const groups=Object.keys(CFG.groups||{});
  const relays=Object.keys((CFG.relays||{}).defs||{}).join(", ");
+ const gopts=groups.map(g=>`<option value="${esc(g)}">${esc(g)}</option>`).join("")||'<option disabled>(no groups yet)</option>';
+ const topts='<option value="">(default / generic)</option>'
+   +TEMPLATES.map(t=>`<option value="${esc(t.name)}">${esc(t.name)}</option>`).join("");
  $("#ruleform").innerHTML=`
   <div class=row><div><label>Name</label><input id=r-name></div>
    <div><label>Severity</label><input id=r-sev placeholder="critical/high/medium/low/info"></div></div>
   <label>Match regex</label><input id=r-regex>
-  <div class=row><div><label>Recipient group(s) [${esc(groups)}]</label><input id=r-rcp></div>
+  <div class=row>
+   <div><label>Recipient group(s) — Ctrl/Cmd-click for multiple</label>
+     <select id=r-rcp multiple size=3>${gopts}</select></div>
    <div><label>Relay(s) [${esc(relays)}, blank=default]</label><input id=r-relay></div></div>
   <div class=row><div><label>Program =~ (regex, blank=any)</label><input id=r-prog></div>
    <div><label>Program != (regex)</label><input id=r-progx></div></div>
   <div class=row><div><label>Host =~ (regex)</label><input id=r-host></div>
    <div><label>Host != (regex)</label><input id=r-hostx></div></div>
-  <div class=row><div><label>Template</label><input id=r-tpl></div>
+  <div class=row>
+   <div><label>Template</label><select id=r-tpl>${topts}</select></div>
    <div><label>Escalate after (e.g. 4h) → group</label>
     <div style="display:flex;gap:6px"><input id=r-esc placeholder=4h><input id=r-escg placeholder=group></div></div></div>
   <label><input type=checkbox id=r-digest style=width:auto> digest only &nbsp;
@@ -2941,15 +3067,15 @@ function renderRuleForm(){const groups=Object.keys(CFG.groups||{}).join(", ");
   <button class=act style=margin-top:8px onclick=ruleSave()>Save rule</button>`;}
 function editRule(n){const x=(CFG.alerts||{})[n]||{};show('rules');
  sV('r-name',n);sV('r-regex',x.regex);sV('r-sev',x.severity);
- sV('r-rcp',x.recipients);sV('r-relay',x.relay||(x.relays?x.relays.join(","):""));
+ setMulti('r-rcp',x.recipients);sV('r-relay',x.relay||(x.relays?x.relays.join(","):""));
  sV('r-prog',x.program);sV('r-progx',x.program_exclude);
- sV('r-host',x.host);sV('r-hostx',x.host_exclude);sV('r-tpl',x.template);
+ sV('r-host',x.host);sV('r-hostx',x.host_exclude);sV('r-tpl',x.template||'');
  sV('r-esc',x.escalation_after);sV('r-escg',x.escalation_group);
  sC('r-digest',x.digest);sC('r-stop',x.stop);
  window.scrollTo(0,document.body.scrollHeight);}
 async function ruleSave(){if(!gV('r-name')){toast("name required");return;}
  const d={name:gV('r-name'),regex:gV('r-regex'),severity:gV('r-sev'),
- recipients:gV('r-rcp'),relay:gV('r-relay'),program:gV('r-prog'),program_exclude:gV('r-progx'),
+ recipients:getMulti('r-rcp'),relay:gV('r-relay'),program:gV('r-prog'),program_exclude:gV('r-progx'),
  host:gV('r-host'),host_exclude:gV('r-hostx'),template:gV('r-tpl'),
  escalation_after:gV('r-esc'),escalation_group:gV('r-escg'),
  digest:gC('r-digest'),stop:gC('r-stop')};
@@ -3097,6 +3223,40 @@ function logLiveStart(){logLiveStop();const src=gV('lg-src');
    if(r&&r.ok!==false){const o=gE('lg-out');o.textContent=(r.lines||[]).join("\n")||"(waiting for data)";o.scrollTop=o.scrollHeight;}};
  pull();LIVETIMER=setInterval(pull,3000);}
 function logLiveStop(){if(LIVETIMER){clearInterval(LIVETIMER);LIVETIMER=null;}}
+// ---- Templates tab ----
+let TPLCUR="";
+function renderTemplates(){const el=gE('tpl-list');if(!el)return;
+ const vv=gE('tpl-vars');if(vv)vv.innerHTML=(TPLVARS||[]).map(v=>`<code>{{${esc(v)}}}</code>`).join(" ");
+ let h='<div class=card><b>Templates</b><table style="margin-top:4px">';
+ TEMPLATES.forEach(t=>{h+=`<tr><td><button class=sec style="width:100%;text-align:left" onclick='tplEdit(${JSON.stringify(t.name)})'>${esc(t.name)}</button></td>`
+  +`<td class=mut style="font-size:11px">${t.txt?'txt':''}${t.txt&&t.html?' + ':''}${t.html?'html':''}</td></tr>`;});
+ if(!TEMPLATES.length)h+='<tr><td class=mut>(none)</td></tr>';
+ el.innerHTML=h+'</table></div>';}
+function tplEdit(name){TPLCUR=name;gE('tpl-editing').textContent=name;
+ const t=TEMPLATES.find(x=>x.name===name);
+ sV('tpl-fmt',(t&&!t.txt&&t.html)?'html':'txt');tplLoad();}
+async function tplLoad(){if(!TPLCUR){return;}
+ const fmt=gV('tpl-fmt');const r=await api('template?name='+encodeURIComponent(TPLCUR)+'&ext='+fmt);
+ sV('tpl-body',(r&&r.ok!==false)?(r.content||''):'');gE('tpl-preview').innerHTML='<span class=mut>(click Preview)</span>';}
+async function tplSave(){if(!TPLCUR){toast('select or create a template first');return;}
+ const r=await act('template/save',{name:TPLCUR,ext:gV('tpl-fmt'),content:gV('tpl-body')});
+ if(r.ok!==false){toast('saved '+TPLCUR+'.'+gV('tpl-fmt'),true);const t=await api('templates');TEMPLATES=(t&&t.templates)||[];renderTemplates();renderRuleForm();}}
+async function tplDelete(){if(!TPLCUR)return;if(!confirm('Delete template "'+TPLCUR+'" (both .txt and .html)?'))return;
+ const r=await act('template/delete',{name:TPLCUR});
+ if(r.ok!==false){toast('deleted '+TPLCUR,true);TPLCUR='';gE('tpl-editing').textContent='(select a template)';sV('tpl-body','');
+  const t=await api('templates');TEMPLATES=(t&&t.templates)||[];renderTemplates();renderRuleForm();}}
+function tplNew(){const n=(gV('tpl-new-name')||'').trim();
+ if(!/^[A-Za-z0-9._-]+$/.test(n)){toast('name: letters, digits, . _ - only');return;}
+ TPLCUR=n;gE('tpl-editing').textContent=n;sV('tpl-fmt','txt');sV('tpl-body','');sV('tpl-new-name','');
+ gE('tpl-preview').innerHTML='<span class=mut>(edit, then Save to create)</span>';show('templates');}
+function tplPreview(){const sample={alert:'DISK_FULL',host:'fw01',time:new Date().toISOString().slice(0,19),
+ program:'kernel',message:'filesystem full on /var',severity:'high',level:'high',count:'1'};
+ let body=gV('tpl-body').replace(/\{\{\s*(\w+)\s*\}\}/g,(m,k)=>sample[k]!=null?sample[k]:'');
+ const el=gE('tpl-preview');
+ if(gV('tpl-fmt')==='html'){const f=document.createElement('iframe');
+   f.setAttribute('sandbox','');f.style.cssText='width:100%;min-height:160px;border:1px solid var(--line);border-radius:6px;background:#fff';
+   el.innerHTML='';el.appendChild(f);f.srcdoc=body;}
+ else{el.innerHTML='<pre style="margin:0">'+esc(body)+'</pre>';}}
 // ---- Rule Test tab ----
 function rtSrcChange(){const arch=gV('rt-src')=='archive';
  gE('rt-paste').style.display=arch?'none':'';
@@ -3141,7 +3301,7 @@ function rtMakeRule(i){const x=RTRESULTS[i];if(!x)return;
  // regex-escape the message so it's a valid literal starting point to generalize
  const rx=(x.message||"").slice(0,200).replace(/[.*+?^${}()|[\]\\]/g,'\\$&');
  show('rules');
- sV('r-name','');sV('r-regex',rx);sV('r-sev','');sV('r-rcp','');sV('r-relay','');
+ sV('r-name','');sV('r-regex',rx);sV('r-sev','');setMulti('r-rcp',[]);sV('r-relay','');
  sV('r-prog',x.program||'');sV('r-progx','');sV('r-host','');sV('r-hostx','');
  sV('r-tpl','');sV('r-esc','');sV('r-escg','');sC('r-digest',false);sC('r-stop',false);
  toast('pre-filled a rule from this line — set a name + recipients, generalize the regex, then Save',true);
