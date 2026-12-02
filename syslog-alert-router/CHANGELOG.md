@@ -4,6 +4,25 @@ All notable changes to `syslog-alert-router.sh` are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [3.18.0] - 2026-12-02
+### Added
+- **Certificates tab in the web GUI** — full parity with the `cert` CLI: shows the
+  current cert (status/SAN/expiry/key-match) and installs a new one by self-signed
+  regeneration, **pasting** a cert/key/chain as PEM text, import, pull (path/host,
+  with optional cron), or ACME issuance. New `/api/cert` (status) and
+  `/api/cert/{self-signed,import,pull,acme}` endpoints shell the same subcommands,
+  writing any pasted PEM to `0600` temp files with client- and server-side PEM
+  validation.
+- **Paste cert/key as text** — the CLI menu gains option `t` (paste each PEM block,
+  end with a line containing only `.`), and the GUI uses textareas, so you no
+  longer need the cert/key files on the box first. Menu option `i` (import from
+  files) now guards against blank paths.
+
+### Changed
+- `cert_reload` restarts the web GUI **out-of-band** (via `systemd-run`) so a
+  cert change initiated from the GUI isn't killed mid-response; the page shows
+  "reconnecting…" and auto-reloads a few seconds later.
+
 ## [3.17.0] - 2026-12-02
 ### Added
 - **Certificate management** (`cert` command / menu option `c`) for the single TLS
@@ -21,20 +40,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
     DNS-01; registers a `cert reload-hook` so renewals reload both services.
   Every install is atomic (cert `0644`, key `0600`) and reloads syslog-ng +
   restarts the web GUI.
-- **Certificates tab in the web GUI** — full parity with the CLI: shows the
-  current cert (status/SAN/expiry/key-match) and offers self-signed regeneration,
-  **paste** a cert/key/chain as PEM text, import, pull (path/host, with optional
-  cron), and ACME issuance. Because installing a cert restarts the GUI, the change
-  is applied out-of-band (via `systemd-run`) so the request completes first, and
-  the page auto-reconnects a few seconds later.
-- **Paste cert/key as text** — both the CLI menu (option `t`) and the GUI accept
-  pasted PEM, not just file paths, so you don't need the files on the box first.
 
 ### Changed
 - CLI main menu now accepts **`0`** (as well as `q`) to quit.
 - The web GUI relay form's guided-Apprise **service dropdown is alphabetized**.
-- `cert_reload` restarts the web GUI out-of-band so a GUI-initiated cert change
-  isn't killed mid-response.
 
 ## [3.16.0] - 2026-12-02
 ### Added
