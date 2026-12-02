@@ -4,6 +4,28 @@ All notable changes to `syslog-alert-router.sh` are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [3.17.0] - 2026-12-02
+### Added
+- **Certificate management** (`cert` command / menu option `c`) for the single TLS
+  keypair shared by the **6514 syslog listener and the web GUI HTTPS**
+  (`/etc/alerts/tls/{cert,key}.pem`). Four modes:
+  - `cert status` — subject, SAN, issuer, expiry (with a soon-to-expire warning),
+    self-signed vs CA-signed, and a key↔cert match check.
+  - `cert self-signed [--cn] [--san a,b] [--days]` — regenerate the built-in pair
+    with a custom CN and SANs (IPs auto-detected as `IP:`, names as `DNS:`).
+  - `cert import --cert --key [--chain]` — install your own files; validates the
+    key matches the cert and appends the chain into a fullchain.
+  - `cert pull --cert SRC --key SRC [--chain SRC] [--cron "SCHED"]` — fetch from a
+    local path or `user@host:path` (`scp`), optionally on a cron schedule.
+  - `cert acme --domain --dns PROVIDER [--acme-sh]` — issue/renew via `acme.sh`
+    DNS-01; registers a `cert reload-hook` so renewals reload both services.
+  Every install is atomic (cert `0644`, key `0600`) and reloads syslog-ng +
+  restarts the web GUI.
+
+### Changed
+- CLI main menu now accepts **`0`** (as well as `q`) to quit.
+- The web GUI relay form's guided-Apprise **service dropdown is alphabetized**.
+
 ## [3.16.0] - 2026-12-02
 ### Added
 - **12 more services in the guided Apprise URL builder**: Google Chat, Signal
