@@ -4,6 +4,16 @@ All notable changes to `syslog-alert-router.sh` are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [3.15.0] - 2026-12-02
+### Added
+- **WYSIWYG editor for HTML templates** (Templates tab). HTML templates now have a
+  **Visual / HTML source** toggle: the visual mode is a built-in, dependency-free
+  rich-text editor (bold/italic/underline, H1/H2/paragraph, bullet & numbered
+  lists, links, a basic table, clear-formatting) with an **Insert {{…}}**
+  placeholder dropdown. Switching modes keeps the two views in sync; text (`.txt`)
+  templates stay a plain editor with the same placeholder insert. Works fully
+  offline — no external editor library.
+
 ## [3.14.2] - 2026-12-02
 ### Fixed
 - **Apprise auto-install now reports WHY it failed** instead of a bare warning. It
