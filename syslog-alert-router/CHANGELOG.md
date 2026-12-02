@@ -4,6 +4,19 @@ All notable changes to `syslog-alert-router.sh` are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [3.19.0] - 2026-12-02
+### Added
+- **Certificate PUSH deploy** (`cert deploy` / menu option `d` / web GUI button) —
+  this appliance can now be a deploy *target* for a central cert manager (e.g. an
+  acme.sh/wildcard host), matching that deployment pattern. The manager scp's a new
+  cert/key into the root-only inbox (`/etc/alerts/tls/incoming/`) and runs
+  `syslog-alert-router cert deploy` over SSH; the hook installs it (same validation
+  as import), reloads syslog-ng + the web GUI, and clears the inbox. Accepts
+  `cert.pem`+`key.pem` or `fullchain.pem`+`privkey.pem` (plus optional `chain.pem`),
+  or explicit `--cert/--key/--chain`/`--inbox`. The inbox is created on install;
+  `cert status` and the GUI show when a cert is staged, and the GUI prints the exact
+  scp/ssh push commands for this host.
+
 ## [3.18.0] - 2026-12-02
 ### Added
 - **Certificates tab in the web GUI** — full parity with the `cert` CLI: shows the
