@@ -31,7 +31,7 @@
 #   /etc/cron.d/alert-sweeper
 #
 set -euo pipefail
-VERSION="3.13.1"
+VERSION="3.14.0"
 
 ORIG_ARGV=("$@")
 SELF="$(readlink -f "$0" 2>/dev/null || echo "$0")"
@@ -444,7 +444,7 @@ try:
 except ImportError:  # surfaced with a clear message by callers
     yaml = None
 
-__version__ = "3.13.1"
+__version__ = "3.14.0"
 
 CONFIG_DIR = os.environ.get("ALERT_CONFIG_DIR", "/etc/alerts/config")
 TEMPLATE_DIR = os.environ.get("ALERT_TEMPLATE_DIR", "/etc/alerts/templates")
@@ -766,7 +766,9 @@ def _send_apprise(relay, settings, subject, text_body, severity, log):
     ok = ap.notify(title=subject, body=text_body, notify_type=ntype,
                    body_format="text")
     if not ok:
-        raise RuntimeError("apprise delivery failed (all targets in relay)")
+        raise RuntimeError("apprise delivery rejected by the target — check the "
+                           "webhook/token is valid and that this host can reach the "
+                           "service over the network")
 
 
 def send_mail(settings, to_list, subject, text_body, html_body=None,
@@ -806,11 +808,12 @@ def send_mail(settings, to_list, subject, text_body, html_body=None,
                 _send_smtp(r, settings, msg, to_clean, log)
             return True, name
         except Exception as e:
-            errors.append("%s:%s" % (name, type(e).__name__))
+            msg = str(e) or type(e).__name__
+            errors.append("%s: %s" % (name, msg[:200]))
             if log:
                 log.warning("relay %s failed: %s", name, e)  # never includes the secret
             continue
-    return False, "all relays failed (%s)" % ", ".join(errors)
+    return False, "all relays failed (%s)" % "; ".join(errors)
 __ALERTLIB_PY__
   backup "$DISPATCH"
   atomic_write "$DISPATCH" 0755 <<'__DISPATCHER_PY__'
@@ -1883,7 +1886,7 @@ try:
 except ImportError:
     yaml = None
 
-__version__ = "3.13.1"
+__version__ = "3.14.0"
 
 CONFIG_DIR = os.environ.get("ALERT_CONFIG_DIR", "/etc/alerts/config")
 SECRETS_DIR = os.environ.get("ALERT_SECRETS_DIR", "/etc/alerts/secrets")
@@ -2941,7 +2944,7 @@ display:none;max-width:90%;box-shadow:0 4px 16px rgba(0,0,0,.3)}
 const TABS=[["status","Status"],["rules","Rules"],["recipients","Recipients"],
 ["templates","Templates"],["relays","Relays"],["archive","Archive"],["logs","Logs"],
 ["ruletest","Rule Test"],["tools","Tools"]];
-let CFG={}, LOGIDX=null, LIVETIMER=null, RTRESULTS=[], TEMPLATES=[], TPLVARS=[];
+let CFG={}, LOGIDX=null, LIVETIMER=null, RTRESULTS=[], TEMPLATES=[], TPLVARS=[], RL_EDITING="";
 const $=s=>document.querySelector(s), esc=s=>(s==null?"":String(s))
  .replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
 // Explicit element access (hyphenated ids are NOT valid JS identifiers / globals).
@@ -3100,16 +3103,21 @@ function renderRelays(){const r=CFG.relays||{order:[],defs:{}};let h=`<p class=m
   else tgt=`${esc(x.host)}:${esc(x.port||25)} ${esc(x.security||"none")}${x.auth?" auth":""}`;
   h+=`<tr><td><b>${esc(n)}</b></td><td>${esc(t)}</td><td>${esc(tgt)}</td>
    <td><button class=sec onclick='testRelay(${JSON.stringify(n)})'>test</button>
+   <button class=sec onclick='editRelay(${JSON.stringify(n)})'>edit</button>
    <button class=sec onclick='relayPass(${JSON.stringify(n)})'>secret</button>
    <button class="sec danger" onclick='delRelay(${JSON.stringify(n)})'>del</button></td></tr>`;});
  h+="</table><label>Failover order</label><input id=rord placeholder='"+esc((r.order||[]).join(", "))+"'>"
   +"<button class=sec onclick=\"act('relay/order',{order:$('#rord').value}).then(loadAll)\">Set order</button>";
  $("#relays").innerHTML=h;}
-function renderRelayForm(){$("#relayform").innerHTML=`
+function renderRelayForm(){RL_EDITING="";$("#relayform").innerHTML=`
   <div class=row><div><label>Name (short label, not the URL)</label><input id=rl-name placeholder="e.g. discord-alerts"></div>
    <div><label>Transport</label><select id=rl-tr onchange=relayFields()>
     <option>smtp</option><option>sendmail</option><option>apprise</option></select></div></div>
-  <div id=rl-fields></div><button class=act style=margin-top:8px onclick=relayAdd()>Add relay</button>`;
+  <div id=rl-fields></div>
+  <div style="display:flex;gap:8px;align-items:center;margin-top:8px">
+    <button class=act id=rl-submit onclick=relaySubmit()>Add relay</button>
+    <button class=sec id=rl-cancel style=display:none onclick=relayCancelEdit()>Cancel edit</button>
+    <span class=mut id=rl-editmsg></span></div>`;
  relayFields();}
 function relayFields(){const t=gV('rl-tr');let h="";
  if(t=="smtp")h=`<div class=row><div><label>Host</label><input id=rl-host></div>
@@ -3204,6 +3212,29 @@ async function testRelay(n){const defs=(CFG.relays||{}).defs||{};
  const r=await api("mailtest",{to:to,relay:n});
  const msg=((r.out||"")+(r.err||"")).trim()||(r.ok?"sent":"failed");
  $("#out").textContent=msg;toast(msg,r.ok);}
+function relaySubmit(){return RL_EDITING?relayEditSave():relayAdd();}
+function editRelay(name){const d=((CFG.relays||{}).defs||{})[name];if(!d)return;
+ show('relays');RL_EDITING=name;
+ const t=d.transport||'smtp';sV('rl-tr',t);relayFields();
+ sV('rl-name',name);const nm=gE('rl-name');if(nm)nm.readOnly=true;
+ if(t=='smtp'){sV('rl-host',d.host);sV('rl-port',d.port||'587');sV('rl-sec',d.security||'none');sV('rl-from',d.from||'');
+   if(d.auth){sC('rl-auth',true);const w=gE('rl-userwrap');if(w)w.style.display='block';sV('rl-user',d.user||'');}}
+ else if(t=='sendmail'){sV('rl-sm',d.sendmail||'');}
+ else {sV('rl-urls',[].concat(d.urls||[]).join(', '));}
+ const b=gE('rl-submit');if(b)b.textContent='Save changes';
+ const c=gE('rl-cancel');if(c)c.style.display='';
+ const m=gE('rl-editmsg');if(m)m.textContent='editing "'+name+'" (name fixed; leave password blank to keep it)';
+ window.scrollTo(0,document.body.scrollHeight);}
+function relayCancelEdit(){RL_EDITING='';renderRelayForm();}
+async function relayEditSave(){const t=gV('rl-tr'),name=RL_EDITING;if(!name)return;
+ const d={name};
+ if(t=='smtp'){d.host=gV('rl-host');d.port=gV('rl-port');d.security=gV('rl-sec');d.from=gV('rl-from');
+   d.auth=gC('rl-auth')?'on':'off';if(gC('rl-auth'))d.user=gV('rl-user');
+   if(gV('rl-pass')){const p=await act('relay/password',{name,secret:gV('rl-pass')});if(p.ok===false)return;d.secret_file=p.path;}}
+ else if(t=='sendmail'){d.sendmail=gV('rl-sm');}
+ else {if(!gV('rl-urls')){toast('at least one URL required');return;}d.urls=gV('rl-urls');
+   if(gV('rl-pass')){const p=await act('relay/password',{name,secret:gV('rl-pass')});if(p.ok===false)return;d.secret_file=p.path;}}
+ const r=await act('relay/edit',d);if(r.ok!==false){toast('saved '+name,true);RL_EDITING='';loadAll();}}
 async function relayPass(n){const s=prompt("New secret/token for relay "+n+" (stored 0600):");
  if(s)await act('relay/password',{name:n,secret:s});}
 async function delRelay(n){if(!confirm("Delete relay "+n+"?"))return;await act('relay/del',{name:n});loadAll();}
