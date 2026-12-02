@@ -31,7 +31,7 @@
 #   /etc/cron.d/alert-sweeper
 #
 set -euo pipefail
-VERSION="3.16.0"
+VERSION="3.17.0"
 
 ORIG_ARGV=("$@")
 SELF="$(readlink -f "$0" 2>/dev/null || echo "$0")"
@@ -154,6 +154,176 @@ ensure_tls_cert() {
     warn "openssl cert generation failed; TLS listener will not start."
     return 1
   fi
+}
+
+# =============================================================================
+# certificate management (manual import / pull / ACME / self-signed)
+# Manages $TLSDIR/{cert,key}.pem used by BOTH the syslog TLS listener (6514)
+# and the web GUI HTTPS.
+# =============================================================================
+cert_reload() {
+  info "Reloading services to pick up the certificate..."
+  reload_syslogng || warn "syslog-ng reload failed; check: journalctl -xeu syslog-ng"
+  command -v systemctl >/dev/null 2>&1 && systemctl restart alert-webui >/dev/null 2>&1 || true
+}
+
+# 0 if the key matches the cert (compares public-key modulus).
+cert_key_matches() {
+  command -v openssl >/dev/null 2>&1 || return 0
+  local cm km
+  cm="$(openssl x509 -noout -pubkey -in "$1" 2>/dev/null | openssl md5 2>/dev/null)"
+  km="$(openssl pkey -pubout -in "$2" 2>/dev/null | openssl md5 2>/dev/null)"
+  [ -n "$cm" ] && [ "$cm" = "$km" ]
+}
+
+cert_install_files() {  # $1 cert(or fullchain)  $2 key
+  mkdir -p "$TLSDIR"; chmod 0700 "$TLSDIR"
+  install -m 0644 "$1" "$TLSDIR/cert.pem"
+  install -m 0600 "$2" "$TLSDIR/key.pem"
+}
+
+_cert_fetch() {  # $1 src (local path or user@host:path)  $2 dest
+  case "$1" in
+    *@*:*|*:*/*) scp -q -o BatchMode=yes -- "$1" "$2";;
+    *)           cp -- "$1" "$2";;
+  esac
+}
+
+cert_status() {
+  local c="$TLSDIR/cert.pem"
+  [ -s "$c" ] || { echo "No certificate installed at $c"; return 0; }
+  if ! command -v openssl >/dev/null 2>&1; then echo "Certificate present at $c (openssl unavailable for details)"; return 0; fi
+  echo "Certificate: $c"
+  openssl x509 -in "$c" -noout -subject -issuer -dates 2>/dev/null | sed 's/^/  /'
+  openssl x509 -in "$c" -noout -ext subjectAltName 2>/dev/null | grep -v 'X509v3' | sed 's/^ */  SAN: /'
+  local s i; s="$(openssl x509 -in "$c" -noout -subject 2>/dev/null)"; i="$(openssl x509 -in "$c" -noout -issuer 2>/dev/null)"
+  [ "${s#subject*=}" = "${i#issuer*=}" ] && echo "  type: self-signed" || echo "  type: CA-signed"
+  local end es now days; end="$(openssl x509 -in "$c" -noout -enddate 2>/dev/null | cut -d= -f2)"
+  es="$(date -d "$end" +%s 2>/dev/null || echo "")"; now="$(date +%s)"
+  [ -n "$es" ] && { days=$(( (es-now)/86400 )); echo "  expires in: $days day(s)"; [ "$days" -lt 14 ] && warn "certificate expires soon."; }
+  cert_key_matches "$c" "$TLSDIR/key.pem" && echo "  key matches cert: yes" || warn "key does NOT match the certificate"
+}
+
+cert_self_signed() {
+  command -v openssl >/dev/null 2>&1 || die "openssl required"
+  local cn="" san="" days=3650
+  while [ $# -gt 0 ]; do case "$1" in
+    --cn) cn="$2"; shift;; --san) san="$2"; shift;; --days) days="$2"; shift;;
+    *) warn "unknown option: $1";; esac; shift; done
+  [ -n "$cn" ] || cn="$(hostname -f 2>/dev/null || hostname || echo syslog)"
+  mkdir -p "$TLSDIR"; chmod 0700 "$TLSDIR"
+  local sanlist="DNS:$cn" item oifs="$IFS"; IFS=','
+  for item in $san; do item="$(printf '%s' "$item" | tr -d '[:space:]')"; [ -z "$item" ] && continue
+    if printf '%s' "$item" | grep -qE '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$'; then sanlist="$sanlist,IP:$item"; else sanlist="$sanlist,DNS:$item"; fi
+  done; IFS="$oifs"
+  info "Generating self-signed cert (CN=$cn, SAN=$sanlist, ${days}d)"
+  local tc tk; tc="$(mktemp)"; tk="$(mktemp)"
+  if openssl req -x509 -newkey rsa:2048 -nodes -days "$days" -keyout "$tk" -out "$tc" \
+       -subj "/CN=$cn" -addext "subjectAltName=$sanlist" >/dev/null 2>&1; then
+    cert_install_files "$tc" "$tk"; rm -f "$tc" "$tk"
+    info "Self-signed certificate installed."; cert_reload
+  else rm -f "$tc" "$tk"; die "cert generation failed"; fi
+}
+
+cert_import() {
+  local cert="" key="" chain=""
+  while [ $# -gt 0 ]; do case "$1" in
+    --cert) cert="$2"; shift;; --key) key="$2"; shift;; --chain) chain="$2"; shift;;
+    *) warn "unknown option: $1";; esac; shift; done
+  [ -s "$cert" ] && [ -s "$key" ] || die "need --cert FILE and --key FILE"
+  command -v openssl >/dev/null 2>&1 && { openssl x509 -in "$cert" -noout >/dev/null 2>&1 || die "not a valid certificate: $cert"; }
+  cert_key_matches "$cert" "$key" || die "key does not match the certificate"
+  local full; full="$(mktemp)"; cat "$cert" > "$full"
+  [ -n "$chain" ] && [ -s "$chain" ] && cat "$chain" >> "$full"
+  cert_install_files "$full" "$key"; rm -f "$full"
+  info "Certificate imported."; cert_reload
+}
+
+cert_pull() {
+  local cert="" key="" chain="" cron=""
+  while [ $# -gt 0 ]; do case "$1" in
+    --cert) cert="$2"; shift;; --key) key="$2"; shift;; --chain) chain="$2"; shift;;
+    --cron) cron="$2"; shift;;
+    *) warn "unknown option: $1";; esac; shift; done
+  [ -n "$cert" ] && [ -n "$key" ] || die "need --cert SRC and --key SRC (local path or user@host:path)"
+  local tc tk full tch; tc="$(mktemp)"; tk="$(mktemp)"; full="$(mktemp)"
+  _cert_fetch "$cert" "$tc" || { rm -f "$tc" "$tk" "$full"; die "could not fetch cert from $cert"; }
+  _cert_fetch "$key" "$tk"  || { rm -f "$tc" "$tk" "$full"; die "could not fetch key from $key"; }
+  command -v openssl >/dev/null 2>&1 && { openssl x509 -in "$tc" -noout >/dev/null 2>&1 || { rm -f "$tc" "$tk" "$full"; die "fetched cert is invalid"; }; }
+  cert_key_matches "$tc" "$tk" || { rm -f "$tc" "$tk" "$full"; die "fetched key does not match the certificate"; }
+  cat "$tc" > "$full"
+  if [ -n "$chain" ]; then tch="$(mktemp)"; _cert_fetch "$chain" "$tch" && cat "$tch" >> "$full"; rm -f "$tch"; fi
+  cert_install_files "$full" "$tk"; rm -f "$tc" "$tk" "$full"
+  info "Certificate pulled and installed."
+  if [ -n "$cron" ]; then
+    local cmd="$MAIN_SBIN cert pull --cert $cert --key $key"
+    [ -n "$chain" ] && cmd="$cmd --chain $chain"
+    atomic_write /etc/cron.d/alert-cert-pull 0644 <<CRON
+# Generated by syslog-alert-router.sh -- periodic certificate pull
+SHELL=/bin/sh
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+$cron root $cmd >/var/log/alerts/cert-pull.log 2>&1
+CRON
+    info "Scheduled periodic pull: $cron (/etc/cron.d/alert-cert-pull)"
+  fi
+  cert_reload
+}
+
+cert_acme() {
+  local domain="" dns="" acmesh=""
+  while [ $# -gt 0 ]; do case "$1" in
+    --domain) domain="$2"; shift;; --dns) dns="$2"; shift;; --acme-sh) acmesh="$2"; shift;;
+    *) warn "unknown option: $1";; esac; shift; done
+  [ -n "$domain" ] || die "need --domain DOMAIN"
+  [ -n "$acmesh" ] || acmesh="$(command -v acme.sh 2>/dev/null || echo "$HOME/.acme.sh/acme.sh")"
+  [ -x "$acmesh" ] || [ -f "$acmesh" ] || die "acme.sh not found; install it (curl https://get.acme.sh | sh) or pass --acme-sh PATH"
+  [ -n "$dns" ] || die "need --dns PROVIDER (e.g. dns_cf for Cloudflare); set its API env vars first"
+  info "Issuing certificate for $domain via acme.sh DNS-01 ($dns)..."
+  sh "$acmesh" --issue --dns "$dns" -d "$domain" || die "acme.sh issue failed (check the DNS API env vars for $dns)"
+  sh "$acmesh" --install-cert -d "$domain" \
+     --key-file "$TLSDIR/key.pem" --fullchain-file "$TLSDIR/cert.pem" \
+     --reloadcmd "$MAIN_SBIN cert reload-hook" || die "acme.sh install-cert failed"
+  chmod 0600 "$TLSDIR/key.pem"; chmod 0644 "$TLSDIR/cert.pem" 2>/dev/null || true
+  info "ACME certificate installed; acme.sh will auto-renew and re-run the reload hook."
+  cert_reload
+}
+
+cmd_cert() {
+  need_root
+  local sub="${1:-status}"; [ $# -gt 0 ] && shift || true
+  case "$sub" in
+    status)       cert_status;;
+    self-signed)  cert_self_signed "$@";;
+    import)       cert_import "$@";;
+    pull)         cert_pull "$@";;
+    acme)         cert_acme "$@";;
+    reload-hook)  cert_reload;;
+    *) echo "usage: $0 cert {status|self-signed|import|pull|acme} [options]";;
+  esac
+}
+
+_menu_cert() {
+  need_root
+  cert_status; echo
+  echo "  s) regenerate self-signed    i) import cert files"
+  echo "  p) pull from path/host       a) issue via ACME (acme.sh)"
+  echo "  q) back"
+  printf 'choose> '; read -r c
+  case "$c" in
+    s|S) local cn san; printf 'CN [blank=hostname]> '; read -r cn
+         printf 'extra SAN entries (comma; DNS or IP)> '; read -r san
+         cert_self_signed ${cn:+--cn "$cn"} ${san:+--san "$san"};;
+    i|I) local cf kf ch; printf 'cert file> '; read -r cf; printf 'key file> '; read -r kf
+         printf 'chain file (optional)> '; read -r ch
+         cert_import --cert "$cf" --key "$kf" ${ch:+--chain "$ch"};;
+    p|P) local cf kf ch cr; printf 'cert source (path or user@host:path)> '; read -r cf
+         printf 'key source> '; read -r kf; printf 'chain source (optional)> '; read -r ch
+         printf 'schedule as cron (e.g. "0 3 * * 0"; blank=once)> '; read -r cr
+         cert_pull --cert "$cf" --key "$kf" ${ch:+--chain "$ch"} ${cr:+--cron "$cr"};;
+    a|A) local d dns; printf 'domain> '; read -r d; printf 'acme.sh DNS provider (e.g. dns_cf)> '; read -r dns
+         cert_acme --domain "$d" --dns "$dns";;
+    *) :;;
+  esac
 }
 
 # Write the managed base syslog-ng.conf: our own listeners (s_net udp/tcp,
@@ -444,7 +614,7 @@ try:
 except ImportError:  # surfaced with a clear message by callers
     yaml = None
 
-__version__ = "3.16.0"
+__version__ = "3.17.0"
 
 CONFIG_DIR = os.environ.get("ALERT_CONFIG_DIR", "/etc/alerts/config")
 TEMPLATE_DIR = os.environ.get("ALERT_TEMPLATE_DIR", "/etc/alerts/templates")
@@ -1886,7 +2056,7 @@ try:
 except ImportError:
     yaml = None
 
-__version__ = "3.16.0"
+__version__ = "3.17.0"
 
 CONFIG_DIR = os.environ.get("ALERT_CONFIG_DIR", "/etc/alerts/config")
 SECRETS_DIR = os.environ.get("ALERT_SECRETS_DIR", "/etc/alerts/secrets")
@@ -3184,14 +3354,8 @@ function relayFields(){const t=gV('rl-tr');let h="";
    <select id=rl-svc onchange=apBuildFields()>
      <option value="">— enter a raw Apprise URL below —</option>
      <option value=discord>Discord</option>
-     <option value=slack>Slack</option>
-     <option value=telegram>Telegram</option>
-     <option value=ntfy>ntfy</option>
-     <option value=pushover>Pushover</option>
-     <option value=msteams>Microsoft Teams</option>
+     <option value=webhook>Generic webhook (JSON/form)</option>
      <option value=gchat>Google Chat</option>
-     <option value=signal>Signal (signal-cli REST API)</option>
-     <option value=whatsapp>WhatsApp</option>
      <option value=hassio>Home Assistant</option>
      <option value=httpsms>httpSMS</option>
      <option value=ifttt>IFTTT</option>
@@ -3199,9 +3363,15 @@ function relayFields(){const t=gV('rl-tr');let h="";
      <option value=kodi>Kodi / XBMC</option>
      <option value=mailgun>Mailgun</option>
      <option value=mastodon>Mastodon</option>
+     <option value=msteams>Microsoft Teams</option>
      <option value=notifiarr>Notifiarr</option>
+     <option value=ntfy>ntfy</option>
+     <option value=pushover>Pushover</option>
+     <option value=signal>Signal (signal-cli REST API)</option>
+     <option value=slack>Slack</option>
      <option value=smtp2go>SMTP2Go</option>
-     <option value=webhook>Generic webhook (JSON/form)</option>
+     <option value=telegram>Telegram</option>
+     <option value=whatsapp>WhatsApp</option>
    </select>
    <div id=rl-svcfields></div>
    <label style=margin-top:8px>Apprise URL(s), comma-separated</label>
@@ -4769,8 +4939,9 @@ cmd_menu() {
   4) Send a test email                 9) Configure log archive + retention
   5) Dry-run a rule (sample log line) 10) Run sweep now (escalate/digest)
                                        b) Backup config   r) Restore config
+                                       c) Certificates (TLS)
                                        w) Web GUI (configure/enable)
-                                       u) Uninstall    q) Quit
+                                       u) Uninstall    0/q) Quit
 ----------------------------------------------------------------------
 MENU
     printf 'choose> '; read -r c || break
@@ -4787,9 +4958,10 @@ MENU
       10) cmd_sweep || true; _pause;;
       b|B) _menu_backup || true; _pause;;
       r|R) _menu_restore || true; _pause;;
+      c|C) _menu_cert || true; _pause;;
       w|W) cmd_webui config || true; _pause;;
       u|U) _menu_uninstall || true;;
-      q|Q|"") echo "Bye."; break;;
+      0|q|Q|"") echo "Bye."; break;;
       *) echo "unknown option: $c";;
     esac
   done
@@ -5166,6 +5338,15 @@ This script OWNS syslog-ng and Postfix on this box. syslog-ng listens on UDP/TCP
                             (default under $BACKUP_DIR); --password = AES-256 encrypt
   restore <file> [-y] [--password]   Restore config from a backup (.tar.gz or
                             encrypted .tar.gz.enc); regenerates afterwards
+  cert {status|self-signed|import|pull|acme}   Manage the TLS certificate used by
+                            the 6514 syslog listener AND the web GUI HTTPS:
+                              status                           show subject/SAN/expiry/key-match
+                              self-signed [--cn CN] [--san a,b] [--days N]
+                              import --cert F --key F [--chain F]
+                              pull --cert SRC --key SRC [--chain SRC] [--cron "SCHED"]
+                                                               SRC = local path or user@host:path
+                              acme --domain D --dns PROVIDER [--acme-sh PATH]
+                                                               issue/renew via acme.sh DNS-01
   uninstall [opts]          Remove all traces: code, GUI service, cron, syslog-ng
                             fragment + managed config, Postfix settings, config,
                             secrets, DB, logs. Options:
@@ -5211,6 +5392,7 @@ main() {
     webui)                 cmd_webui "$@";;
     backup)                cmd_backup "$@";;
     restore)               cmd_restore "$@";;
+    cert|certs|tls)        cmd_cert "$@";;
     ensure-apprise)        need_root; ensure_apprise && info "Apprise is installed." || die "Apprise install failed; try: apt install python3-apprise";;
     uninstall)             cmd_uninstall "$@";;
     version|--version)     echo "$VERSION";;
