@@ -4,6 +4,19 @@ All notable changes to `syslog-alert-router.sh` are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [3.11.0] - 2026-12-01
+### Added
+- **Backups: optional password encryption, delete, and import.**
+  - `backup --password` encrypts the tarball with AES-256 (OpenSSL, PBKDF2) to a
+    `.tar.gz.enc`; the plaintext is shredded. `restore` auto-detects `.enc` and
+    asks for the password (`--password` / prompt). Passwords are passed via
+    stdin/env, never on the command line; a wrong password fails before any change.
+  - Web GUI (Tools): a password field on **Create backup**; per-backup **delete**
+    and **download**; encrypted backups show a 🔒 and prompt for the password on
+    restore; and an **Import** control to upload a `.tar.gz`/`.tar.gz.enc` from your
+    browser into the backup store. Import is capped at 50 MB and refuses to
+    overwrite an existing name; delete/restore/download names are sandboxed.
+
 ## [3.10.0] - 2026-12-01
 ### Added
 - **Config backup & restore.** Back up rules, recipients, relays, templates,
