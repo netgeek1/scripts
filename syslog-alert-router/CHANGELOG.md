@@ -4,6 +4,19 @@ All notable changes to `syslog-alert-router.sh` are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [3.12.0] - 2026-12-01
+### Added
+- **Web GUI: Templates tab** to edit email templates. Each template has a
+  plain-text (`.txt`) and optional HTML (`.html`) body; list/create/edit/delete,
+  a placeholder reference (`{{host}}`, `{{message}}`, `{{severity}}`, …), and a
+  sample **Preview** (HTML rendered in a sandboxed iframe). The `generic` fallback
+  can't be deleted; names and paths are sandboxed to the template dir.
+
+### Changed
+- **Add/edit Rule form: Recipient group(s) and Template are now dropdowns.**
+  Recipients is a multi-select of defined groups (supports targeting several
+  groups); Template is a dropdown of existing templates plus "(default / generic)".
+
 ## [3.11.0] - 2026-12-01
 ### Added
 - **Backups: optional password encryption, delete, and import.**
