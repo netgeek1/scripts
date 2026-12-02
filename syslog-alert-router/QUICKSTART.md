@@ -38,7 +38,7 @@ For **push/webhook** (ntfy, Discord, Slack, Teams, generic webhook), add an
 
 ```bash
 #  a) add relay  -> transport apprise -> URL e.g.  ntfy://ntfy.certifiedgeeks.net/alerts
-#  (web GUI: pick a service in the relay form's guided builder — Discord/Slack/ntfy/... — and paste friendly values)
+#  (web GUI: pick a service in the relay form's guided builder — Discord, Slack, Telegram, ntfy, Pushover, Teams, Google Chat, Signal, WhatsApp, Home Assistant, httpSMS, IFTTT, Jellyfin, Kodi, Mailgun, Mastodon, Notifiarr, SMTP2Go — and fill friendly values)
 ```
 
 Test either path:
