@@ -164,8 +164,22 @@ ensure_tls_cert() {
 cert_reload() {
   info "Reloading services to pick up the certificate..."
   reload_syslogng || warn "syslog-ng reload failed; check: journalctl -xeu syslog-ng"
-  command -v systemctl >/dev/null 2>&1 && systemctl restart alert-webui >/dev/null 2>&1 || true
+  if command -v systemctl >/dev/null 2>&1; then
+    # Restart the web GUI OUT OF BAND: a cert change triggered from the GUI runs
+    # inside the alert-webui cgroup, so an immediate restart would kill the
+    # request before its HTTP response flushes. systemd-run schedules the restart
+    # a couple of seconds later in its own transient unit, which survives.
+    if command -v systemd-run >/dev/null 2>&1; then
+      systemd-run --on-active=2 --collect systemctl restart alert-webui >/dev/null 2>&1 \
+        || systemctl restart alert-webui >/dev/null 2>&1 || true
+    else
+      systemctl restart alert-webui >/dev/null 2>&1 || true
+    fi
+  fi
 }
+
+# Read pasted PEM from stdin until a line containing only a single dot.
+_read_until_dot() { local l; while IFS= read -r l; do [ "$l" = "." ] && break; printf '%s\n' "$l"; done; }
 
 # 0 if the key matches the cert (compares public-key modulus).
 cert_key_matches() {
@@ -305,9 +319,9 @@ cmd_cert() {
 _menu_cert() {
   need_root
   cert_status; echo
-  echo "  s) regenerate self-signed    i) import cert files"
-  echo "  p) pull from path/host       a) issue via ACME (acme.sh)"
-  echo "  q) back"
+  echo "  s) regenerate self-signed    i) import cert/key FILES"
+  echo "  t) paste cert/key TEXT       p) pull from path/host"
+  echo "  a) issue via ACME (acme.sh)  q) back"
   printf 'choose> '; read -r c
   case "$c" in
     s|S) local cn san; printf 'CN [blank=hostname]> '; read -r cn
@@ -315,7 +329,15 @@ _menu_cert() {
          cert_self_signed ${cn:+--cn "$cn"} ${san:+--san "$san"};;
     i|I) local cf kf ch; printf 'cert file> '; read -r cf; printf 'key file> '; read -r kf
          printf 'chain file (optional)> '; read -r ch
+         [ -n "$cf" ] && [ -n "$kf" ] || { warn "cert file and key file are both required (use 't' to paste instead)"; return 0; }
          cert_import --cert "$cf" --key "$kf" ${ch:+--chain "$ch"};;
+    t|T) local tc tk; tc="$(mktemp)"; tk="$(mktemp)"
+         echo "Paste the CERTIFICATE PEM (append the chain/intermediates too if you have them),"
+         echo "then finish with a line containing only a single dot (.):"
+         _read_until_dot > "$tc"
+         echo "Paste the PRIVATE KEY PEM, then a single dot (.) to finish:"
+         _read_until_dot > "$tk"
+         cert_import --cert "$tc" --key "$tk"; rm -f "$tc" "$tk";;
     p|P) local cf kf ch cr; printf 'cert source (path or user@host:path)> '; read -r cf
          printf 'key source> '; read -r kf; printf 'chain source (optional)> '; read -r ch
          printf 'schedule as cron (e.g. "0 3 * * 0"; blank=once)> '; read -r cr
@@ -2047,6 +2069,7 @@ import secrets
 import ssl
 import subprocess
 import sys
+import tempfile
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
@@ -2525,6 +2548,105 @@ def act_main(d):
     return run([MAINSCRIPT] + _MAIN_ACTIONS[cmd], timeout=300)
 
 
+# --------------------------------------------------------------------------- #
+# Certificate management (shells the main script's `cert` subcommands).
+# One keypair (/etc/alerts/tls/{cert,key}.pem) serves the 6514 syslog listener
+# AND this web GUI's HTTPS. A cert change reloads syslog-ng and restarts this
+# service out-of-band (systemd-run), so the HTTP response flushes first.
+# --------------------------------------------------------------------------- #
+_PEM_CERT = re.compile(r"-----BEGIN CERTIFICATE-----")
+_PEM_KEY = re.compile(r"-----BEGIN (?:RSA |EC |ENCRYPTED )?PRIVATE KEY-----")
+
+
+def _main_cert(args, timeout=240):
+    if not os.path.exists(MAINSCRIPT):
+        return {"ok": False, "err": "main script not found at %s (run install once)" % MAINSCRIPT}
+    r = run([MAINSCRIPT, "cert"] + list(args), timeout=timeout)
+    r["out"] = (r.get("out", "") + r.get("err", "")).strip()
+    return r
+
+
+def _write_tmp_pem(text):
+    fd, path = tempfile.mkstemp(prefix="alert-cert-", suffix=".pem")
+    try:
+        os.fchmod(fd, 0o600)
+        with os.fdopen(fd, "w") as f:
+            f.write(text if text.endswith("\n") else text + "\n")
+    except Exception:
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+        raise
+    return path
+
+
+def act_cert_status(d):
+    return _main_cert(["status"], timeout=30)
+
+
+def act_cert_selfsigned(d):
+    a = ["self-signed"]
+    if str(d.get("cn", "")).strip():
+        a += ["--cn", str(d["cn"]).strip()]
+    if str(d.get("san", "")).strip():
+        a += ["--san", str(d["san"]).strip()]
+    if str(d.get("days", "")).strip():
+        a += ["--days", str(d["days"]).strip()]
+    return _main_cert(a)
+
+
+def act_cert_import(d):
+    cert = (d.get("cert") or "").strip()
+    key = (d.get("key") or "").strip()
+    chain = (d.get("chain") or "").strip()
+    if not _PEM_CERT.search(cert):
+        return {"ok": False, "err": "certificate must be PEM text (-----BEGIN CERTIFICATE-----)"}
+    if not _PEM_KEY.search(key):
+        return {"ok": False, "err": "private key must be PEM text (-----BEGIN PRIVATE KEY-----)"}
+    paths = []
+    try:
+        cp = _write_tmp_pem(cert); paths.append(cp)
+        kp = _write_tmp_pem(key); paths.append(kp)
+        a = ["import", "--cert", cp, "--key", kp]
+        if chain:
+            chp = _write_tmp_pem(chain); paths.append(chp)
+            a += ["--chain", chp]
+        return _main_cert(a)
+    finally:
+        for p in paths:
+            try:
+                os.remove(p)
+            except OSError:
+                pass
+
+
+def act_cert_pull(d):
+    cert = (d.get("cert") or "").strip()
+    key = (d.get("key") or "").strip()
+    chain = (d.get("chain") or "").strip()
+    cron = (d.get("cron") or "").strip()
+    if not cert or not key:
+        return {"ok": False, "err": "need a cert source and a key source (local path or user@host:path)"}
+    a = ["pull", "--cert", cert, "--key", key]
+    if chain:
+        a += ["--chain", chain]
+    if cron:
+        a += ["--cron", cron]
+    return _main_cert(a, timeout=120)
+
+
+def act_cert_acme(d):
+    domain = (d.get("domain") or "").strip()
+    dns = (d.get("dns") or "").strip()
+    if not domain or not dns:
+        return {"ok": False, "err": "need a domain and an acme.sh DNS provider (e.g. dns_cf)"}
+    a = ["acme", "--domain", domain, "--dns", dns]
+    if str(d.get("acme_sh", "")).strip():
+        a += ["--acme-sh", str(d["acme_sh"]).strip()]
+    return _main_cert(a, timeout=300)
+
+
 def act_test(d):
     a = [sys.executable, DISPATCH, "--test", d.get("message", "")]
     a = _flag(a, "--host", d.get("host") or "test-host")
@@ -2756,6 +2878,8 @@ API_POST = {
     "relay/del": act_relay_del, "relay/order": act_relay_order,
     "relay/password": act_relay_password, "ruletest": act_ruletest,
     "action": act_main, "test": act_test, "mailtest": act_mailtest,
+    "cert/self-signed": act_cert_selfsigned, "cert/import": act_cert_import,
+    "cert/pull": act_cert_pull, "cert/acme": act_cert_acme,
 }
 
 
@@ -2827,6 +2951,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._json({"ok": True, "templates": list_templates(), "vars": TPL_VARS})
         if path == "/api/template":
             return self._json(read_template(q1("name"), q1("ext", "txt")))
+        if path == "/api/cert":
+            return self._json(act_cert_status({}))
         if path == "/api/backups":
             return self._json({"ok": True, "backups": list_backups(), "dir": BACKUP_DIR})
         if path == "/api/backup/get":
@@ -3157,12 +3283,50 @@ display:none;max-width:90%;box-shadow:0 4px 16px rgba(0,0,0,.3)}
      </div>
      <div id="backups" style="margin-top:8px"></div></div>
    <div class="card"><b>Output</b><pre id="out">(actions print here)</pre></div></section>
+ <section id="s-cert"><h2>Certificates (TLS)</h2>
+   <p class="mut" style="font-size:12px;margin:4px 0">One keypair
+     (<code>/etc/alerts/tls/{cert,key}.pem</code>) secures <b>both</b> the syslog TLS
+     listener on <b>6514</b> and this web GUI's HTTPS. Installing a new certificate
+     reloads syslog-ng and restarts this GUI — <b>the page will reconnect in a few
+     seconds</b> after you apply a change.</p>
+   <div class="card"><b>Current certificate</b>
+     <button class="sec" style="float:right" onclick="renderCert()">Refresh</button>
+     <pre id="cert-status">(loading…)</pre></div>
+   <div class="card"><b>Regenerate self-signed</b>
+     <div class="row"><div><label>Common name (CN)</label><input id="cs-cn" placeholder="blank = hostname -f"></div>
+       <div><label>Days valid</label><input id="cs-days" value="3650"></div></div>
+     <label>Extra SANs (comma-separated; IPs become IP:, names become DNS:)</label>
+     <input id="cs-san" placeholder="syslog.example.net, 10.0.0.9">
+     <button class="act" onclick="certSelfSigned()">Generate &amp; install</button></div>
+   <div class="card"><b>Paste / import a certificate</b>
+     <label>Certificate PEM (paste the leaf; append intermediates for a fullchain)</label>
+     <textarea id="ci-cert" rows="5" placeholder="-----BEGIN CERTIFICATE-----" style="width:100%;font-family:monospace;font-size:12px"></textarea>
+     <label>Private key PEM</label>
+     <textarea id="ci-key" rows="5" placeholder="-----BEGIN PRIVATE KEY-----" style="width:100%;font-family:monospace;font-size:12px"></textarea>
+     <label>Intermediate chain PEM (optional — only if not already in the certificate box)</label>
+     <textarea id="ci-chain" rows="3" placeholder="(optional)" style="width:100%;font-family:monospace;font-size:12px"></textarea>
+     <button class="act" onclick="certImport()">Validate &amp; install</button></div>
+   <div class="card"><b>Pull from a path or host</b>
+     <p class="mut" style="font-size:12px;margin:4px 0">Each source is a local path or
+       <code>user@host:path</code> (fetched over scp with BatchMode — set up key-based SSH first).</p>
+     <label>Certificate source</label><input id="cp-cert" placeholder="/certs/fullchain.pem or user@host:/certs/fullchain.pem">
+     <label>Key source</label><input id="cp-key" placeholder="/certs/privkey.pem or user@host:/certs/privkey.pem">
+     <div class="row"><div><label>Chain source (optional)</label><input id="cp-chain"></div>
+       <div><label>Refresh on cron (optional, e.g. 0 3 * * 0)</label><input id="cp-cron" placeholder="blank = one-time"></div></div>
+     <button class="act" onclick="certPull()">Pull &amp; install</button></div>
+   <div class="card"><b>Issue via ACME (acme.sh, DNS-01)</b>
+     <p class="mut" style="font-size:12px;margin:4px 0">Requires acme.sh installed and the DNS
+       provider's API env vars set for the service. acme.sh registers its own auto-renewal.</p>
+     <div class="row"><div><label>Domain</label><input id="ca-domain" placeholder="syslog.example.net"></div>
+       <div><label>DNS provider</label><input id="ca-dns" placeholder="dns_cf (Cloudflare), dns_route53, …"></div></div>
+     <button class="act" onclick="certAcme()">Issue &amp; install</button></div>
+   <div class="card"><b>Output</b><pre id="cert-out">(certificate actions print here)</pre></div></section>
 </main>
 <div id="toast"></div>
 <script>
 const TABS=[["status","Status"],["rules","Rules"],["recipients","Recipients"],
 ["templates","Templates"],["relays","Relays"],["archive","Archive"],["logs","Logs"],
-["ruletest","Rule Test"],["tools","Tools"]];
+["ruletest","Rule Test"],["tools","Tools"],["cert","Certificates"]];
 let CFG={}, LOGIDX=null, LIVETIMER=null, RTRESULTS=[], TEMPLATES=[], TPLVARS=[], RL_EDITING="";
 const $=s=>document.querySelector(s), esc=s=>(s==null?"":String(s))
  .replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
@@ -3180,7 +3344,8 @@ function show(id){document.querySelectorAll("section").forEach(s=>s.classList.re
  document.querySelectorAll("nav button").forEach(b=>b.classList.toggle("on",b.dataset.t==id));
  $("#s-"+id).classList.add("on");
  if(id!="logs")logLiveStop();
- if(id=="logs"&&(!LOGIDX||LOGIDX.ok===false||(LOGIDX.files|0)===0))logInit();}
+ if(id=="logs"&&(!LOGIDX||LOGIDX.ok===false||(LOGIDX.files|0)===0))logInit();
+ if(id=="cert")renderCert();}
 async function api(path,body){const r=await fetch("/api/"+path,{method:body?"POST":"GET",
  headers:body?{"Content-Type":"application/json","X-Alert-UI":"1"}:{},
  body:body?JSON.stringify(body):undefined});
@@ -3228,6 +3393,27 @@ async function doImport(){const inp=gE('bk-file');const f=inp&&inp.files&&inp.fi
  let j={};try{j=await r.json();}catch(e){}
  if(j.ok){toast('imported '+j.name,true);inp.value='';renderBackups();}
  else toast(j.err||'import failed ('+r.status+')');}
+async function renderCert(){const el=gE('cert-status');if(!el)return;el.textContent='(loading…)';
+ try{const r=await api('cert');el.textContent=((r.out||'')+(r.err||'')).trim()||'(no certificate info)';}
+ catch(e){el.textContent='(status unavailable)';}}
+async function certAct(path,body,label){const o=gE('cert-out');if(o)o.textContent='working… '+(label||'');
+ let r;try{r=await api(path,body);}
+ catch(e){if(o)o.textContent='request dropped (the GUI may be restarting to apply the new certificate) — reloading…';setTimeout(()=>location.reload(),4500);return;}
+ const txt=((r.out||'')+(r.err||'')).trim();if(o)o.textContent=txt||(r.ok===false?(r.err||'failed'):'(ok)');
+ if(r.ok===false){toast(r.err||'failed');return r;}
+ toast('certificate installed — GUI reconnecting…',true);
+ setTimeout(()=>location.reload(),4500);return r;}
+function certSelfSigned(){certAct('cert/self-signed',{cn:gV('cs-cn'),san:gV('cs-san'),days:gV('cs-days')},'generating self-signed…');}
+function certImport(){const cert=gV('ci-cert'),key=gV('ci-key');
+ if(!/BEGIN CERTIFICATE/.test(cert)){toast('paste a certificate PEM');return;}
+ if(!/BEGIN (RSA |EC |ENCRYPTED )?PRIVATE KEY/.test(key)){toast('paste a private key PEM');return;}
+ certAct('cert/import',{cert,key,chain:gV('ci-chain')},'importing…');}
+function certPull(){const cert=gV('cp-cert'),key=gV('cp-key');
+ if(!cert||!key){toast('cert source and key source are required');return;}
+ certAct('cert/pull',{cert,key,chain:gV('cp-chain'),cron:gV('cp-cron')},'pulling…');}
+function certAcme(){const domain=gV('ca-domain'),dns=gV('ca-dns');
+ if(!domain||!dns){toast('domain and DNS provider are required');return;}
+ certAct('cert/acme',{domain,dns},'issuing via ACME (this can take a minute)…');}
 function renderToolsRelays(){const sel=gE('mt-relay');if(!sel)return;
  const order=(CFG.relays||{}).order||[];const defs=(CFG.relays||{}).defs||{};
  const names=order.concat(Object.keys(defs).filter(n=>!order.includes(n)));
