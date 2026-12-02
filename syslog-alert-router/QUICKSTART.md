@@ -103,7 +103,7 @@ unit (`alert-webui.service`).
 | Rebuild config + reload | `regen` |
 | Test mail/push path | `mailtest [--relay NAME] addr` |
 | Dry-run a log line | `test "<message>" [program]` |
-| Batch-test rules (paste or replay archive) | web GUI → Rule Test |
+| Batch-test rules (paste or replay archive); create a rule from a match | web GUI → Rule Test |
 | Force escalation/digest pass | `sweep` |
 | Manage the web GUI | `webui {enable\|disable\|password\|config\|status}` |
 | State of everything | `status` |
