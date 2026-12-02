@@ -31,7 +31,7 @@
 #   /etc/cron.d/alert-sweeper
 #
 set -euo pipefail
-VERSION="3.12.0"
+VERSION="3.13.0"
 
 ORIG_ARGV=("$@")
 SELF="$(readlink -f "$0" 2>/dev/null || echo "$0")"
@@ -444,7 +444,7 @@ try:
 except ImportError:  # surfaced with a clear message by callers
     yaml = None
 
-__version__ = "3.12.0"
+__version__ = "3.13.0"
 
 CONFIG_DIR = os.environ.get("ALERT_CONFIG_DIR", "/etc/alerts/config")
 TEMPLATE_DIR = os.environ.get("ALERT_TEMPLATE_DIR", "/etc/alerts/templates")
@@ -1883,7 +1883,7 @@ try:
 except ImportError:
     yaml = None
 
-__version__ = "3.12.0"
+__version__ = "3.13.0"
 
 CONFIG_DIR = os.environ.get("ALERT_CONFIG_DIR", "/etc/alerts/config")
 SECRETS_DIR = os.environ.get("ALERT_SECRETS_DIR", "/etc/alerts/secrets")
@@ -3120,11 +3120,64 @@ function relayFields(){const t=gV('rl-tr');let h="";
    <div id=rl-userwrap style=display:none><label>User</label><input id=rl-user>
     <label>Password (stored 0600)</label><input id=rl-pass type=password></div>`;
  else if(t=="sendmail")h=`<label>sendmail path (blank=system default)</label><input id=rl-sm>`;
- else h=`<label>Apprise URL(s), comma-separated</label>
+ else h=`<label>Build from service (recommended)</label>
+   <select id=rl-svc onchange=apBuildFields()>
+     <option value="">— enter a raw Apprise URL below —</option>
+     <option value=discord>Discord</option>
+     <option value=slack>Slack</option>
+     <option value=telegram>Telegram</option>
+     <option value=ntfy>ntfy</option>
+     <option value=pushover>Pushover</option>
+     <option value=msteams>Microsoft Teams</option>
+     <option value=webhook>Generic webhook (JSON/form)</option>
+   </select>
+   <div id=rl-svcfields></div>
+   <label style=margin-top:8px>Apprise URL(s), comma-separated</label>
    <textarea id=rl-urls placeholder="ntfy://host/topic, discord://{secret}"></textarea>
    <label>Token for {secret} (optional, stored 0600)</label><input id=rl-pass type=password>
-   <p class=mut style=font-size:11px>Examples: ntfy://host/topic · ntfys://{secret}@host/topic · discord://{secret} · slack://{secret} · json://host/path</p>`;
+   <p class=mut style=font-size:11px>A Discord webhook URL (https://discord.com/api/webhooks/ID/TOKEN) is NOT an Apprise URL — use the builder above, which converts it to discord://ID/TOKEN.</p>`;
  gE('rl-fields').innerHTML=h;}
+// Guided Apprise URL builder for common services (offline; no external deps).
+function apBuildFields(){const s=gV('rl-svc');let h="";
+ const I=(id,lbl,ph)=>`<div><label>${lbl}</label><input id=${id} placeholder="${ph||''}"></div>`;
+ if(s=='discord')h=I('ap-d','Discord webhook URL (or ID/TOKEN)','https://discord.com/api/webhooks/123.../abc...');
+ else if(s=='slack')h=I('ap-s','Slack incoming webhook URL','https://hooks.slack.com/services/T.../B.../xxx')+I('ap-s-ch','Channel (optional)','#alerts');
+ else if(s=='telegram')h=`<div class=row>${I('ap-t-bot','Bot token','123456:ABC-DEF...')}${I('ap-t-chat','Chat ID','123456789')}</div>`;
+ else if(s=='ntfy')h=`<div class=row>${I('ap-n-host','Server host','ntfy.example.net')}${I('ap-n-topic','Topic','alerts')}</div>`
+   +`<label><input type=checkbox id=ap-n-tls style=width:auto checked> use TLS (ntfys)</label>`+I('ap-n-tok','Access token (optional)','tk_xxxxx');
+ else if(s=='pushover')h=`<div class=row>${I('ap-p-user','User key','u...')}${I('ap-p-tok','App/API token','a...')}</div>`;
+ else if(s=='msteams')h=I('ap-m','Teams incoming webhook URL','https://....webhook.office.com/webhookb2/...');
+ else if(s=='webhook')h=`<label>Method</label><select id=ap-w-m><option>json</option><option>form</option></select>`
+   +`<label><input type=checkbox id=ap-w-tls style=width:auto> HTTPS</label>`
+   +`<div class=row>${I('ap-w-host','Host[:port]','automation.lan:8080')}${I('ap-w-path','Path','/hooks/syslog')}</div>`;
+ if(h)h+=`<button class=sec style=margin-top:6px onclick=apBuild()>Build URL →</button>`;
+ gE('rl-svcfields').innerHTML=h;}
+function apBuild(){const s=gV('rl-svc');let url="",secret="";
+ const fail=m=>{toast(m);throw 0;};
+ try{
+  if(s=='discord'){const v=gV('ap-d').trim();let m=v.match(/webhooks\/(\d+)\/([A-Za-z0-9_-]+)/);
+    let id,tok;if(m){id=m[1];tok=m[2];}else{const p=v.split('/').filter(Boolean);if(p.length==2){id=p[0];tok=p[1];}}
+    if(!id||!tok)fail('Paste the full Discord webhook URL');url='discord://{secret}';secret=id+'/'+tok;}
+  else if(s=='slack'){const v=gV('ap-s').trim();const m=v.match(/services\/([^/]+)\/([^/]+)\/([^/?]+)/);
+    if(!m)fail('Paste the Slack incoming-webhook URL');const ch=gV('ap-s-ch').trim().replace(/^#/,'');
+    url='slack://{secret}'+(ch?'/#'+ch:'/');secret=m[1]+'/'+m[2]+'/'+m[3];}
+  else if(s=='telegram'){const b=gV('ap-t-bot').trim(),c=gV('ap-t-chat').trim();
+    if(!b||!c)fail('Bot token and chat ID required');url='tgram://{secret}/'+encodeURIComponent(c);secret=b;}
+  else if(s=='ntfy'){const host=gV('ap-n-host').trim(),topic=gV('ap-n-topic').trim(),tok=gV('ap-n-tok').trim();
+    if(!host||!topic)fail('Host and topic required');const sch=gC('ap-n-tls')?'ntfys':'ntfy';
+    if(tok){url=sch+'://{secret}@'+host+'/'+topic;secret=tok;}else{url=sch+'://'+host+'/'+topic;}}
+  else if(s=='pushover'){const u=gV('ap-p-user').trim(),t=gV('ap-p-tok').trim();
+    if(!u||!t)fail('User key and app token required');url='pover://'+encodeURIComponent(u)+'@{secret}';secret=t;}
+  else if(s=='msteams'){const v=gV('ap-m').trim();
+    if(!/^https?:\/\//.test(v))fail('Paste the Teams webhook URL');
+    url='msteams://'+v.replace(/^https?:\/\//,'')+'/';}
+  else if(s=='webhook'){const host=gV('ap-w-host').trim(),path=gV('ap-w-path').trim();
+    if(!host)fail('Host required');let sch=gV('ap-w-m');if(gC('ap-w-tls'))sch+='s';
+    url=sch+'://'+host+(path.startsWith('/')?path:'/'+path);}
+  else{toast('pick a service');return;}
+ }catch(e){return;}
+ sV('rl-urls',url);sV('rl-pass',secret);
+ toast(secret?'Built: '+url+' (secret stored on add)':'Built: '+url,true);}
 async function relayAdd(){const t=gV('rl-tr'),name=gV('rl-name');
  if(!name){toast("relay name required");return;}
  const d={name,transport:t};
