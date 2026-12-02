@@ -309,7 +309,7 @@ default 90).
 A self-contained web interface (stdlib only, no framework) that manages
 everything the text menu does: status + recent alerts, alert rules (full CRUD,
 reorder, match-mode, host/program filters), recipient groups, **email templates** (edit the text + HTML bodies with a
-preview), relays (incl. apprise, each with a one-click **test** button),
+preview), relays (incl. apprise, each with one-click **test** and **edit**, and a guided Apprise URL builder),
 archive/retention settings,
 a **Logs** screen (browse received syslog by host/date, live tail, search, plus
 the alert log), a **Rule Test** screen (classify pasted or replayed log lines
