@@ -406,6 +406,23 @@ Four ways to install a certificate:
        --key  ca@vault:/certs/syslog/privkey.pem \
        --cron "0 3 * * 0"
   ```
+- **Push** — the mirror of pull, for when a central cert manager (an acme.sh or
+  wildcard host) owns issuance and **pushes** certs out to appliances. This box is
+  the *target*: the manager drops the files in the root-only inbox
+  (`/etc/alerts/tls/incoming/`, created on install) and triggers a deploy over SSH.
+  ```bash
+  # on the cert manager, after (re)issuing the cert:
+  scp fullchain.pem root@syslogbox:/etc/alerts/tls/incoming/cert.pem
+  scp privkey.pem   root@syslogbox:/etc/alerts/tls/incoming/key.pem
+  ssh root@syslogbox syslog-alert-router cert deploy
+  ```
+  `cert deploy` validates (key must match cert), installs, reloads both services,
+  and clears the inbox. It accepts `cert.pem`+`key.pem` or `fullchain.pem`+`privkey.pem`
+  (plus an optional `chain.pem`), so it drops into most deploy hooks unchanged — it's
+  the natural `--reloadcmd`/post-deploy step for an acme.sh or Let's Encrypt manager
+  that already distributes wildcard certs to your other hosts. The web GUI's
+  **Certificates** tab shows the exact push commands for this host and a **Deploy
+  staged cert now** button.
 - **ACME** via [`acme.sh`](https://acme.sh) using **DNS-01** (no inbound port 80
   needed — ideal for an appliance). Install `acme.sh` and export your DNS
   provider's API credentials first, then:
@@ -455,6 +472,9 @@ syslog-alert-router.sh [command] [options]
   cert import --cert F --key F [--chain F]             Install your own cert/key(/chain)
   cert pull --cert SRC --key SRC [--chain SRC] [--cron "SCHED"]
                             Copy a cert/key from a path or user@host:path (optionally on cron)
+  cert deploy [--cert F --key F [--chain F]] [--inbox DIR]
+                            PUSH target: install a cert dropped in the inbox by a remote
+                            manager (then reload); drains /etc/alerts/tls/incoming by default
   cert acme --domain D --dns PROVIDER [--acme-sh PATH]  Issue/renew via acme.sh DNS-01
   uninstall [--keep-config|--purge-archive|--purge-packages|--all|-y]
                             Remove all traces (see the Uninstall row above)
