@@ -87,8 +87,9 @@ full parity with the text menu: Status/recent alerts, Rules, Recipients, Relays
 (incl. apprise; each relay has a **test** button), Archive settings, a **Logs**
 screen (browse received syslog by host/date, live tail, search, + the alert log),
 a **Rule Test** screen (classify pasted or replayed lines against your rules),
-and Tools (dry-run, test email, validate, regen, sweep, install). It runs as a systemd
-unit (`alert-webui.service`).
+Tools (dry-run, test email, validate, regen, sweep, install), and a
+**Certificates** tab (view the TLS cert and install one via self-signed, pasted
+PEM, import, pull, or ACME). It runs as a systemd unit (`alert-webui.service`).
 
 > It edits privileged config and can reload syslog-ng, so don't expose it
 > unauthenticated on an untrusted network — use `basic` auth (and TLS) for anything
@@ -108,6 +109,10 @@ sudo ./syslog-alert-router.sh cert pull --cert user@host:/certs/fullchain.pem \
      --key user@host:/certs/privkey.pem --cron "0 3 * * 0"             # scp, optionally scheduled
 sudo ./syslog-alert-router.sh cert acme --domain syslog.example.net --dns dns_cf  # acme.sh DNS-01
 ```
+
+Prefer not to use files? Menu option `c` → `t` (and the GUI **Certificates** tab)
+let you **paste** the cert/key PEM directly. A GUI cert change restarts the GUI,
+so the page reconnects a few seconds after you apply it.
 
 ## Day-to-day
 
