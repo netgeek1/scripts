@@ -4,6 +4,13 @@ All notable changes to `syslog-alert-router.sh` are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [3.9.1] - 2026-12-01
+### Added
+- **Rule Test → "+ rule"**: each tested line now has a button that jumps to the
+  rule editor pre-filled from that line — the message is regex-escaped into a
+  literal starting point (generalize as needed) and the program is carried over.
+  Handy for turning an un-matched log line straight into a new alert rule.
+
 ## [3.9.0] - 2026-12-01
 ### Added
 - **Rule Test** screen in the web GUI (and `alert-dispatcher.py --classify`): run
