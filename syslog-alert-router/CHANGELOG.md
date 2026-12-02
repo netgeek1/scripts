@@ -4,6 +4,12 @@ All notable changes to `syslog-alert-router.sh` are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [3.8.4] - 2026-12-01
+### Changed
+- **Web GUI Tools tab: the "Send test email" relay field is now a dropdown** of
+  the configured relays (in failover order, each labeled with its transport), plus
+  a "(default chain)" option, instead of a free-text box.
+
 ## [3.8.3] - 2026-12-01
 ### Fixed
 - **Logs tab: host/date/file dropdowns could stay empty while live tail worked.**
