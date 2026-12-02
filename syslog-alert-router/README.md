@@ -249,7 +249,10 @@ Each relay has a `transport`:
   more. Needs the `apprise` library — installed automatically when you add an apprise
   relay (GUI or at install), or on demand via `ensure-apprise` / the Relays tab's
   **Install Apprise library** button (`apt install python3-apprise` to do it by hand). The web GUI's
-  relay form has a **guided builder** for these services — pick the service and
+  relay form has a **guided builder** for many services — Discord, Slack,
+  Telegram, ntfy, Pushover, Teams, Google Chat, Signal, WhatsApp, Home Assistant,
+  httpSMS, IFTTT, Jellyfin, Kodi, Mailgun, Mastodon, Notifiarr, SMTP2Go, and
+  generic webhooks — pick the service and
   paste friendly values (e.g. a Discord webhook URL) instead of hand-writing the
   Apprise URL. (A Discord webhook URL is not itself an Apprise URL — the builder
   converts it to `discord://ID/TOKEN`.)
