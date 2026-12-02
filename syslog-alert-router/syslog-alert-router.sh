@@ -31,7 +31,7 @@
 #   /etc/cron.d/alert-sweeper
 #
 set -euo pipefail
-VERSION="3.18.0"
+VERSION="3.19.0"
 
 ORIG_ARGV=("$@")
 SELF="$(readlink -f "$0" 2>/dev/null || echo "$0")"
@@ -54,6 +54,7 @@ SYSLOGNG_CONF="${SYSLOGNG_CONF:-/etc/syslog-ng/syslog-ng.conf}"
 CONFD="${CONFD:-/etc/syslog-ng/conf.d}"
 FRAGMENT="${FRAGMENT:-$CONFD/10-alert-router.conf}"
 TLSDIR="${TLSDIR:-/etc/alerts/tls}"
+CERT_INBOX="${CERT_INBOX:-$TLSDIR/incoming}"   # push target: remote managers drop certs here
 ARCHIVE_DIR="${ARCHIVE_DIR:-/logs}"
 CRON="${CRON:-/etc/cron.d/alert-sweeper}"
 WEBUI="${WEBUI:-/usr/local/bin/alert-webui.py}"
@@ -139,6 +140,9 @@ syslogng_version() {
 # Self-signed cert for the TLS (6514) listener if none exists. Replace with a
 # CA-signed pair by dropping cert.pem/key.pem into $TLSDIR (key mode 0600).
 ensure_tls_cert() {
+  # Push-deploy inbox: a known, root-only drop point so a remote cert manager can
+  # scp a new cert/key in and then trigger `cert deploy` (see Certificate mgmt).
+  mkdir -p "$CERT_INBOX"; chmod 0700 "$CERT_INBOX" 2>/dev/null || true
   [ -s "$TLSDIR/cert.pem" ] && [ -s "$TLSDIR/key.pem" ] && return 0
   if ! command -v openssl >/dev/null 2>&1; then
     warn "openssl missing; TLS listener will not start until $TLSDIR/{cert,key}.pem exist."
@@ -216,6 +220,9 @@ cert_status() {
   es="$(date -d "$end" +%s 2>/dev/null || echo "")"; now="$(date +%s)"
   [ -n "$es" ] && { days=$(( (es-now)/86400 )); echo "  expires in: $days day(s)"; [ "$days" -lt 14 ] && warn "certificate expires soon."; }
   cert_key_matches "$c" "$TLSDIR/key.pem" && echo "  key matches cert: yes" || warn "key does NOT match the certificate"
+  if [ -s "$CERT_INBOX/cert.pem" ] || [ -s "$CERT_INBOX/fullchain.pem" ]; then
+    echo "  push inbox: a certificate is staged in $CERT_INBOX -- run 'cert deploy' to install it"
+  fi
 }
 
 cert_self_signed() {
@@ -302,6 +309,35 @@ cert_acme() {
   cert_reload
 }
 
+# PUSH path: a remote cert manager scp's a new cert/key into $CERT_INBOX and then
+# runs `cert deploy` over SSH. With no --cert/--key it drains the inbox
+# (cert.pem/key.pem, or fullchain.pem/privkey.pem, + optional chain.pem), installs
+# via the same validation as import, reloads both services, and clears the inbox.
+cert_deploy() {
+  mkdir -p "$CERT_INBOX"; chmod 0700 "$CERT_INBOX" 2>/dev/null || true
+  local cert="" key="" chain="" inbox="$CERT_INBOX" drained=0
+  while [ $# -gt 0 ]; do case "$1" in
+    --cert) cert="$2"; shift;; --key) key="$2"; shift;; --chain) chain="$2"; shift;;
+    --inbox) inbox="$2"; CERT_INBOX="$2"; shift;;
+    *) warn "unknown option: $1";; esac; shift; done
+  if [ -z "$cert" ] && [ -z "$key" ]; then
+    drained=1
+    if   [ -s "$inbox/cert.pem" ];     then cert="$inbox/cert.pem"
+    elif [ -s "$inbox/fullchain.pem" ]; then cert="$inbox/fullchain.pem"; fi
+    if   [ -s "$inbox/key.pem" ];      then key="$inbox/key.pem"
+    elif [ -s "$inbox/privkey.pem" ];  then key="$inbox/privkey.pem"; fi
+    [ -s "$inbox/chain.pem" ] && chain="$inbox/chain.pem"
+    [ -n "$cert" ] && [ -n "$key" ] || die "nothing to deploy: drop {cert,key}.pem (or fullchain/privkey.pem) in $inbox, or pass --cert/--key"
+    info "Deploying pushed certificate from $inbox"
+  fi
+  cert_import --cert "$cert" --key "$key" ${chain:+--chain "$chain"}
+  if [ "$drained" = 1 ]; then
+    rm -f "$inbox/cert.pem" "$inbox/key.pem" "$inbox/chain.pem" \
+          "$inbox/fullchain.pem" "$inbox/privkey.pem" 2>/dev/null || true
+    info "Cleared the push inbox."
+  fi
+}
+
 cmd_cert() {
   need_root
   local sub="${1:-status}"; [ $# -gt 0 ] && shift || true
@@ -310,20 +346,24 @@ cmd_cert() {
     self-signed)  cert_self_signed "$@";;
     import)       cert_import "$@";;
     pull)         cert_pull "$@";;
+    deploy)       cert_deploy "$@";;
     acme)         cert_acme "$@";;
     reload-hook)  cert_reload;;
-    *) echo "usage: $0 cert {status|self-signed|import|pull|acme} [options]";;
+    *) echo "usage: $0 cert {status|self-signed|import|pull|deploy|acme} [options]";;
   esac
 }
 
 _menu_cert() {
   need_root
   cert_status; echo
+  echo "  push inbox: $CERT_INBOX  (scp a cert here, then run: $MAIN_SBIN cert deploy)"
   echo "  s) regenerate self-signed    i) import cert/key FILES"
   echo "  t) paste cert/key TEXT       p) pull from path/host"
-  echo "  a) issue via ACME (acme.sh)  q) back"
+  echo "  d) deploy pushed cert        a) issue via ACME (acme.sh)"
+  echo "  q) back"
   printf 'choose> '; read -r c
   case "$c" in
+    d|D) cert_deploy;;
     s|S) local cn san; printf 'CN [blank=hostname]> '; read -r cn
          printf 'extra SAN entries (comma; DNS or IP)> '; read -r san
          cert_self_signed ${cn:+--cn "$cn"} ${san:+--san "$san"};;
@@ -636,7 +676,7 @@ try:
 except ImportError:  # surfaced with a clear message by callers
     yaml = None
 
-__version__ = "3.18.0"
+__version__ = "3.19.0"
 
 CONFIG_DIR = os.environ.get("ALERT_CONFIG_DIR", "/etc/alerts/config")
 TEMPLATE_DIR = os.environ.get("ALERT_TEMPLATE_DIR", "/etc/alerts/templates")
@@ -2079,7 +2119,7 @@ try:
 except ImportError:
     yaml = None
 
-__version__ = "3.18.0"
+__version__ = "3.19.0"
 
 CONFIG_DIR = os.environ.get("ALERT_CONFIG_DIR", "/etc/alerts/config")
 SECRETS_DIR = os.environ.get("ALERT_SECRETS_DIR", "/etc/alerts/secrets")
@@ -2088,6 +2128,8 @@ BIN_DIR = os.environ.get("ALERT_BIN_DIR", "/usr/local/bin")
 TEMPLATE_DIR = os.environ.get("ALERT_TEMPLATE_DIR", "/etc/alerts/templates")
 BACKUP_DIR = os.environ.get("ALERT_BACKUP_DIR", "/var/backups/alerts")
 MAINSCRIPT = os.environ.get("ALERT_MAIN", "/usr/local/sbin/syslog-alert-router")
+TLS_DIR = os.environ.get("ALERT_TLS_DIR", "/etc/alerts/tls")
+CERT_INBOX = os.environ.get("ALERT_CERT_INBOX", os.path.join(TLS_DIR, "incoming"))
 
 WEBUI_YAML = os.path.join(CONFIG_DIR, "webui.yaml")
 ALERTS_YAML = os.path.join(CONFIG_DIR, "alerts.yaml")
@@ -2582,7 +2624,18 @@ def _write_tmp_pem(text):
 
 
 def act_cert_status(d):
-    return _main_cert(["status"], timeout=30)
+    r = _main_cert(["status"], timeout=30)
+    r["inbox"] = CERT_INBOX
+    try:
+        r["staged"] = (os.path.exists(os.path.join(CERT_INBOX, "cert.pem"))
+                       or os.path.exists(os.path.join(CERT_INBOX, "fullchain.pem")))
+    except OSError:
+        r["staged"] = False
+    return r
+
+
+def act_cert_deploy(d):
+    return _main_cert(["deploy"], timeout=120)
 
 
 def act_cert_selfsigned(d):
@@ -2880,6 +2933,7 @@ API_POST = {
     "action": act_main, "test": act_test, "mailtest": act_mailtest,
     "cert/self-signed": act_cert_selfsigned, "cert/import": act_cert_import,
     "cert/pull": act_cert_pull, "cert/acme": act_cert_acme,
+    "cert/deploy": act_cert_deploy,
 }
 
 
@@ -3314,6 +3368,18 @@ display:none;max-width:90%;box-shadow:0 4px 16px rgba(0,0,0,.3)}
      <div class="row"><div><label>Chain source (optional)</label><input id="cp-chain"></div>
        <div><label>Refresh on cron (optional, e.g. 0 3 * * 0)</label><input id="cp-cron" placeholder="blank = one-time"></div></div>
      <button class="act" onclick="certPull()">Pull &amp; install</button></div>
+   <div class="card"><b>Push deploy (from a remote cert manager)</b>
+     <p class="mut" style="font-size:12px;margin:4px 0">Let your central cert manager
+       (e.g. your acme.sh / wildcard host) <b>push</b> a new cert to this box and
+       trigger a reload. It drops the files in the inbox, then runs
+       <code>cert deploy</code> over SSH:</p>
+     <pre id="cert-pushcmd" style="font-size:12px">(loading inbox path…)</pre>
+     <p class="mut" style="font-size:12px;margin:4px 0">Accepts <code>cert.pem</code>+<code>key.pem</code>
+       or <code>fullchain.pem</code>+<code>privkey.pem</code> (plus optional <code>chain.pem</code>);
+       the inbox is cleared after a successful deploy. If a cert is already staged, you can
+       install it now:</p>
+     <button class="act" onclick="certDeploy()">Deploy staged cert now</button>
+     <span id="cert-staged" class="mut" style="margin-left:8px"></span></div>
    <div class="card"><b>Issue via ACME (acme.sh, DNS-01)</b>
      <p class="mut" style="font-size:12px;margin:4px 0">Requires acme.sh installed and the DNS
        provider's API env vars set for the service. acme.sh registers its own auto-renewal.</p>
@@ -3394,7 +3460,12 @@ async function doImport(){const inp=gE('bk-file');const f=inp&&inp.files&&inp.fi
  if(j.ok){toast('imported '+j.name,true);inp.value='';renderBackups();}
  else toast(j.err||'import failed ('+r.status+')');}
 async function renderCert(){const el=gE('cert-status');if(!el)return;el.textContent='(loading…)';
- try{const r=await api('cert');el.textContent=((r.out||'')+(r.err||'')).trim()||'(no certificate info)';}
+ try{const r=await api('cert');el.textContent=((r.out||'')+(r.err||'')).trim()||'(no certificate info)';
+  const inbox=r.inbox||'/etc/alerts/tls/incoming';const pc=gE('cert-pushcmd');
+  if(pc)pc.textContent='scp fullchain.pem root@'+(location.hostname||'this-box')+':'+inbox+'/cert.pem\n'
+   +'scp privkey.pem   root@'+(location.hostname||'this-box')+':'+inbox+'/key.pem\n'
+   +'ssh root@'+(location.hostname||'this-box')+' syslog-alert-router cert deploy';
+  const sg=gE('cert-staged');if(sg)sg.textContent=r.staged?'a certificate is staged in the inbox':'(no cert staged)';}
  catch(e){el.textContent='(status unavailable)';}}
 async function certAct(path,body,label){const o=gE('cert-out');if(o)o.textContent='working… '+(label||'');
  let r;try{r=await api(path,body);}
@@ -3414,6 +3485,7 @@ function certPull(){const cert=gV('cp-cert'),key=gV('cp-key');
 function certAcme(){const domain=gV('ca-domain'),dns=gV('ca-dns');
  if(!domain||!dns){toast('domain and DNS provider are required');return;}
  certAct('cert/acme',{domain,dns},'issuing via ACME (this can take a minute)…');}
+function certDeploy(){certAct('cert/deploy',{},'deploying staged cert…');}
 function renderToolsRelays(){const sel=gE('mt-relay');if(!sel)return;
  const order=(CFG.relays||{}).order||[];const defs=(CFG.relays||{}).defs||{};
  const names=order.concat(Object.keys(defs).filter(n=>!order.includes(n)));
@@ -5524,13 +5596,17 @@ This script OWNS syslog-ng and Postfix on this box. syslog-ng listens on UDP/TCP
                             (default under $BACKUP_DIR); --password = AES-256 encrypt
   restore <file> [-y] [--password]   Restore config from a backup (.tar.gz or
                             encrypted .tar.gz.enc); regenerates afterwards
-  cert {status|self-signed|import|pull|acme}   Manage the TLS certificate used by
-                            the 6514 syslog listener AND the web GUI HTTPS:
+  cert {status|self-signed|import|pull|deploy|acme}   Manage the TLS certificate
+                            used by the 6514 syslog listener AND the web GUI HTTPS:
                               status                           show subject/SAN/expiry/key-match
                               self-signed [--cn CN] [--san a,b] [--days N]
                               import --cert F --key F [--chain F]
                               pull --cert SRC --key SRC [--chain SRC] [--cron "SCHED"]
                                                                SRC = local path or user@host:path
+                              deploy [--cert F --key F [--chain F]] [--inbox DIR]
+                                                               PUSH target: install a cert dropped
+                                                               in the inbox ($CERT_INBOX) by a
+                                                               remote manager, then reload
                               acme --domain D --dns PROVIDER [--acme-sh PATH]
                                                                issue/renew via acme.sh DNS-01
   uninstall [opts]          Remove all traces: code, GUI service, cron, syslog-ng
