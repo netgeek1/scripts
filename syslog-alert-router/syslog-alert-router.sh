@@ -31,7 +31,7 @@
 #   /etc/cron.d/alert-sweeper
 #
 set -euo pipefail
-VERSION="3.9.0"
+VERSION="3.9.1"
 
 ORIG_ARGV=("$@")
 SELF="$(readlink -f "$0" 2>/dev/null || echo "$0")"
@@ -443,7 +443,7 @@ try:
 except ImportError:  # surfaced with a clear message by callers
     yaml = None
 
-__version__ = "3.9.0"
+__version__ = "3.9.1"
 
 CONFIG_DIR = os.environ.get("ALERT_CONFIG_DIR", "/etc/alerts/config")
 TEMPLATE_DIR = os.environ.get("ALERT_TEMPLATE_DIR", "/etc/alerts/templates")
@@ -1882,7 +1882,7 @@ try:
 except ImportError:
     yaml = None
 
-__version__ = "3.9.0"
+__version__ = "3.9.1"
 
 CONFIG_DIR = os.environ.get("ALERT_CONFIG_DIR", "/etc/alerts/config")
 SECRETS_DIR = os.environ.get("ALERT_SECRETS_DIR", "/etc/alerts/secrets")
@@ -2679,7 +2679,7 @@ display:none;max-width:90%;box-shadow:0 4px 16px rgba(0,0,0,.3)}
 <script>
 const TABS=[["status","Status"],["rules","Rules"],["recipients","Recipients"],
 ["relays","Relays"],["archive","Archive"],["logs","Logs"],["ruletest","Rule Test"],["tools","Tools"]];
-let CFG={}, LOGIDX=null, LIVETIMER=null;
+let CFG={}, LOGIDX=null, LIVETIMER=null, RTRESULTS=[];
 const $=s=>document.querySelector(s), esc=s=>(s==null?"":String(s))
  .replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
 // Explicit element access (hyphenated ids are NOT valid JS identifiers / globals).
@@ -2940,18 +2940,30 @@ async function rtRun(){const src=gV('rt-src');let body;
  const r=await api('ruletest',body);
  if(r.ok===false){gE('rt-results').innerHTML='<div class=card>'+esc(r.err||'failed')+'</div>';return;}
  gE('rt-mm').textContent='(match_mode: '+esc(r.mode||'?')+')';
- const rows=(r.results||[]);let matched=0;
+ const rows=(r.results||[]);RTRESULTS=rows;
  let h=`<p class=mut style="font-size:12px">${rows.length} line(s) tested, `
-  +`${rows.filter(x=>x.matches.length).length} matched.</p>`
-  +`<table><tr><th>Line</th><th>Host</th><th>Matches</th></tr>`;
- rows.forEach(x=>{if(x.matches.length)matched++;
+  +`${rows.filter(x=>x.matches.length).length} matched. Use <b>+ rule</b> to create a rule from a line.</p>`
+  +`<table><tr><th>Line</th><th>Host</th><th>Matches</th><th></th></tr>`;
+ rows.forEach((x,i)=>{
   const mz=x.matches.length?x.matches.map(m=>
     `<span class=pill>${esc(m.name)} <span class=mut>${esc(m.severity)}→${esc([].concat(m.recipients).join(","))}</span>${m.stop?" ·stop":""}${m.digest?" ·digest":""}</span>`).join(" ")
     :'<span class=mut>— no match</span>';
   h+=`<tr><td style="font-family:monospace;font-size:12px">${esc((x.message||"").slice(0,160))}</td>`
-   +`<td>${esc(x.host||"")}</td><td>${mz}</td></tr>`;});
+   +`<td>${esc(x.host||"")}</td><td>${mz}</td>`
+   +`<td><button class=sec onclick="rtMakeRule(${i})">+ rule</button></td></tr>`;});
  h+="</table>";
  gE('rt-results').innerHTML='<div class=card>'+h+'</div>';}
+// Pre-fill the rule editor from a tested line (user edits the regex to generalize).
+function rtMakeRule(i){const x=RTRESULTS[i];if(!x)return;
+ // regex-escape the message so it's a valid literal starting point to generalize
+ const rx=(x.message||"").slice(0,200).replace(/[.*+?^${}()|[\]\\]/g,'\\$&');
+ show('rules');
+ sV('r-name','');sV('r-regex',rx);sV('r-sev','');sV('r-rcp','');sV('r-relay','');
+ sV('r-prog',x.program||'');sV('r-progx','');sV('r-host','');sV('r-hostx','');
+ sV('r-tpl','');sV('r-esc','');sV('r-escg','');sC('r-digest',false);sC('r-stop',false);
+ toast('pre-filled a rule from this line — set a name + recipients, generalize the regex, then Save',true);
+ const f=gE('r-name');if(f)f.focus();
+ window.scrollTo(0,document.body.scrollHeight);}
 nav();loadAll();
 </script></body></html>
 """
