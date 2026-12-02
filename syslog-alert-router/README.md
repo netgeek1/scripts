@@ -247,7 +247,11 @@ Each relay has a `transport`:
 - **`apprise`** — push/webhook via [Apprise](https://github.com/caronc/apprise) URLs:
   ntfy, Discord, Slack, Teams, Pushover, Telegram, generic JSON/form webhooks, and
   more. Needs the `apprise` library (`apt install python3-apprise`; the installer
-  pulls it in automatically when an apprise relay is configured).
+  pulls it in automatically when an apprise relay is configured). The web GUI's
+  relay form has a **guided builder** for these services — pick the service and
+  paste friendly values (e.g. a Discord webhook URL) instead of hand-writing the
+  Apprise URL. (A Discord webhook URL is not itself an Apprise URL — the builder
+  converts it to `discord://ID/TOKEN`.)
 
 Apprise relays keep tokens out of `relays.yaml` with a `{secret}` placeholder — the
 token lives in the relay's 0600 secret file and is substituted at send time:
