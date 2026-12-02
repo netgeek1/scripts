@@ -31,7 +31,7 @@
 #   /etc/cron.d/alert-sweeper
 #
 set -euo pipefail
-VERSION="3.9.1"
+VERSION="3.10.0"
 
 ORIG_ARGV=("$@")
 SELF="$(readlink -f "$0" 2>/dev/null || echo "$0")"
@@ -63,6 +63,7 @@ WEBUI_PASS="$SECRETS/webui.pass"
 MAIN_SBIN="${MAIN_SBIN:-/usr/local/sbin/syslog-alert-router}"
 LOGMAINT="${LOGMAINT:-/usr/local/bin/alert-logmaint.sh}"
 LOGMAINT_CRON="${LOGMAINT_CRON:-/etc/cron.d/alert-logmaint}"
+BACKUP_DIR="${BACKUP_DIR:-/var/backups/alerts}"
 MAILLOG="${MAILLOG:-/var/log/mail.log}"
 INSTALL_DEPS="${INSTALL_DEPS:-0}"
 RELAY="${RELAY:-}"            # relay NAME for 'mailtest --relay NAME'
@@ -443,7 +444,7 @@ try:
 except ImportError:  # surfaced with a clear message by callers
     yaml = None
 
-__version__ = "3.9.1"
+__version__ = "3.10.0"
 
 CONFIG_DIR = os.environ.get("ALERT_CONFIG_DIR", "/etc/alerts/config")
 TEMPLATE_DIR = os.environ.get("ALERT_TEMPLATE_DIR", "/etc/alerts/templates")
@@ -1882,12 +1883,13 @@ try:
 except ImportError:
     yaml = None
 
-__version__ = "3.9.1"
+__version__ = "3.10.0"
 
 CONFIG_DIR = os.environ.get("ALERT_CONFIG_DIR", "/etc/alerts/config")
 SECRETS_DIR = os.environ.get("ALERT_SECRETS_DIR", "/etc/alerts/secrets")
 LOG_DIR = os.environ.get("ALERT_LOG_DIR", "/var/log/alerts")
 BIN_DIR = os.environ.get("ALERT_BIN_DIR", "/usr/local/bin")
+BACKUP_DIR = os.environ.get("ALERT_BACKUP_DIR", "/var/backups/alerts")
 MAINSCRIPT = os.environ.get("ALERT_MAIN", "/usr/local/sbin/syslog-alert-router")
 
 WEBUI_YAML = os.path.join(CONFIG_DIR, "webui.yaml")
@@ -2377,8 +2379,64 @@ def act_ruletest(d):
         return {"ok": False, "err": "bad classify output: %s" % e}
 
 
+_BACKUP_NAME = re.compile(r"^[A-Za-z0-9._-]+\.tar\.gz$")
+
+
+def list_backups():
+    out = []
+    try:
+        for fn in os.listdir(BACKUP_DIR):
+            if not _BACKUP_NAME.match(fn):
+                continue
+            p = os.path.join(BACKUP_DIR, fn)
+            try:
+                st = os.stat(p)
+            except OSError:
+                continue
+            out.append({"name": fn, "size": st.st_size, "mtime": int(st.st_mtime)})
+    except FileNotFoundError:
+        pass
+    out.sort(key=lambda e: e["mtime"], reverse=True)
+    return out
+
+
+def _backup_path(name):
+    """Resolve a client-supplied backup name safely to a file in BACKUP_DIR."""
+    if not _BACKUP_NAME.match(name or ""):
+        return None
+    p = os.path.realpath(os.path.join(BACKUP_DIR, name))
+    root = os.path.realpath(BACKUP_DIR)
+    if p != root and not p.startswith(root + os.sep):
+        return None
+    return p if os.path.isfile(p) else None
+
+
+def act_backup(d):
+    if not os.path.exists(MAINSCRIPT):
+        return {"ok": False, "err": "main script not found (run install once)"}
+    r = run([MAINSCRIPT, "backup"], timeout=90)
+    if not r["ok"]:
+        return {"ok": False, "err": r.get("err") or r.get("out") or "backup failed"}
+    name = ""
+    for line in (r.get("out", "")).splitlines():
+        if "backup written:" in line.lower():
+            name = os.path.basename(line.split(":", 1)[1].strip())
+    return {"ok": True, "name": name, "out": r.get("out", "")}
+
+
+def act_restore(d):
+    if not os.path.exists(MAINSCRIPT):
+        return {"ok": False, "err": "main script not found (run install once)"}
+    p = _backup_path(d.get("name", ""))
+    if not p:
+        return {"ok": False, "err": "backup not found"}
+    r = run([MAINSCRIPT, "restore", p, "-y"], timeout=180)
+    return {"ok": r["ok"], "out": r.get("out", ""), "err": r.get("err", "")}
+
+
 API_POST = {
     "rule/set": act_rule_set, "rule/del": act_rule_del, "rule/order": act_rule_order,
+    "backup": act_backup, "restore": act_restore,
     "rule/match-mode": act_match_mode, "setting": act_setting,
     "group/set": act_group_set, "group/del": act_group_del,
     "relay/add": act_relay_add, "relay/edit": act_relay_edit,
@@ -2452,6 +2510,26 @@ class Handler(BaseHTTPRequestHandler):
             })
         q = parse_qs(urlparse(self.path).query)
         q1 = lambda k, d="": (q.get(k, [d])[0])
+        if path == "/api/backups":
+            return self._json({"ok": True, "backups": list_backups(), "dir": BACKUP_DIR})
+        if path == "/api/backup/get":
+            p = _backup_path(q1("name"))
+            if not p:
+                return self._json({"ok": False, "err": "not found"}, 404)
+            try:
+                with open(p, "rb") as f:
+                    data = f.read()
+            except OSError as e:
+                return self._json({"ok": False, "err": str(e)}, 500)
+            self.send_response(200)
+            self.send_header("Content-Type", "application/gzip")
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Content-Disposition",
+                             'attachment; filename="%s"' % os.path.basename(p))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(data)
+            return
         if path.startswith("/api/logs/"):
             try:
                 if path == "/api/logs/index":
@@ -2673,6 +2751,11 @@ display:none;max-width:90%;box-shadow:0 4px 16px rgba(0,0,0,.3)}
      <button class="sec" onclick="action('setup-mta')">Configure mail relay</button>
      <button class="sec danger" onclick="if(confirm('Run full install/reinstall?'))action('install')">Install / update</button>
    </div></div>
+   <div class="card"><b>Config backup &amp; restore</b>
+     <p class="mut" style="font-size:12px;margin:4px 0">Backs up rules, recipients, relays,
+       templates, secrets and TLS (not logs or the dedup DB). Backups contain secrets — keep them safe.</p>
+     <button class="act" onclick="doBackup()">Create backup now</button>
+     <div id="backups" style="margin-top:8px"></div></div>
    <div class="card"><b>Output</b><pre id="out">(actions print here)</pre></div></section>
 </main>
 <div id="toast"></div>
@@ -2708,7 +2791,20 @@ async function act(path,body){const r=await api(path,body||{});
 async function loadAll(){
  const st=await api("status");$("#ver").textContent="v"+st.version;
  $("#status").textContent=st.status||"";$("#recent").textContent=(st.recent||[]).join("\n")||"(none)";
- CFG=await api("config");renderRules();renderGroups();renderRelays();renderArchive();renderRuleForm();renderRelayForm();renderToolsRelays();}
+ CFG=await api("config");renderRules();renderGroups();renderRelays();renderArchive();renderRuleForm();renderRelayForm();renderToolsRelays();renderBackups();}
+async function renderBackups(){const el=gE('backups');if(!el)return;
+ let r;try{r=await api('backups');}catch(e){el.textContent="(backup list unavailable)";return;}
+ const b=(r&&r.backups)||[];
+ if(!b.length){el.innerHTML='<span class=mut>No backups yet in '+esc((r&&r.dir)||'')+'.</span>';return;}
+ let h='<table><tr><th>Backup</th><th>Size</th><th>When</th><th></th></tr>';
+ b.forEach(x=>{const kb=(x.size/1024).toFixed(0);const dt=new Date(x.mtime*1000).toLocaleString();
+  h+=`<tr><td style="font-family:monospace;font-size:12px">${esc(x.name)}</td><td>${kb}k</td><td>${esc(dt)}</td>`
+   +`<td><a class=sec style="text-decoration:none;padding:4px 10px;border:1px solid var(--line);border-radius:6px" href="/api/backup/get?name=${encodeURIComponent(x.name)}">download</a> `
+   +`<button class="sec danger" onclick='doRestore(${JSON.stringify(x.name)})'>restore</button></td></tr>`;});
+ el.innerHTML=h+'</table>';}
+async function doBackup(){const r=await act('backup',{});if(r&&r.name)toast('backup created: '+r.name,true);renderBackups();}
+async function doRestore(name){if(!confirm('Restore config from '+name+'? This replaces the current config and regenerates. A pre-restore snapshot is saved automatically.'))return;
+ const r=await act('restore',{name});if(r&&r.ok!==false){toast('restored '+name,true);loadAll();}}
 function renderToolsRelays(){const sel=gE('mt-relay');if(!sel)return;
  const order=(CFG.relays||{}).order||[];const defs=(CFG.relays||{}).defs||{};
  const names=order.concat(Object.keys(defs).filter(n=>!order.includes(n)));
@@ -4149,6 +4245,7 @@ cmd_menu() {
   3) Manage relays + credentials       8) Configure mail relay (Postfix/smarthost)
   4) Send a test email                 9) Configure log archive + retention
   5) Dry-run a rule (sample log line) 10) Run sweep now (escalate/digest)
+                                       b) Backup config   r) Restore config
                                        w) Web GUI (configure/enable)
                                        u) Uninstall    q) Quit
 ----------------------------------------------------------------------
@@ -4165,6 +4262,8 @@ MENU
       8) _menu_setup_mta || true; _pause;;
       9) _menu_archive || true;;
       10) cmd_sweep || true; _pause;;
+      b|B) _menu_backup || true; _pause;;
+      r|R) _menu_restore || true; _pause;;
       w|W) cmd_webui config || true; _pause;;
       u|U) _menu_uninstall || true;;
       q|Q|"") echo "Bye."; break;;
@@ -4188,6 +4287,87 @@ cmd_regen() {
     err "Check: systemctl status syslog-ng ; journalctl -xeu syslog-ng"
     return 1
   fi
+}
+
+# =============================================================================
+# config backup / restore  (config, templates, secrets, TLS -- NOT logs/DB)
+# =============================================================================
+# Create a tarball of the /etc/alerts tree. Echoes the path on stdout.
+make_backup() {
+  need_root
+  local etc parent base ts out
+  etc="$(dirname "$CFGDIR")"                 # /etc/alerts
+  parent="$(dirname "$etc")"; base="$(basename "$etc")"
+  [ -d "$etc" ] || die "no config directory at $etc (run install first)"
+  ts="$(date +%Y%m%d-%H%M%S)"
+  out="${1:-$BACKUP_DIR/alerts-config-$ts.tar.gz}"
+  mkdir -p "$(dirname "$out")"
+  chmod 0700 "$BACKUP_DIR" 2>/dev/null || true
+  # Exclude any backups dir that happens to live under /etc/alerts.
+  tar czf "$out" -C "$parent" --exclude="$base/backups" "$base" 2>/dev/null \
+    || die "backup failed writing $out"
+  chmod 0600 "$out"
+  printf '%s\n' "$out"
+}
+
+cmd_backup() {
+  local out; out="$(make_backup "${1:-}")" || return 1
+  info "Config backup written: $out"
+  echo "Contents:"; tar tzf "$out" 2>/dev/null | sed 's/^/  /' | head -40
+  local n; n="$(tar tzf "$out" 2>/dev/null | wc -l)"
+  [ "$n" -gt 40 ] && echo "  ... ($n entries total)"
+  warn "Contains secrets (relay passwords, TLS key, web GUI hash). Keep it safe; it is mode 0600."
+}
+
+cmd_restore() {
+  need_root
+  local src="${1:-}" assume_yes=0
+  case "${2:-}" in -y|--yes) assume_yes=1;; esac
+  [ -n "$src" ] || die "Usage: $0 restore <backup.tar.gz> [-y]"
+  [ -f "$src" ] || die "backup not found: $src"
+  local etc parent base ts
+  etc="$(dirname "$CFGDIR")"; parent="$(dirname "$etc")"; base="$(basename "$etc")"
+  # Sanity: must contain the config at the expected path.
+  tar tzf "$src" 2>/dev/null | grep -qx "$base/config/alerts.yaml" \
+    || die "does not look like a config backup (missing $base/config/alerts.yaml)"
+  if [ "$assume_yes" != 1 ]; then
+    printf 'Restore config from %s, replacing %s? [y/N]> ' "$src" "$etc"; read -r yn
+    case "$yn" in y|Y) :;; *) echo "cancelled"; return 0;; esac
+  fi
+  # Snapshot current config first (best effort).
+  local snap; snap="$(make_backup "$BACKUP_DIR/pre-restore-$(date +%Y%m%d-%H%M%S).tar.gz" 2>/dev/null || true)"
+  [ -n "$snap" ] && info "Saved current config to $snap"
+  # Extract to a temp dir, then atomically swap into place with rollback.
+  ts="$(date +%Y%m%d-%H%M%S)"
+  local tmp; tmp="$(mktemp -d)"
+  if ! tar xzf "$src" -C "$tmp" 2>/dev/null; then rm -rf "$tmp"; die "extract failed"; fi
+  [ -f "$tmp/$base/config/alerts.yaml" ] || { rm -rf "$tmp"; die "backup missing config after extract"; }
+  if [ -e "$etc" ]; then mv "$etc" "$etc.old.$ts" || { rm -rf "$tmp"; die "could not move current config aside"; }; fi
+  if mv "$tmp/$base" "$etc"; then
+    rm -rf "$etc.old.$ts" "$tmp"
+  else
+    [ -e "$etc.old.$ts" ] && mv "$etc.old.$ts" "$etc"
+    rm -rf "$tmp"; die "restore swap failed; original config kept"
+  fi
+  # Defensive perms on sensitive bits.
+  chmod 0700 "$SECRETS" 2>/dev/null || true
+  chmod 0600 "$SECRETS"/* 2>/dev/null || true
+  chmod 0600 "$TLSDIR/key.pem" 2>/dev/null || true
+  info "Config restored from $src. Regenerating + reloading..."
+  cmd_regen || warn "regen/reload reported a problem; check the config."
+  webui_apply 2>/dev/null || true
+  info "Restore complete."
+}
+
+_menu_backup() { cmd_backup ""; }
+
+_menu_restore() {
+  need_root
+  echo "Backups in $BACKUP_DIR:"
+  ls -1t "$BACKUP_DIR"/*.tar.gz 2>/dev/null | sed 's/^/  /' || true
+  ls -1 "$BACKUP_DIR"/*.tar.gz >/dev/null 2>&1 || echo "  (none yet)"
+  printf 'backup file to restore (full path; blank = cancel)> '; read -r f
+  [ -n "$f" ] && cmd_restore "$f"
 }
 
 cmd_test() {
@@ -4366,6 +4546,8 @@ cmd_uninstall() {
   [ "$keep_config" = 1 ] && echo "  kept: $CFGDIR (config/secrets)"
   [ "$purge_archive" != 1 ] && echo "  kept: received-log archive at $aroot  (remove with: rm -rf $aroot)"
   [ "$purge_packages" != 1 ] && echo "  kept: OS packages  (remove with: apt-get purge syslog-ng-core postfix python3-apprise)"
+  [ -d "$BACKUP_DIR" ] && ls -1 "$BACKUP_DIR"/*.tar.gz >/dev/null 2>&1 && \
+    echo "  kept: config backups at $BACKUP_DIR  (remove with: rm -rf $BACKUP_DIR)"
   if [ "$purge_packages" = 1 ]; then
     echo "  syslog-ng/postfix: package removal attempted (see any warnings above)"
   elif [ "$restored" = 1 ]; then
@@ -4400,6 +4582,9 @@ This script OWNS syslog-ng and Postfix on this box. syslog-ng listens on UDP/TCP
   check                     Validate the YAML config
   sweep                     Run the escalation/digest/prune sweep once now
   webui {enable|disable|password|config|status}   Manage the web GUI service
+  backup [outfile]          Back up config/templates/secrets/TLS to a tarball
+                            (default under $BACKUP_DIR)
+  restore <file> [-y]       Restore config from a backup tarball (regenerates)
   uninstall [opts]          Remove all traces: code, GUI service, cron, syslog-ng
                             fragment + managed config, Postfix settings, config,
                             secrets, DB, logs. Options:
@@ -4443,6 +4628,8 @@ main() {
     check)                 cmd_check "$@";;
     sweep)                 cmd_sweep "$@";;
     webui)                 cmd_webui "$@";;
+    backup)                cmd_backup "$@";;
+    restore)               cmd_restore "$@";;
     uninstall)             cmd_uninstall "$@";;
     version|--version)     echo "$VERSION";;
     help|-h|--help)        usage;;
