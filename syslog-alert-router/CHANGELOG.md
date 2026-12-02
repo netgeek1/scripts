@@ -4,6 +4,19 @@ All notable changes to `syslog-alert-router.sh` are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [3.14.0] - 2026-12-01
+### Added
+- **Web GUI: edit relays.** Each relay row now has an **edit** button that loads
+  the relay into the form (name fixed; leave the password/token blank to keep the
+  stored one), for both SMTP and apprise relays. (The CLI `relays` submenu already
+  had `e`.)
+
+### Fixed
+- **Relay test/send failures now show the real reason**, not just the exception
+  type — e.g. `HighTimes: apprise delivery rejected by the target — check the
+  webhook/token is valid and that this host can reach the service over the
+  network`, instead of `HighTimes:RuntimeError`. URLs stay redacted.
+
 ## [3.13.1] - 2026-12-01
 ### Fixed
 - **Relay add: "invalid relay name" when using the Apprise builder.** The relay
