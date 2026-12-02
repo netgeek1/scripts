@@ -4,6 +4,22 @@ All notable changes to `syslog-alert-router.sh` are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [3.8.3] - 2026-12-01
+### Fixed
+- **Logs tab: host/date/file dropdowns could stay empty while live tail worked.**
+  - The archive-index GET endpoints weren't wrapped in error handling, so an
+    exception in `scan_index` returned a bare 500 and the dropdown-populate threw
+    silently. All `/api/logs/*` GETs now return JSON on error (and log to the
+    service journal), and the Logs tab shows the real reason instead of failing
+    quietly, with a **↻ Reload index** button.
+  - `scan_index` now reports `root`, `subpath`, file count, and — when nothing
+    matches — a sample of unmatched paths, so a layout/`archive_subpath` mismatch
+    is self-explaining.
+  - The archive walk now prunes symlinked directories (`today`/`yesterday`) so
+    they're never followed or double-counted.
+  - The GUI page and API responses are now served `Cache-Control: no-store`, so a
+    stale cached page can't persist an old/empty Logs view.
+
 ## [3.8.2] - 2026-12-01
 ### Fixed
 - **Uninstall left syslog-ng still "managed" and did not purge packages.**
