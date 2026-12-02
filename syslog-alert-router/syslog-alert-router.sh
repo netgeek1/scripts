@@ -31,7 +31,7 @@
 #   /etc/cron.d/alert-sweeper
 #
 set -euo pipefail
-VERSION="3.14.2"
+VERSION="3.15.0"
 
 ORIG_ARGV=("$@")
 SELF="$(readlink -f "$0" 2>/dev/null || echo "$0")"
@@ -444,7 +444,7 @@ try:
 except ImportError:  # surfaced with a clear message by callers
     yaml = None
 
-__version__ = "3.14.2"
+__version__ = "3.15.0"
 
 CONFIG_DIR = os.environ.get("ALERT_CONFIG_DIR", "/etc/alerts/config")
 TEMPLATE_DIR = os.environ.get("ALERT_TEMPLATE_DIR", "/etc/alerts/templates")
@@ -1886,7 +1886,7 @@ try:
 except ImportError:
     yaml = None
 
-__version__ = "3.14.2"
+__version__ = "3.15.0"
 
 CONFIG_DIR = os.environ.get("ALERT_CONFIG_DIR", "/etc/alerts/config")
 SECRETS_DIR = os.environ.get("ALERT_SECRETS_DIR", "/etc/alerts/secrets")
@@ -2880,8 +2880,25 @@ display:none;max-width:90%;box-shadow:0 4px 16px rgba(0,0,0,.3)}
        <div class="card">
          <div style="display:flex;gap:8px;align-items:center">
            <b id="tpl-editing">(select a template)</b><span style="flex:1"></span>
-           <select id="tpl-fmt" onchange="tplLoad()"><option value="txt">text (.txt)</option><option value="html">HTML (.html)</option></select>
+           <span id="tpl-mode-wrap" style="display:none">
+             <select id="tpl-mode" onchange="tplModeChange()"><option value="visual">Visual</option><option value="source">HTML source</option></select></span>
+           <select id="tpl-fmt" onchange="tplFmtChange()"><option value="txt">text (.txt)</option><option value="html">HTML (.html)</option></select>
          </div>
+         <div id="tpl-toolbar" style="display:none;gap:3px;flex-wrap:wrap;margin-top:8px;align-items:center">
+           <button type=button class=sec onmousedown="event.preventDefault()" onclick="exec('bold')"><b>B</b></button>
+           <button type=button class=sec onmousedown="event.preventDefault()" onclick="exec('italic')"><i>I</i></button>
+           <button type=button class=sec onmousedown="event.preventDefault()" onclick="exec('underline')" style="text-decoration:underline">U</button>
+           <button type=button class=sec onmousedown="event.preventDefault()" onclick="exec('formatBlock','H1')">H1</button>
+           <button type=button class=sec onmousedown="event.preventDefault()" onclick="exec('formatBlock','H2')">H2</button>
+           <button type=button class=sec onmousedown="event.preventDefault()" onclick="exec('formatBlock','P')">¶</button>
+           <button type=button class=sec onmousedown="event.preventDefault()" onclick="exec('insertUnorderedList')">• List</button>
+           <button type=button class=sec onmousedown="event.preventDefault()" onclick="exec('insertOrderedList')">1. List</button>
+           <button type=button class=sec onmousedown="event.preventDefault()" onclick="tplLink()">Link</button>
+           <button type=button class=sec onmousedown="event.preventDefault()" onclick="tplInsertTable()">Table</button>
+           <button type=button class=sec onmousedown="event.preventDefault()" onclick="exec('removeFormat')">Clear</button>
+           <select id="tpl-insvar" onmousedown="event.stopPropagation()" onchange="tplInsertVar(this.value);this.value=''"><option value="">Insert {{…}}</option></select>
+         </div>
+         <div id="tpl-wysiwyg" contenteditable="true" style="display:none;min-height:220px;margin-top:8px;padding:10px;border:1px solid var(--line);border-radius:6px;background:#fff;color:#111;overflow:auto"></div>
          <textarea id="tpl-body" style="min-height:220px;margin-top:8px" placeholder="Template body with {{host}} {{message}} ..."></textarea>
          <div style="display:flex;gap:8px;margin-top:8px;flex-wrap:wrap">
            <button class="act" onclick="tplSave()">Save</button>
@@ -3352,31 +3369,63 @@ function logLiveStop(){if(LIVETIMER){clearInterval(LIVETIMER);LIVETIMER=null;}}
 let TPLCUR="";
 function renderTemplates(){const el=gE('tpl-list');if(!el)return;
  const vv=gE('tpl-vars');if(vv)vv.innerHTML=(TPLVARS||[]).map(v=>`<code>{{${esc(v)}}}</code>`).join(" ");
+ const ins=gE('tpl-insvar');if(ins)ins.innerHTML='<option value="">Insert {{…}}</option>'
+   +(TPLVARS||[]).map(v=>`<option value="${esc(v)}">{{${esc(v)}}}</option>`).join("");
  let h='<div class=card><b>Templates</b><table style="margin-top:4px">';
  TEMPLATES.forEach(t=>{h+=`<tr><td><button class=sec style="width:100%;text-align:left" onclick='tplEdit(${JSON.stringify(t.name)})'>${esc(t.name)}</button></td>`
   +`<td class=mut style="font-size:11px">${t.txt?'txt':''}${t.txt&&t.html?' + ':''}${t.html?'html':''}</td></tr>`;});
  if(!TEMPLATES.length)h+='<tr><td class=mut>(none)</td></tr>';
  el.innerHTML=h+'</table></div>';}
+function tplEditorView(){const html=gV('tpl-fmt')==='html';const vis=html&&gV('tpl-mode')==='visual';
+ const mw=gE('tpl-mode-wrap');if(mw)mw.style.display=html?'':'none';
+ const tb=gE('tpl-toolbar');if(tb)tb.style.display=vis?'flex':'none';
+ const w=gE('tpl-wysiwyg');if(w)w.style.display=vis?'block':'none';
+ const ta=gE('tpl-body');if(ta)ta.style.display=vis?'none':'block';}
+function tplCurrentContent(){  // content from the active editor (syncs visual→source)
+ if(gV('tpl-fmt')==='html'&&gV('tpl-mode')==='visual'){const c=gE('tpl-wysiwyg').innerHTML;sV('tpl-body',c);return c;}
+ return gV('tpl-body');}
+function exec(cmd,val){const w=gE('tpl-wysiwyg');if(w)w.focus();try{document.execCommand(cmd,false,val||null);}catch(e){}}
+function tplLink(){const u=prompt('Link URL:','https://');if(u)exec('createLink',u);}
+function tplInsertTable(){const w=gE('tpl-wysiwyg');if(w)w.focus();
+ const t='<table border="1" cellpadding="6" style="border-collapse:collapse"><tr><th>Field</th><th>Value</th></tr>'
+  +'<tr><td>Host</td><td>{{host}}</td></tr><tr><td>Message</td><td>{{message}}</td></tr></table>';
+ try{document.execCommand('insertHTML',false,t);}catch(e){}}
+function tplInsertVar(v){if(!v)return;const txt='{{'+v+'}}';
+ if(gV('tpl-fmt')==='html'&&gV('tpl-mode')==='visual'){const w=gE('tpl-wysiwyg');w.focus();
+   try{document.execCommand('insertText',false,txt);}catch(e){document.execCommand('insertHTML',false,txt);}}
+ else{const ta=gE('tpl-body');const s=ta.selectionStart||0,e=ta.selectionEnd||0;
+   ta.value=ta.value.slice(0,s)+txt+ta.value.slice(e);ta.selectionStart=ta.selectionEnd=s+txt.length;ta.focus();}}
+function tplModeChange(){const vis=gV('tpl-mode')==='visual';
+ if(vis){gE('tpl-wysiwyg').innerHTML=gV('tpl-body');}      // source -> visual
+ else{sV('tpl-body',gE('tpl-wysiwyg').innerHTML);}           // visual -> source
+ tplEditorView();}
+function tplFmtChange(){if(gV('tpl-fmt')==='html')sV('tpl-mode','visual');tplEditorView();tplLoad();}
 function tplEdit(name){TPLCUR=name;gE('tpl-editing').textContent=name;
  const t=TEMPLATES.find(x=>x.name===name);
- sV('tpl-fmt',(t&&!t.txt&&t.html)?'html':'txt');tplLoad();}
+ sV('tpl-fmt',(t&&!t.txt&&t.html)?'html':'txt');sV('tpl-mode','visual');tplEditorView();tplLoad();}
 async function tplLoad(){if(!TPLCUR){return;}
  const fmt=gV('tpl-fmt');const r=await api('template?name='+encodeURIComponent(TPLCUR)+'&ext='+fmt);
- sV('tpl-body',(r&&r.ok!==false)?(r.content||''):'');gE('tpl-preview').innerHTML='<span class=mut>(click Preview)</span>';}
+ const content=(r&&r.ok!==false)?(r.content||''):'';
+ sV('tpl-body',content);
+ if(fmt==='html'&&gV('tpl-mode')==='visual'){const w=gE('tpl-wysiwyg');if(w)w.innerHTML=content;}
+ tplEditorView();gE('tpl-preview').innerHTML='<span class=mut>(click Preview)</span>';}
 async function tplSave(){if(!TPLCUR){toast('select or create a template first');return;}
- const r=await act('template/save',{name:TPLCUR,ext:gV('tpl-fmt'),content:gV('tpl-body')});
+ const content=tplCurrentContent();
+ const r=await act('template/save',{name:TPLCUR,ext:gV('tpl-fmt'),content});
  if(r.ok!==false){toast('saved '+TPLCUR+'.'+gV('tpl-fmt'),true);const t=await api('templates');TEMPLATES=(t&&t.templates)||[];renderTemplates();renderRuleForm();}}
 async function tplDelete(){if(!TPLCUR)return;if(!confirm('Delete template "'+TPLCUR+'" (both .txt and .html)?'))return;
  const r=await act('template/delete',{name:TPLCUR});
- if(r.ok!==false){toast('deleted '+TPLCUR,true);TPLCUR='';gE('tpl-editing').textContent='(select a template)';sV('tpl-body','');
+ if(r.ok!==false){toast('deleted '+TPLCUR,true);TPLCUR='';gE('tpl-editing').textContent='(select a template)';
+  sV('tpl-body','');const w=gE('tpl-wysiwyg');if(w)w.innerHTML='';
   const t=await api('templates');TEMPLATES=(t&&t.templates)||[];renderTemplates();renderRuleForm();}}
 function tplNew(){const n=(gV('tpl-new-name')||'').trim();
  if(!/^[A-Za-z0-9._-]+$/.test(n)){toast('name: letters, digits, . _ - only');return;}
- TPLCUR=n;gE('tpl-editing').textContent=n;sV('tpl-fmt','txt');sV('tpl-body','');sV('tpl-new-name','');
+ TPLCUR=n;gE('tpl-editing').textContent=n;sV('tpl-fmt','txt');sV('tpl-mode','visual');
+ sV('tpl-body','');const w=gE('tpl-wysiwyg');if(w)w.innerHTML='';tplEditorView();sV('tpl-new-name','');
  gE('tpl-preview').innerHTML='<span class=mut>(edit, then Save to create)</span>';show('templates');}
 function tplPreview(){const sample={alert:'DISK_FULL',host:'fw01',time:new Date().toISOString().slice(0,19),
  program:'kernel',message:'filesystem full on /var',severity:'high',level:'high',count:'1'};
- let body=gV('tpl-body').replace(/\{\{\s*(\w+)\s*\}\}/g,(m,k)=>sample[k]!=null?sample[k]:'');
+ let body=tplCurrentContent().replace(/\{\{\s*(\w+)\s*\}\}/g,(m,k)=>sample[k]!=null?sample[k]:'');
  const el=gE('tpl-preview');
  if(gV('tpl-fmt')==='html'){const f=document.createElement('iframe');
    f.setAttribute('sandbox','');f.style.cssText='width:100%;min-height:160px;border:1px solid var(--line);border-radius:6px;background:#fff';
