@@ -61,6 +61,8 @@ Running the script with no arguments prints current status, then this menu:
   3) Manage relays + credentials       8) Configure mail relay (Postfix/smarthost)
   4) Send a test email                 9) Configure log archive + retention
   5) Dry-run a rule (sample log line) 10) Run sweep now (escalate/digest)
+                                       b) Backup config   r) Restore config
+                                       w) Web GUI (configure/enable)
                                        u) Uninstall    q) Quit
 ----------------------------------------------------------------------
 ```
@@ -77,6 +79,8 @@ Running the script with no arguments prints current status, then this menu:
 | **8) Configure mail relay (Postfix/smarthost)** | (Re)configures Postfix from `settings` plus the default relay: listener on :25 for RFC 1918, smarthost = first SMTP relay, TLS and SASL credentials from that relay. |
 | **9) Configure log archive + retention** | Interactive submenu to set the archive root, subpath, line template, perms, today/yesterday symlinks, gzip/delete retention, and headerless facility/priority. Applies via regen on exit. |
 | **10) Run sweep now** | Runs the escalation/digest/prune pass immediately instead of waiting for the 5-minute cron. Sends any due escalations and digests. |
+| **b) Backup config** | Writes a timestamped tarball of config, templates, secrets and TLS to `/var/backups/alerts` (mode 0600). See Config backup & restore. |
+| **r) Restore config** | Restores config from a chosen backup tarball: validates it, snapshots the current config, swaps atomically, and regenerates. |
 | **w) Web GUI (configure/enable)** | Configure and enable the browser GUI: bind/port, auth (none/basic), TLS, password; starts the `alert-webui.service` systemd unit. See the Web GUI section. |
 | **u) Uninstall** | Removes all traces: code, web GUI service, cron, syslog-ng fragment + managed config (restores your pre-install `syslog-ng.conf`), reverts Postfix, and deletes config/secrets/DB/logs. The received-log archive and OS packages are kept unless you opt in (`--purge-archive` / `--purge-packages` / `--all`). Interactive prompts, or `-y` to run unattended. |
 | **q) Quit** | Exit the menu. |
@@ -304,7 +308,7 @@ apprise, each with a one-click **test** button), archive/retention settings,
 a **Logs** screen (browse received syslog by host/date, live tail, search, plus
 the alert log), a **Rule Test** screen (classify pasted or replayed log lines
 against your rules, non-destructively, and create a rule from any line), and tools (dry-run, test email via a relay dropdown, validate,
-regenerate, sweep, install). It runs as a systemd unit (`alert-webui.service`)
+regenerate, sweep, install, and config backup/restore). It runs as a systemd unit (`alert-webui.service`)
 and edits the same YAML through the same CLIs, so GUI and CLI stay in sync.
 
 ```bash
@@ -367,7 +371,10 @@ syslog-alert-router.sh [command] [options]
   check                     Validate the YAML config
   sweep                     Run escalation/digest/prune once
   webui {enable|disable|password|config|status}   Manage the web GUI service
-  uninstall                 Remove code + fragment + cron (keeps config/secrets/DB)
+  backup [outfile]          Back up config/templates/secrets/TLS to a tarball
+  restore <file> [-y]       Restore config from a backup tarball (regenerates)
+  uninstall [--keep-config|--purge-archive|--purge-packages|--all|-y]
+                            Remove all traces (see the Uninstall row above)
   version | help
 ```
 
