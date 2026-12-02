@@ -31,7 +31,7 @@
 #   /etc/cron.d/alert-sweeper
 #
 set -euo pipefail
-VERSION="3.15.0"
+VERSION="3.16.0"
 
 ORIG_ARGV=("$@")
 SELF="$(readlink -f "$0" 2>/dev/null || echo "$0")"
@@ -444,7 +444,7 @@ try:
 except ImportError:  # surfaced with a clear message by callers
     yaml = None
 
-__version__ = "3.15.0"
+__version__ = "3.16.0"
 
 CONFIG_DIR = os.environ.get("ALERT_CONFIG_DIR", "/etc/alerts/config")
 TEMPLATE_DIR = os.environ.get("ALERT_TEMPLATE_DIR", "/etc/alerts/templates")
@@ -1886,7 +1886,7 @@ try:
 except ImportError:
     yaml = None
 
-__version__ = "3.15.0"
+__version__ = "3.16.0"
 
 CONFIG_DIR = os.environ.get("ALERT_CONFIG_DIR", "/etc/alerts/config")
 SECRETS_DIR = os.environ.get("ALERT_SECRETS_DIR", "/etc/alerts/secrets")
@@ -3189,6 +3189,18 @@ function relayFields(){const t=gV('rl-tr');let h="";
      <option value=ntfy>ntfy</option>
      <option value=pushover>Pushover</option>
      <option value=msteams>Microsoft Teams</option>
+     <option value=gchat>Google Chat</option>
+     <option value=signal>Signal (signal-cli REST API)</option>
+     <option value=whatsapp>WhatsApp</option>
+     <option value=hassio>Home Assistant</option>
+     <option value=httpsms>httpSMS</option>
+     <option value=ifttt>IFTTT</option>
+     <option value=jellyfin>Jellyfin</option>
+     <option value=kodi>Kodi / XBMC</option>
+     <option value=mailgun>Mailgun</option>
+     <option value=mastodon>Mastodon</option>
+     <option value=notifiarr>Notifiarr</option>
+     <option value=smtp2go>SMTP2Go</option>
      <option value=webhook>Generic webhook (JSON/form)</option>
    </select>
    <div id=rl-svcfields></div>
@@ -3200,6 +3212,9 @@ function relayFields(){const t=gV('rl-tr');let h="";
 // Guided Apprise URL builder for common services (offline; no external deps).
 function apBuildFields(){const s=gV('rl-svc');let h="";
  const I=(id,lbl,ph)=>`<div><label>${lbl}</label><input id=${id} placeholder="${ph||''}"></div>`;
+ const P=(id,lbl,ph)=>`<label>${lbl}</label><input id=${id} type=password placeholder="${ph||''}">`;
+ const P2=(id,lbl)=>`<div><label>${lbl}</label><input id=${id} type=password></div>`;
+ const CB=(id,lbl,ck)=>`<label><input type=checkbox id=${id} style=width:auto ${ck?'checked':''}> ${lbl}</label>`;
  if(s=='discord')h=I('ap-d','Discord webhook URL (or ID/TOKEN)','https://discord.com/api/webhooks/123.../abc...');
  else if(s=='slack')h=I('ap-s','Slack incoming webhook URL','https://hooks.slack.com/services/T.../B.../xxx')+I('ap-s-ch','Channel (optional)','#alerts');
  else if(s=='telegram')h=`<div class=row>${I('ap-t-bot','Bot token','123456:ABC-DEF...')}${I('ap-t-chat','Chat ID','123456789')}</div>`;
@@ -3210,10 +3225,33 @@ function apBuildFields(){const s=gV('rl-svc');let h="";
  else if(s=='webhook')h=`<label>Method</label><select id=ap-w-m><option>json</option><option>form</option></select>`
    +`<label><input type=checkbox id=ap-w-tls style=width:auto> HTTPS</label>`
    +`<div class=row>${I('ap-w-host','Host[:port]','automation.lan:8080')}${I('ap-w-path','Path','/hooks/syslog')}</div>`;
+ else if(s=='gchat')h=I('ap-gc','Google Chat webhook URL','https://chat.googleapis.com/v1/spaces/SPACE/messages?key=KEY&token=TOKEN');
+ else if(s=='signal')h=`<div class=row>${I('ap-sg-host','signal-cli REST host','signal.lan')}${I('ap-sg-port','Port (optional)','8080')}</div>`
+   +`<div class=row>${I('ap-sg-from','From number','+15551230000')}${I('ap-sg-to','To number(s), comma','+15559990000')}</div>`
+   +CB('ap-sg-tls','use TLS (signals)',false);
+ else if(s=='whatsapp')h=P('ap-wa-tok','Access token (Meta)','EAAG...')
+   +`<div class=row>${I('ap-wa-from','From phone ID','1234567890')}${I('ap-wa-to','To number(s), comma','+15559990000')}</div>`;
+ else if(s=='hassio')h=`<div class=row>${I('ap-ha-host','Home Assistant host','ha.lan')}${I('ap-ha-port','Port (optional)','8123')}</div>`
+   +P('ap-ha-tok','Long-lived access token','eyJ...')+CB('ap-ha-tls','use TLS (hassios)',false);
+ else if(s=='httpsms')h=P('ap-hs-key','API key','...')
+   +`<div class=row>${I('ap-hs-from','From phone','+15551230000')}${I('ap-hs-to','To number(s), comma (optional)','+15559990000')}</div>`;
+ else if(s=='ifttt')h=P('ap-if-key','Webhooks key (Maker)','d...')+I('ap-if-ev','Event name(s), comma','syslog_alert');
+ else if(s=='jellyfin')h=`<div class=row>${I('ap-jf-host','Host','jellyfin.lan')}${I('ap-jf-port','Port (optional)','8096')}</div>`
+   +`<div class=row>${I('ap-jf-user','User (optional)','admin')}${P2('ap-jf-pass','Password (optional)')}</div>`+CB('ap-jf-tls','use TLS (jellyfins)',false);
+ else if(s=='kodi')h=`<div class=row>${I('ap-kd-host','Host','kodi.lan')}${I('ap-kd-port','Port (optional)','8080')}</div>`
+   +`<div class=row>${I('ap-kd-user','User (optional)','kodi')}${P2('ap-kd-pass','Password (optional)')}</div>`+CB('ap-kd-tls','use TLS (kodis)',false);
+ else if(s=='mailgun')h=`<div class=row>${I('ap-mg-user','From user','alerts')}${I('ap-mg-dom','Domain','mg.example.com')}</div>`
+   +P('ap-mg-key','API key','key-...')+I('ap-mg-to','To address(es), comma','ops@example.com');
+ else if(s=='mastodon')h=`<div class=row>${I('ap-ma-host','Instance host','mastodon.social')}${I('ap-ma-to','DM to @user(s) (optional)','@someone')}</div>`
+   +P('ap-ma-tok','Access token','...')+CB('ap-ma-tls','use TLS (mastodons)',true);
+ else if(s=='notifiarr')h=P('ap-nf-key','API key','...')+I('ap-nf-ch','Channel / target ID','123456789');
+ else if(s=='smtp2go')h=`<div class=row>${I('ap-s2-user','From user','alerts')}${I('ap-s2-dom','Domain','example.com')}</div>`
+   +P('ap-s2-key','API key','api-...')+I('ap-s2-to','To address(es), comma','ops@example.com');
  if(h)h+=`<button class=sec style=margin-top:6px onclick=apBuild()>Build URL →</button>`;
  gE('rl-svcfields').innerHTML=h;}
 function apBuild(){const s=gV('rl-svc');let url="",secret="";
  const fail=m=>{toast(m);throw 0;};
+ const enc=encodeURIComponent;
  try{
   if(s=='discord'){const v=gV('ap-d').trim();let m=v.match(/webhooks\/(\d+)\/([A-Za-z0-9_-]+)/);
     let id,tok;if(m){id=m[1];tok=m[2];}else{const p=v.split('/').filter(Boolean);if(p.length==2){id=p[0];tok=p[1];}}
@@ -3234,6 +3272,42 @@ function apBuild(){const s=gV('rl-svc');let url="",secret="";
   else if(s=='webhook'){const host=gV('ap-w-host').trim(),path=gV('ap-w-path').trim();
     if(!host)fail('Host required');let sch=gV('ap-w-m');if(gC('ap-w-tls'))sch+='s';
     url=sch+'://'+host+(path.startsWith('/')?path:'/'+path);}
+  else if(s=='gchat'){const v=gV('ap-gc').trim();
+    const m=v.match(/spaces\/([^/]+)\/messages/),k=v.match(/[?&]key=([^&]+)/),t=v.match(/[?&]token=([^&\s]+)/);
+    if(!m||!k||!t)fail('Paste the full Google Chat webhook URL (with key and token)');
+    url='gchat://{secret}';secret=m[1]+'/'+decodeURIComponent(k[1])+'/'+decodeURIComponent(t[1]);}
+  else if(s=='signal'){const host=gV('ap-sg-host').trim(),port=gV('ap-sg-port').trim(),
+      from=gV('ap-sg-from').trim(),to=gV('ap-sg-to').trim();
+    if(!host||!from)fail('Host and from number required');const sch=gC('ap-sg-tls')?'signals':'signal';
+    url=sch+'://'+host+(port?':'+port:'')+'/'+enc(from)+(to?'/'+to.split(',').map(x=>enc(x.trim())).join('/'):'');}
+  else if(s=='whatsapp'){const tok=gV('ap-wa-tok').trim(),from=gV('ap-wa-from').trim(),to=gV('ap-wa-to').trim();
+    if(!tok||!from||!to)fail('Token, from phone ID and recipient required');
+    url='whatsapp://{secret}@'+enc(from)+'/'+to.split(',').map(x=>enc(x.trim())).join('/');secret=tok;}
+  else if(s=='hassio'){const host=gV('ap-ha-host').trim(),port=gV('ap-ha-port').trim(),tok=gV('ap-ha-tok').trim();
+    if(!host||!tok)fail('Host and access token required');const sch=gC('ap-ha-tls')?'hassios':'hassio';
+    url=sch+'://'+host+(port?':'+port:'')+'/{secret}';secret=tok;}
+  else if(s=='httpsms'){const key=gV('ap-hs-key').trim(),from=gV('ap-hs-from').trim(),to=gV('ap-hs-to').trim();
+    if(!key||!from)fail('API key and from phone required');
+    url='httpsms://{secret}@'+enc(from)+(to?'/'+to.split(',').map(x=>enc(x.trim())).join('/'):'');secret=key;}
+  else if(s=='ifttt'){const key=gV('ap-if-key').trim(),ev=gV('ap-if-ev').trim();
+    if(!key||!ev)fail('Webhooks key and event required');
+    url='ifttt://{secret}/'+ev.split(',').map(x=>enc(x.trim())).join('/');secret=key;}
+  else if(s=='jellyfin'||s=='kodi'){const pre=s=='jellyfin'?'ap-jf':'ap-kd';
+    const host=gV(pre+'-host').trim(),port=gV(pre+'-port').trim(),user=gV(pre+'-user').trim(),pass=gV(pre+'-pass');
+    if(!host)fail('Host required');const base=s=='jellyfin'?(gC('ap-jf-tls')?'jellyfins':'jellyfin'):(gC('ap-kd-tls')?'kodis':'kodi');
+    const hp=host+(port?':'+port:'');
+    if(user&&pass){url=base+'://'+enc(user)+':{secret}@'+hp;secret=pass;}
+    else{url=base+'://'+hp;}}
+  else if(s=='mailgun'||s=='smtp2go'){const pre=s=='mailgun'?'ap-mg':'ap-s2';
+    const user=gV(pre+'-user').trim(),dom=gV(pre+'-dom').trim(),key=gV(pre+'-key').trim(),to=gV(pre+'-to').trim();
+    if(!user||!dom||!key)fail('From user, domain and API key required');
+    url=s+'://'+enc(user)+'@'+dom+'/{secret}'+(to?'/'+to.split(',').map(x=>enc(x.trim())).join('/'):'/');secret=key;}
+  else if(s=='mastodon'){const host=gV('ap-ma-host').trim(),tok=gV('ap-ma-tok').trim(),to=gV('ap-ma-to').trim();
+    if(!host||!tok)fail('Instance host and access token required');const sch=gC('ap-ma-tls')?'mastodons':'mastodon';
+    url=sch+'://{secret}@'+host+(to?'/'+to.split(',').map(x=>enc(x.trim())).join('/'):'');secret=tok;}
+  else if(s=='notifiarr'){const key=gV('ap-nf-key').trim(),ch=gV('ap-nf-ch').trim();
+    if(!key||!ch)fail('API key and channel/target required');
+    url='notifiarr://{secret}/'+ch.split(',').map(x=>enc(x.trim().replace(/^#/,''))).join('/');secret=key;}
   else{toast('pick a service');return;}
  }catch(e){return;}
  sV('rl-urls',url);sV('rl-pass',secret);
