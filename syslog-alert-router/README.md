@@ -220,6 +220,7 @@ alerts:
 
 Per-alert keys: `regex` (required), `program` / `program_exclude` (optional regex on `$PROGRAM` — only-fire-if / never-fire-if),
 `host` / `host_exclude` (optional regex on the sending `$HOST` — only-fire-if / never-fire-if),
+(in the GUI, recipients and template are dropdowns; templates are editable under the Templates tab)
 `severity`, `recipients`, `relay`/`relays`, `template`, `subject`, `digest: true`,
 `stop: true`, `dedup_window`, `dedup_key` (regex with a capture group to split
 dedup, e.g. per source IP), `escalation_after` + `escalation_group`.
@@ -303,8 +304,9 @@ default 90).
 
 A self-contained web interface (stdlib only, no framework) that manages
 everything the text menu does: status + recent alerts, alert rules (full CRUD,
-reorder, match-mode, host/program filters), recipient groups, relays (incl.
-apprise, each with a one-click **test** button), archive/retention settings,
+reorder, match-mode, host/program filters), recipient groups, **email templates** (edit the text + HTML bodies with a
+preview), relays (incl. apprise, each with a one-click **test** button),
+archive/retention settings,
 a **Logs** screen (browse received syslog by host/date, live tail, search, plus
 the alert log), a **Rule Test** screen (classify pasted or replayed log lines
 against your rules, non-destructively, and create a rule from any line), and tools (dry-run, test email via a relay dropdown, validate,
