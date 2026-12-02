@@ -110,6 +110,16 @@ sudo ./syslog-alert-router.sh cert pull --cert user@host:/certs/fullchain.pem \
 sudo ./syslog-alert-router.sh cert acme --domain syslog.example.net --dns dns_cf  # acme.sh DNS-01
 ```
 
+**Push** (a central cert manager deploys to this box): drop the cert in the inbox
+and trigger a reload over SSH — the natural post-deploy hook for an acme.sh /
+wildcard host:
+
+```bash
+scp fullchain.pem root@syslogbox:/etc/alerts/tls/incoming/cert.pem
+scp privkey.pem   root@syslogbox:/etc/alerts/tls/incoming/key.pem
+ssh root@syslogbox syslog-alert-router cert deploy      # installs + reloads, clears the inbox
+```
+
 Prefer not to use files? Menu option `c` → `t` (and the GUI **Certificates** tab)
 let you **paste** the cert/key PEM directly. A GUI cert change restarts the GUI,
 so the page reconnects a few seconds after you apply it.
@@ -129,7 +139,8 @@ so the page reconnects a few seconds after you apply it.
 | Force escalation/digest pass | `sweep` |
 | Manage the web GUI | `webui {enable\|disable\|password\|config\|status}` |
 | Back up / restore config (optionally AES-256 encrypted) | `backup [--password]` / `restore <file> [--password]` (or web GUI → Tools: create/download/delete/import/restore) |
-| Manage the TLS cert (6514 + web GUI) | `cert {status\|self-signed\|import\|pull\|acme}` (or menu `c`) |
+| Manage the TLS cert (6514 + web GUI) | `cert {status\|self-signed\|import\|pull\|deploy\|acme}` (or menu `c`) |
+| Receive a pushed cert from a central manager | `cert deploy` (drains `/etc/alerts/tls/incoming/`) |
 | State of everything | `status` |
 
 ## Notes
