@@ -4,6 +4,16 @@ All notable changes to `syslog-alert-router.sh` are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [3.9.0] - 2026-12-01
+### Added
+- **Rule Test** screen in the web GUI (and `alert-dispatcher.py --classify`): run
+  your rules against **pasted sample lines** or by **replaying a file from the
+  received-log archive**, and see which rule(s) each line matches under the current
+  `match_mode`, honoring host/program include+exclude filters. Non-destructive — no
+  email is sent and dedup state is untouched. Results show per line the matched
+  rule(s) with severity and recipients (and stop/digest flags); archive replay
+  parses host + message from the `slogtime=...` archive format.
+
 ## [3.8.4] - 2026-12-01
 ### Changed
 - **Web GUI Tools tab: the "Send test email" relay field is now a dropdown** of
