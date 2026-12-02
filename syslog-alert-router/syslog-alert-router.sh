@@ -31,7 +31,7 @@
 #   /etc/cron.d/alert-sweeper
 #
 set -euo pipefail
-VERSION="3.14.0"
+VERSION="3.14.1"
 
 ORIG_ARGV=("$@")
 SELF="$(readlink -f "$0" 2>/dev/null || echo "$0")"
@@ -444,7 +444,7 @@ try:
 except ImportError:  # surfaced with a clear message by callers
     yaml = None
 
-__version__ = "3.14.0"
+__version__ = "3.14.1"
 
 CONFIG_DIR = os.environ.get("ALERT_CONFIG_DIR", "/etc/alerts/config")
 TEMPLATE_DIR = os.environ.get("ALERT_TEMPLATE_DIR", "/etc/alerts/templates")
@@ -1886,7 +1886,7 @@ try:
 except ImportError:
     yaml = None
 
-__version__ = "3.14.0"
+__version__ = "3.14.1"
 
 CONFIG_DIR = os.environ.get("ALERT_CONFIG_DIR", "/etc/alerts/config")
 SECRETS_DIR = os.environ.get("ALERT_SECRETS_DIR", "/etc/alerts/secrets")
@@ -2266,7 +2266,12 @@ def act_relay_add(d):
         a.append("--auth")
     if d.get("tls_no_verify"):
         a.append("--tls-no-verify")
-    return run(a)
+    r = run(a)
+    if r.get("ok"):
+        note = _ensure_apprise_if_needed(d)
+        if note:
+            r = dict(r); r["note"] = note
+    return r
 
 
 def act_relay_edit(d):
@@ -2278,7 +2283,12 @@ def act_relay_edit(d):
                       ("secret_file", "--secret-file")):
         if key in d:
             a = _flag(a, flag, d[key])
-    return run(a)
+    r = run(a)
+    if r.get("ok"):
+        note = _ensure_apprise_if_needed(d)
+        if note:
+            r = dict(r); r["note"] = note
+    return r
 
 
 def act_relay_del(d):
@@ -2311,7 +2321,29 @@ def act_relay_password(d):
 _MAIN_ACTIONS = {
     "regen": ["regen"], "validate": ["check"], "sweep": ["sweep"],
     "install": ["install"], "setup-mta": ["setup-mta"],
+    "ensure-apprise": ["ensure-apprise"],
 }
+
+
+def _ensure_apprise_if_needed(d):
+    """After adding/editing an apprise relay, make sure the apprise lib is present.
+    Best-effort: returns a note if it could not be installed."""
+    is_apprise = str(d.get("transport", "")).lower() == "apprise" or d.get("urls")
+    if not is_apprise or not os.path.exists(MAINSCRIPT):
+        return None
+    try:
+        import apprise  # noqa: F401
+        return None
+    except ImportError:
+        pass
+    r = run([MAINSCRIPT, "ensure-apprise"], timeout=180)
+    try:
+        import apprise  # noqa: F401
+        return None
+    except ImportError:
+        return "relay saved, but the Apprise library could not be installed " \
+               "automatically — run: apt install python3-apprise  (%s)" \
+               % (r.get("err") or r.get("out") or "").strip()[:160]
 
 
 def act_main(d):
@@ -3108,6 +3140,9 @@ function renderRelays(){const r=CFG.relays||{order:[],defs:{}};let h=`<p class=m
    <button class="sec danger" onclick='delRelay(${JSON.stringify(n)})'>del</button></td></tr>`;});
  h+="</table><label>Failover order</label><input id=rord placeholder='"+esc((r.order||[]).join(", "))+"'>"
   +"<button class=sec onclick=\"act('relay/order',{order:$('#rord').value}).then(loadAll)\">Set order</button>";
+ const hasApprise=Object.values(r.defs||{}).some(x=>(x.transport||'')==='apprise');
+ if(hasApprise)h+="<p class=mut style='font-size:12px;margin-top:8px'>Push/webhook (apprise) relays need the Apprise library on this box. "
+  +"<button class=sec onclick=\"installApprise()\">Install Apprise library</button></p>";
  $("#relays").innerHTML=h;}
 function renderRelayForm(){RL_EDITING="";$("#relayform").innerHTML=`
   <div class=row><div><label>Name (short label, not the URL)</label><input id=rl-name placeholder="e.g. discord-alerts"></div>
@@ -3203,7 +3238,7 @@ async function relayAdd(){const t=gV('rl-tr'),name=gV('rl-name');
    d.urls=gV('rl-urls');
    if(gV('rl-pass')){const p=await act('relay/password',{name,secret:gV('rl-pass')});
      if(p.ok===false)return;d.secret_file=p.path;}}
- const r=await act('relay/add',d);if(r.ok!==false)loadAll();}
+ const r=await act('relay/add',d);if(r.ok!==false){if(r.note)toast(r.note);loadAll();}}
 async function testRelay(n){const defs=(CFG.relays||{}).defs||{};
  const t=(defs[n]||{}).transport||"smtp";let to="alert-test@local";
  if(t!="apprise"){to=prompt('Send a test through relay "'+n+'" to which email address?');
@@ -3212,6 +3247,9 @@ async function testRelay(n){const defs=(CFG.relays||{}).defs||{};
  const r=await api("mailtest",{to:to,relay:n});
  const msg=((r.out||"")+(r.err||"")).trim()||(r.ok?"sent":"failed");
  $("#out").textContent=msg;toast(msg,r.ok);}
+async function installApprise(){toast('installing Apprise…',true);
+ const r=await act('action',{cmd:'ensure-apprise'});
+ if(r&&r.ok!==false)toast('Apprise installed — test your relay now',true);}
 function relaySubmit(){return RL_EDITING?relayEditSave():relayAdd();}
 function editRelay(name){const d=((CFG.relays||{}).defs||{})[name];if(!d)return;
  show('relays');RL_EDITING=name;
@@ -3234,7 +3272,7 @@ async function relayEditSave(){const t=gV('rl-tr'),name=RL_EDITING;if(!name)retu
  else if(t=='sendmail'){d.sendmail=gV('rl-sm');}
  else {if(!gV('rl-urls')){toast('at least one URL required');return;}d.urls=gV('rl-urls');
    if(gV('rl-pass')){const p=await act('relay/password',{name,secret:gV('rl-pass')});if(p.ok===false)return;d.secret_file=p.path;}}
- const r=await act('relay/edit',d);if(r.ok!==false){toast('saved '+name,true);RL_EDITING='';loadAll();}}
+ const r=await act('relay/edit',d);if(r.ok!==false){if(r.note)toast(r.note);else toast('saved '+name,true);RL_EDITING='';loadAll();}}
 async function relayPass(n){const s=prompt("New secret/token for relay "+n+" (stored 0600):");
  if(s)await act('relay/password',{name:n,secret:s});}
 async function delRelay(n){if(!confirm("Delete relay "+n+"?"))return;await act('relay/del',{name:n});loadAll();}
@@ -5022,6 +5060,7 @@ main() {
     webui)                 cmd_webui "$@";;
     backup)                cmd_backup "$@";;
     restore)               cmd_restore "$@";;
+    ensure-apprise)        need_root; ensure_apprise && info "Apprise is installed." || die "Apprise install failed; try: apt install python3-apprise";;
     uninstall)             cmd_uninstall "$@";;
     version|--version)     echo "$VERSION";;
     help|-h|--help)        usage;;
