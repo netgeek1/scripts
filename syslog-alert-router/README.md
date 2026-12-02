@@ -342,12 +342,15 @@ rollback on failure), and regenerates.
 
 ```bash
 sudo ./syslog-alert-router.sh backup                 # -> /var/backups/alerts/alerts-config-<ts>.tar.gz
-sudo ./syslog-alert-router.sh backup /mnt/nas/cfg.tar.gz
+sudo ./syslog-alert-router.sh backup --password      # AES-256 encrypted -> .tar.gz.enc
 sudo ./syslog-alert-router.sh restore /var/backups/alerts/alerts-config-<ts>.tar.gz
+sudo ./syslog-alert-router.sh restore /path/backup.tar.gz.enc --password
 ```
 
 Menu options `b` (backup) and `r` (restore), and the web GUI's **Tools** tab
-(create / list / download / restore) do the same. Backups are mode `0600` and
+(create, list, download, **delete**, **import** a backup file, and restore) do the
+same. Backups can be **password-encrypted** (AES-256); encrypted ones restore only
+with the password. Backups are mode `0600` and
 **contain secrets** (relay passwords, TLS key, web GUI password hash), so keep
 them protected. They live in `/var/backups/alerts`, outside `/etc/alerts`, so a
 plain `uninstall` leaves them in place for a later restore.
@@ -371,8 +374,9 @@ syslog-alert-router.sh [command] [options]
   check                     Validate the YAML config
   sweep                     Run escalation/digest/prune once
   webui {enable|disable|password|config|status}   Manage the web GUI service
-  backup [outfile]          Back up config/templates/secrets/TLS to a tarball
-  restore <file> [-y]       Restore config from a backup tarball (regenerates)
+  backup [outfile] [--password]   Back up config/templates/secrets/TLS; --password
+                            encrypts with AES-256 (.tar.gz.enc)
+  restore <file> [-y] [--password]   Restore from a .tar.gz or encrypted .tar.gz.enc
   uninstall [--keep-config|--purge-archive|--purge-packages|--all|-y]
                             Remove all traces (see the Uninstall row above)
   version | help
