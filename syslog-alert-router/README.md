@@ -328,6 +328,26 @@ and can reload syslog-ng), it defaults to `127.0.0.1` with no auth; **enable
 `basic` + TLS before exposing it beyond a trusted segment.** POSTs require a
 custom header (simple CSRF guard) and the API never runs a shell.
 
+## Config backup & restore
+
+Back up everything that defines the appliance's behavior — rules, recipient
+groups, relays, templates, secrets and TLS — to a single timestamped tarball
+(logs and the dedup DB are intentionally excluded). Restoring validates the
+archive, snapshots the current config first, swaps it in atomically (with
+rollback on failure), and regenerates.
+
+```bash
+sudo ./syslog-alert-router.sh backup                 # -> /var/backups/alerts/alerts-config-<ts>.tar.gz
+sudo ./syslog-alert-router.sh backup /mnt/nas/cfg.tar.gz
+sudo ./syslog-alert-router.sh restore /var/backups/alerts/alerts-config-<ts>.tar.gz
+```
+
+Menu options `b` (backup) and `r` (restore), and the web GUI's **Tools** tab
+(create / list / download / restore) do the same. Backups are mode `0600` and
+**contain secrets** (relay passwords, TLS key, web GUI password hash), so keep
+them protected. They live in `/var/backups/alerts`, outside `/etc/alerts`, so a
+plain `uninstall` leaves them in place for a later restore.
+
 ## Command-line interface (for scripting)
 
 The menu is the primary interface, but every action has a subcommand:
