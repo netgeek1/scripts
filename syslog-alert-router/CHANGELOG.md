@@ -4,6 +4,15 @@ All notable changes to `syslog-alert-router.sh` are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [3.14.2] - 2026-12-02
+### Fixed
+- **Apprise auto-install now reports WHY it failed** instead of a bare warning. It
+  tries apt (with an `apt-get update` retry), installs `python3-pip` if pip is
+  missing, then pip-installs — and on failure prints the actual apt/pip output
+  plus concrete fixes (no internet egress, `universe` disabled, offline `.deb`
+  install, or use an internal ntfy/webhook relay). Also fixed a `set -e` issue
+  where a failed apt call could abort the installer mid-step.
+
 ## [3.14.1] - 2026-12-01
 ### Fixed
 - **Apprise relays added after install failed with "apprise not installed".** The
