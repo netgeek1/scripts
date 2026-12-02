@@ -31,7 +31,7 @@
 #   /etc/cron.d/alert-sweeper
 #
 set -euo pipefail
-VERSION="3.14.1"
+VERSION="3.14.2"
 
 ORIG_ARGV=("$@")
 SELF="$(readlink -f "$0" 2>/dev/null || echo "$0")"
@@ -444,7 +444,7 @@ try:
 except ImportError:  # surfaced with a clear message by callers
     yaml = None
 
-__version__ = "3.14.1"
+__version__ = "3.14.2"
 
 CONFIG_DIR = os.environ.get("ALERT_CONFIG_DIR", "/etc/alerts/config")
 TEMPLATE_DIR = os.environ.get("ALERT_TEMPLATE_DIR", "/etc/alerts/templates")
@@ -1886,7 +1886,7 @@ try:
 except ImportError:
     yaml = None
 
-__version__ = "3.14.1"
+__version__ = "3.14.2"
 
 CONFIG_DIR = os.environ.get("ALERT_CONFIG_DIR", "/etc/alerts/config")
 SECRETS_DIR = os.environ.get("ALERT_SECRETS_DIR", "/etc/alerts/secrets")
@@ -3754,11 +3754,39 @@ ensure_apprise() {
   python3 -c 'import apprise' >/dev/null 2>&1 && return 0
   info "Installing Apprise (push/webhook notification library)..."
   detect_pkg
-  [ "$PKG_MGR" = apt ] && pkg_install python3-apprise >/dev/null 2>&1 || true
-  python3 -c 'import apprise' >/dev/null 2>&1 && return 0
-  python3 -m pip install --quiet --break-system-packages apprise >/dev/null 2>&1 || true
-  python3 -c 'import apprise' >/dev/null 2>&1 && return 0
-  warn "Apprise not installed; apprise relays will fail until you install it (apt install python3-apprise)."
+  local out="" o2=""
+  if [ "$PKG_MGR" = apt ]; then
+    out="$(DEBIAN_FRONTEND=noninteractive apt-get install -y python3-apprise 2>&1)" || true
+    python3 -c 'import apprise' >/dev/null 2>&1 && return 0
+    # cache may be stale -> update then retry
+    o2="$(DEBIAN_FRONTEND=noninteractive apt-get update 2>&1; DEBIAN_FRONTEND=noninteractive apt-get install -y python3-apprise 2>&1)" || true
+    out="$out
+$o2"
+    python3 -c 'import apprise' >/dev/null 2>&1 && return 0
+  fi
+  # pip fallback -- install pip itself if it is missing
+  if ! python3 -m pip --version >/dev/null 2>&1; then
+    info "pip is not present; attempting to install python3-pip..."
+    [ "$PKG_MGR" = apt ] && DEBIAN_FRONTEND=noninteractive apt-get install -y python3-pip >/dev/null 2>&1 || true
+  fi
+  if python3 -m pip --version >/dev/null 2>&1; then
+    o2="$(python3 -m pip install --break-system-packages apprise 2>&1)" || true
+    out="$out
+$o2"
+    python3 -c 'import apprise' >/dev/null 2>&1 && return 0
+  else
+    out="$out
+pip is not available (python3-pip could not be installed)"
+  fi
+  warn "Could not install Apprise automatically. Last output:"
+  printf '%s\n' "$out" | grep -viE '^[[:space:]]*$' | tail -6 | sed 's/^/    /' || true
+  warn "Common causes: this box has no outbound internet (apt/PyPI unreachable), or"
+  warn "the 'universe' apt component is disabled. Fixes:"
+  warn "  - online:  sudo apt-get update && sudo apt-get install -y python3-apprise"
+  warn "  - offline: copy the python3-apprise .deb (and deps) from an online box and dpkg -i"
+  warn "  - or avoid external services: use an internal ntfy/webhook relay on your LAN."
+  warn "Note: even with Apprise installed, delivery to an external service (e.g. Discord)"
+  warn "still needs this box to reach that service over the network."
   return 1
 }
 
