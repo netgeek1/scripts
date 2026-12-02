@@ -62,8 +62,9 @@ Running the script with no arguments prints current status, then this menu:
   4) Send a test email                 9) Configure log archive + retention
   5) Dry-run a rule (sample log line) 10) Run sweep now (escalate/digest)
                                        b) Backup config   r) Restore config
+                                       c) Certificates (TLS)
                                        w) Web GUI (configure/enable)
-                                       u) Uninstall    q) Quit
+                                       u) Uninstall    0/q) Quit
 ----------------------------------------------------------------------
 ```
 
@@ -81,9 +82,10 @@ Running the script with no arguments prints current status, then this menu:
 | **10) Run sweep now** | Runs the escalation/digest/prune pass immediately instead of waiting for the 5-minute cron. Sends any due escalations and digests. |
 | **b) Backup config** | Writes a timestamped tarball of config, templates, secrets and TLS to `/var/backups/alerts` (mode 0600). See Config backup & restore. |
 | **r) Restore config** | Restores config from a chosen backup tarball: validates it, snapshots the current config, swaps atomically, and regenerates. |
+| **c) Certificates (TLS)** | Manage the TLS certificate shared by the **6514 syslog listener and the web GUI HTTPS**. Shows the current cert (subject/SAN/issuer/expiry/key-match) and offers four modes: regenerate **self-signed** (with custom CN + SAN list), **import** your own cert/key/chain files, **pull** a cert/key from a local path or a remote host (`scp`, optionally on a cron schedule), or issue/renew via **ACME** (`acme.sh` DNS-01). Reloads syslog-ng and the web GUI after any change. See Certificate management. |
 | **w) Web GUI (configure/enable)** | Configure and enable the browser GUI: bind/port, auth (none/basic), TLS, password; starts the `alert-webui.service` systemd unit. See the Web GUI section. |
 | **u) Uninstall** | Removes all traces: code, web GUI service, cron, syslog-ng fragment + managed config (restores your pre-install `syslog-ng.conf`), reverts Postfix, and deletes config/secrets/DB/logs. The received-log archive and OS packages are kept unless you opt in (`--purge-archive` / `--purge-packages` / `--all`). Interactive prompts, or `-y` to run unattended. |
-| **q) Quit** | Exit the menu. |
+| **0) / q) Quit** | Exit the menu. |
 
 ### Submenu: Alert rules + recipients (option 2)
 
@@ -365,6 +367,56 @@ with the password. Backups are mode `0600` and
 them protected. They live in `/var/backups/alerts`, outside `/etc/alerts`, so a
 plain `uninstall` leaves them in place for a later restore.
 
+## Certificate management
+
+The appliance uses **one TLS keypair** — `/etc/alerts/tls/{cert,key}.pem` — for
+**both** the encrypted syslog listener on **6514** and the web GUI's **HTTPS**.
+On install a self-signed pair is generated automatically; the `cert` command (menu
+option `c`) manages it afterwards. Any change validates the material (the key must
+match the certificate), installs it atomically (`cert.pem` `0644`, `key.pem`
+`0600`), then reloads syslog-ng and restarts the web GUI so both pick it up.
+
+```bash
+sudo ./syslog-alert-router.sh cert status        # subject, SAN, issuer, expiry, key-match
+```
+
+Four ways to install a certificate:
+
+- **Self-signed** — regenerate the built-in pair, with a custom common name and
+  Subject Alternative Names (IPs are detected and added as `IP:`, everything else
+  as `DNS:`):
+  ```bash
+  sudo ./syslog-alert-router.sh cert self-signed --cn syslog.example.net \
+       --san "alerts.example.net,10.0.0.9" --days 3650
+  ```
+- **Import** your own files (leaf cert, private key, and optional intermediate
+  chain — the chain is appended to make a fullchain for both services):
+  ```bash
+  sudo ./syslog-alert-router.sh cert import --cert server.pem --key server.key --chain chain.pem
+  ```
+- **Pull** from another host or a shared path — a local path or `user@host:path`
+  (fetched over `scp` with `BatchMode`, so set up key-based SSH first). Add
+  `--cron` to keep it refreshed on a schedule (writes `/etc/cron.d/alert-cert-pull`):
+  ```bash
+  sudo ./syslog-alert-router.sh cert pull \
+       --cert ca@vault:/certs/syslog/fullchain.pem \
+       --key  ca@vault:/certs/syslog/privkey.pem \
+       --cron "0 3 * * 0"
+  ```
+- **ACME** via [`acme.sh`](https://acme.sh) using **DNS-01** (no inbound port 80
+  needed — ideal for an appliance). Install `acme.sh` and export your DNS
+  provider's API credentials first, then:
+  ```bash
+  export CF_Token=...            # e.g. Cloudflare
+  sudo ./syslog-alert-router.sh cert acme --domain syslog.example.net --dns dns_cf
+  ```
+  `acme.sh` installs the keypair, registers its own renewal cron, and re-runs the
+  appliance's reload hook (`cert reload-hook`) on every renewal.
+
+> Senders that verify the 6514 certificate (and browsers hitting the GUI) must
+> trust whatever is installed — distribute your CA or the self-signed `cert.pem`
+> accordingly, or use an ACME/CA-signed cert so existing trust stores just work.
+
 ## Command-line interface (for scripting)
 
 The menu is the primary interface, but every action has a subcommand:
@@ -388,6 +440,12 @@ syslog-alert-router.sh [command] [options]
   backup [outfile] [--password]   Back up config/templates/secrets/TLS; --password
                             encrypts with AES-256 (.tar.gz.enc)
   restore <file> [-y] [--password]   Restore from a .tar.gz or encrypted .tar.gz.enc
+  cert status                            Show the current TLS cert (subject/SAN/expiry/key-match)
+  cert self-signed [--cn CN] [--san a,b] [--days N]    Regenerate a self-signed pair
+  cert import --cert F --key F [--chain F]             Install your own cert/key(/chain)
+  cert pull --cert SRC --key SRC [--chain SRC] [--cron "SCHED"]
+                            Copy a cert/key from a path or user@host:path (optionally on cron)
+  cert acme --domain D --dns PROVIDER [--acme-sh PATH]  Issue/renew via acme.sh DNS-01
   uninstall [--keep-config|--purge-archive|--purge-packages|--all|-y]
                             Remove all traces (see the Uninstall row above)
   version | help
