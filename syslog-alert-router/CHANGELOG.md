@@ -4,6 +4,22 @@ All notable changes to `syslog-alert-router.sh` are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [3.10.0] - 2026-12-01
+### Added
+- **Config backup & restore.** Back up rules, recipients, relays, templates,
+  secrets and TLS (not logs or the dedup DB) to a timestamped `.tar.gz`, and
+  restore from one.
+  - CLI: `backup [outfile]` and `restore <file> [-y]`. Default backup location is
+    `/var/backups/alerts` (mode 0600; contains secrets). Restore validates the
+    tarball, snapshots the current config first, then swaps atomically with
+    rollback and regenerates.
+  - Menu: `b) Backup config` and `r) Restore config`.
+  - Web GUI (Tools tab): create a backup, list existing backups, download one, or
+    restore one (with a pre-restore snapshot taken automatically). Download/restore
+    names are sandboxed to the backup dir.
+  - Backups live outside `/etc/alerts`, so they survive `uninstall` (the summary
+    notes where they are).
+
 ## [3.9.1] - 2026-12-01
 ### Added
 - **Rule Test → "+ rule"**: each tested line now has a button that jumps to the
