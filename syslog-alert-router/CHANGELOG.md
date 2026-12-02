@@ -4,6 +4,15 @@ All notable changes to `syslog-alert-router.sh` are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [3.13.1] - 2026-12-01
+### Fixed
+- **Relay add: "invalid relay name" when using the Apprise builder.** The relay
+  **Name** is a short label, separate from the URL. The builder now auto-fills the
+  Name with the service (e.g. `discord`) when it's blank, the Name field is
+  labeled "short label, not the URL" with a placeholder, and the form rejects a
+  URL-shaped name client-side with a clear message instead of a cryptic server
+  error.
+
 ## [3.13.0] - 2026-12-01
 ### Added
 - **Guided Apprise URL builder** in the relay form (web GUI). Pick a service —
