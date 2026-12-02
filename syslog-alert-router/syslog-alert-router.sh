@@ -31,7 +31,7 @@
 #   /etc/cron.d/alert-sweeper
 #
 set -euo pipefail
-VERSION="3.10.0"
+VERSION="3.11.0"
 
 ORIG_ARGV=("$@")
 SELF="$(readlink -f "$0" 2>/dev/null || echo "$0")"
@@ -444,7 +444,7 @@ try:
 except ImportError:  # surfaced with a clear message by callers
     yaml = None
 
-__version__ = "3.10.0"
+__version__ = "3.11.0"
 
 CONFIG_DIR = os.environ.get("ALERT_CONFIG_DIR", "/etc/alerts/config")
 TEMPLATE_DIR = os.environ.get("ALERT_TEMPLATE_DIR", "/etc/alerts/templates")
@@ -1883,7 +1883,7 @@ try:
 except ImportError:
     yaml = None
 
-__version__ = "3.10.0"
+__version__ = "3.11.0"
 
 CONFIG_DIR = os.environ.get("ALERT_CONFIG_DIR", "/etc/alerts/config")
 SECRETS_DIR = os.environ.get("ALERT_SECRETS_DIR", "/etc/alerts/secrets")
@@ -2379,7 +2379,7 @@ def act_ruletest(d):
         return {"ok": False, "err": "bad classify output: %s" % e}
 
 
-_BACKUP_NAME = re.compile(r"^[A-Za-z0-9._-]+\.tar\.gz$")
+_BACKUP_NAME = re.compile(r"^[A-Za-z0-9._-]+\.tar\.gz(\.enc)?$")
 
 
 def list_backups():
@@ -2393,7 +2393,8 @@ def list_backups():
                 st = os.stat(p)
             except OSError:
                 continue
-            out.append({"name": fn, "size": st.st_size, "mtime": int(st.st_mtime)})
+            out.append({"name": fn, "size": st.st_size, "mtime": int(st.st_mtime),
+                        "enc": fn.endswith(".enc")})
     except FileNotFoundError:
         pass
     out.sort(key=lambda e: e["mtime"], reverse=True)
@@ -2414,14 +2415,20 @@ def _backup_path(name):
 def act_backup(d):
     if not os.path.exists(MAINSCRIPT):
         return {"ok": False, "err": "main script not found (run install once)"}
-    r = run([MAINSCRIPT, "backup"], timeout=90)
+    pw = d.get("password") or ""
+    cmd = [MAINSCRIPT, "backup"]
+    stdin = None
+    if pw:
+        cmd.append("--password-stdin")
+        stdin = pw + "\n"
+    r = run(cmd, timeout=90, stdin=stdin)
     if not r["ok"]:
         return {"ok": False, "err": r.get("err") or r.get("out") or "backup failed"}
     name = ""
     for line in (r.get("out", "")).splitlines():
         if "backup written:" in line.lower():
             name = os.path.basename(line.split(":", 1)[1].strip())
-    return {"ok": True, "name": name, "out": r.get("out", "")}
+    return {"ok": True, "name": name, "encrypted": bool(pw)}
 
 
 def act_restore(d):
@@ -2430,13 +2437,32 @@ def act_restore(d):
     p = _backup_path(d.get("name", ""))
     if not p:
         return {"ok": False, "err": "backup not found"}
-    r = run([MAINSCRIPT, "restore", p, "-y"], timeout=180)
+    cmd = [MAINSCRIPT, "restore", p, "-y"]
+    stdin = None
+    if p.endswith(".enc"):
+        pw = d.get("password") or ""
+        if not pw:
+            return {"ok": False, "err": "this backup is encrypted; a password is required"}
+        cmd.append("--password-stdin")
+        stdin = pw + "\n"
+    r = run(cmd, timeout=180, stdin=stdin)
     return {"ok": r["ok"], "out": r.get("out", ""), "err": r.get("err", "")}
+
+
+def act_backup_delete(d):
+    p = _backup_path(d.get("name", ""))
+    if not p:
+        return {"ok": False, "err": "backup not found"}
+    try:
+        os.remove(p)
+        return {"ok": True, "out": "deleted %s" % os.path.basename(p)}
+    except OSError as e:
+        return {"ok": False, "err": str(e)}
 
 
 API_POST = {
     "rule/set": act_rule_set, "rule/del": act_rule_del, "rule/order": act_rule_order,
-    "backup": act_backup, "restore": act_restore,
+    "backup": act_backup, "restore": act_restore, "backup/delete": act_backup_delete,
     "rule/match-mode": act_match_mode, "setting": act_setting,
     "group/set": act_group_set, "group/del": act_group_del,
     "relay/add": act_relay_add, "relay/edit": act_relay_edit,
@@ -2566,6 +2592,8 @@ class Handler(BaseHTTPRequestHandler):
         path = self.path.split("?", 1)[0]
         if not path.startswith("/api/"):
             return self._json({"ok": False, "err": "not found"}, 404)
+        if path == "/api/backup/import":
+            return self._import_backup()
         key = path[len("/api/"):]
         fn = API_POST.get(key)
         if not fn:
@@ -2579,6 +2607,37 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(fn(d))
         except Exception as e:
             return self._json({"ok": False, "err": "%s: %s" % (type(e).__name__, e)}, 500)
+
+    def _import_backup(self):
+        """Upload a backup tarball (raw body) into BACKUP_DIR. Filename from ?name=."""
+        q = parse_qs(urlparse(self.path).query)
+        name = os.path.basename((q.get("name", [""])[0]))
+        if not _BACKUP_NAME.match(name):
+            return self._json({"ok": False, "err": "name must be *.tar.gz or *.tar.gz.enc"}, 400)
+        try:
+            n = int(self.headers.get("Content-Length", 0))
+        except ValueError:
+            n = 0
+        if n <= 0 or n > 50 * 1024 * 1024:
+            return self._json({"ok": False, "err": "empty or too large (max 50MB)"}, 400)
+        os.makedirs(BACKUP_DIR, exist_ok=True)
+        dest = os.path.join(BACKUP_DIR, name)
+        if os.path.exists(dest):
+            return self._json({"ok": False, "err": "a backup with that name already exists"}, 409)
+        data = self.rfile.read(n)
+        tmp = dest + ".part"
+        try:
+            with open(tmp, "wb") as f:
+                f.write(data)
+            os.chmod(tmp, 0o600)
+            os.replace(tmp, dest)
+        except OSError as e:
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
+            return self._json({"ok": False, "err": str(e)}, 500)
+        return self._json({"ok": True, "name": name})
 
 
 def serve():
@@ -2753,8 +2812,16 @@ display:none;max-width:90%;box-shadow:0 4px 16px rgba(0,0,0,.3)}
    </div></div>
    <div class="card"><b>Config backup &amp; restore</b>
      <p class="mut" style="font-size:12px;margin:4px 0">Backs up rules, recipients, relays,
-       templates, secrets and TLS (not logs or the dedup DB). Backups contain secrets — keep them safe.</p>
-     <button class="act" onclick="doBackup()">Create backup now</button>
+       templates, secrets and TLS (not logs or the dedup DB). Backups contain secrets — encrypt
+       them or keep them safe.</p>
+     <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:end">
+       <div><label>Password (optional — AES-256 encrypt)</label><input id="bk-pw" type="password" placeholder="leave blank for none"></div>
+       <button class="act" onclick="doBackup()">Create backup now</button>
+     </div>
+     <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:end;margin-top:8px">
+       <div><label>Import a backup file (.tar.gz or .tar.gz.enc)</label><input id="bk-file" type="file" accept=".gz,.enc"></div>
+       <button class="sec" onclick="doImport()">Import</button>
+     </div>
      <div id="backups" style="margin-top:8px"></div></div>
    <div class="card"><b>Output</b><pre id="out">(actions print here)</pre></div></section>
 </main>
@@ -2798,13 +2865,33 @@ async function renderBackups(){const el=gE('backups');if(!el)return;
  if(!b.length){el.innerHTML='<span class=mut>No backups yet in '+esc((r&&r.dir)||'')+'.</span>';return;}
  let h='<table><tr><th>Backup</th><th>Size</th><th>When</th><th></th></tr>';
  b.forEach(x=>{const kb=(x.size/1024).toFixed(0);const dt=new Date(x.mtime*1000).toLocaleString();
-  h+=`<tr><td style="font-family:monospace;font-size:12px">${esc(x.name)}</td><td>${kb}k</td><td>${esc(dt)}</td>`
+  const lock=x.enc?' 🔒':'';
+  h+=`<tr><td style="font-family:monospace;font-size:12px">${esc(x.name)}${lock}</td><td>${kb}k</td><td>${esc(dt)}</td>`
    +`<td><a class=sec style="text-decoration:none;padding:4px 10px;border:1px solid var(--line);border-radius:6px" href="/api/backup/get?name=${encodeURIComponent(x.name)}">download</a> `
-   +`<button class="sec danger" onclick='doRestore(${JSON.stringify(x.name)})'>restore</button></td></tr>`;});
+   +`<button class="sec" onclick='doRestore(${JSON.stringify(x.name)},${x.enc?'true':'false'})'>restore</button> `
+   +`<button class="sec danger" onclick='doDelete(${JSON.stringify(x.name)})'>delete</button></td></tr>`;});
  el.innerHTML=h+'</table>';}
-async function doBackup(){const r=await act('backup',{});if(r&&r.name)toast('backup created: '+r.name,true);renderBackups();}
-async function doRestore(name){if(!confirm('Restore config from '+name+'? This replaces the current config and regenerates. A pre-restore snapshot is saved automatically.'))return;
- const r=await act('restore',{name});if(r&&r.ok!==false){toast('restored '+name,true);loadAll();}}
+async function doBackup(){const pw=gV('bk-pw');
+ const r=await act('backup',pw?{password:pw}:{});
+ if(r&&r.name)toast('backup created: '+r.name+(pw?' (encrypted)':''),true);
+ sV('bk-pw','');renderBackups();}
+async function doRestore(name,enc){
+ if(!confirm('Restore config from '+name+'? This replaces the current config and regenerates. A pre-restore snapshot is saved automatically.'))return;
+ const body={name};
+ if(enc){const pw=prompt('This backup is encrypted. Enter its password:');if(!pw)return;body.password=pw;}
+ const r=await act('restore',body);if(r&&r.ok!==false){toast('restored '+name,true);loadAll();}}
+async function doDelete(name){if(!confirm('Delete backup '+name+'? This cannot be undone.'))return;
+ const r=await act('backup/delete',{name});if(r&&r.ok!==false){toast('deleted '+name,true);renderBackups();}}
+async function doImport(){const inp=gE('bk-file');const f=inp&&inp.files&&inp.files[0];
+ if(!f){toast('choose a file to import');return;}
+ if(f.size>50*1024*1024){toast('file too large (max 50MB)');return;}
+ const buf=await f.arrayBuffer();
+ const name=f.name.replace(/[^A-Za-z0-9._-]/g,'_');
+ const r=await fetch('/api/backup/import?name='+encodeURIComponent(name),
+   {method:'POST',headers:{'X-Alert-UI':'1','Content-Type':'application/octet-stream'},body:buf});
+ let j={};try{j=await r.json();}catch(e){}
+ if(j.ok){toast('imported '+j.name,true);inp.value='';renderBackups();}
+ else toast(j.err||'import failed ('+r.status+')');}
 function renderToolsRelays(){const sel=gE('mt-relay');if(!sel)return;
  const order=(CFG.relays||{}).order||[];const defs=(CFG.relays||{}).defs||{};
  const names=order.concat(Object.keys(defs).filter(n=>!order.includes(n)));
@@ -4310,37 +4397,91 @@ make_backup() {
   printf '%s\n' "$out"
 }
 
+# openssl AES-256 (PBKDF2). Password passed via env, never on the command line.
+_encrypt_file() {  # $1 plaintext  $2 out.enc  $3 password
+  command -v openssl >/dev/null 2>&1 || die "openssl required for password-protected backups"
+  BKPW="$3" openssl enc -aes-256-cbc -pbkdf2 -iter 200000 -salt \
+    -pass env:BKPW -in "$1" -out "$2" 2>/dev/null || die "encryption failed"
+}
+_decrypt_file() {  # $1 enc  $2 out  $3 password
+  command -v openssl >/dev/null 2>&1 || die "openssl required to decrypt backups"
+  BKPW="$3" openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 \
+    -pass env:BKPW -in "$1" -out "$2" 2>/dev/null \
+    || die "decryption failed (wrong password or corrupt file)"
+}
+
 cmd_backup() {
-  local out; out="$(make_backup "${1:-}")" || return 1
-  info "Config backup written: $out"
-  echo "Contents:"; tar tzf "$out" 2>/dev/null | sed 's/^/  /' | head -40
-  local n; n="$(tar tzf "$out" 2>/dev/null | wc -l)"
-  [ "$n" -gt 40 ] && echo "  ... ($n entries total)"
-  warn "Contains secrets (relay passwords, TLS key, web GUI hash). Keep it safe; it is mode 0600."
+  local out="" pw="" getpw=""
+  while [ $# -gt 0 ]; do case "$1" in
+    --password)       getpw=prompt;;
+    --password-stdin) getpw=stdin;;
+    -*) warn "unknown backup option: $1";;
+    *)  [ -z "$out" ] && out="$1" || warn "extra arg ignored: $1";;
+  esac; shift; done
+  case "$getpw" in
+    prompt) printf 'Backup password (hidden): '; stty -echo 2>/dev/null; read -r pw; stty echo 2>/dev/null; echo;;
+    stdin)  IFS= read -r pw;;
+  esac
+  local plain; plain="$(make_backup "$out")" || return 1
+  if [ -n "$pw" ]; then
+    local enc="$plain.enc"
+    _encrypt_file "$plain" "$enc" "$pw" || { rm -f "$plain"; return 1; }
+    shred -u "$plain" 2>/dev/null || rm -f "$plain"
+    chmod 0600 "$enc"
+    info "Encrypted config backup written: $enc"
+    warn "AES-256 password-protected. Store the password safely — without it the backup is unrecoverable."
+  else
+    info "Config backup written: $plain"
+    echo "Contents:"; tar tzf "$plain" 2>/dev/null | sed 's/^/  /' | head -40
+    local n; n="$(tar tzf "$plain" 2>/dev/null | wc -l)"
+    [ "$n" -gt 40 ] && echo "  ... ($n entries total)"
+    warn "Contains secrets (relay passwords, TLS key, web GUI hash). Mode 0600. Use --password to encrypt."
+  fi
 }
 
 cmd_restore() {
   need_root
-  local src="${1:-}" assume_yes=0
-  case "${2:-}" in -y|--yes) assume_yes=1;; esac
-  [ -n "$src" ] || die "Usage: $0 restore <backup.tar.gz> [-y]"
+  local src="" assume_yes=0 pw="" getpw=""
+  while [ $# -gt 0 ]; do case "$1" in
+    -y|--yes)         assume_yes=1;;
+    --password)       getpw=prompt;;
+    --password-stdin) getpw=stdin;;
+    -*) warn "unknown restore option: $1";;
+    *)  [ -z "$src" ] && src="$1";;
+  esac; shift; done
+  [ -n "$src" ] || die "Usage: $0 restore <backup.tar.gz[.enc]> [-y] [--password]"
   [ -f "$src" ] || die "backup not found: $src"
-  local etc parent base ts
+  local etc parent base ts work="$src" dec=""
   etc="$(dirname "$CFGDIR")"; parent="$(dirname "$etc")"; base="$(basename "$etc")"
+  # Decrypt first if this is an encrypted backup.
+  case "$src" in
+    *.enc)
+      case "$getpw" in
+        stdin)  IFS= read -r pw;;
+        *)      printf 'Backup password (hidden): '; stty -echo 2>/dev/null; read -r pw; stty echo 2>/dev/null; echo;;
+      esac
+      [ -n "$pw" ] || die "password required for encrypted backup"
+      dec="$(mktemp --suffix=.tar.gz)"
+      _decrypt_file "$src" "$dec" "$pw" || { rm -f "$dec"; return 1; }
+      work="$dec";;
+  esac
   # Sanity: must contain the config at the expected path.
-  tar tzf "$src" 2>/dev/null | grep -qx "$base/config/alerts.yaml" \
-    || die "does not look like a config backup (missing $base/config/alerts.yaml)"
+  if ! tar tzf "$work" 2>/dev/null | grep -qx "$base/config/alerts.yaml"; then
+    [ -n "$dec" ] && rm -f "$dec"
+    die "does not look like a config backup (missing $base/config/alerts.yaml)"
+  fi
   if [ "$assume_yes" != 1 ]; then
     printf 'Restore config from %s, replacing %s? [y/N]> ' "$src" "$etc"; read -r yn
-    case "$yn" in y|Y) :;; *) echo "cancelled"; return 0;; esac
+    case "$yn" in y|Y) :;; *) echo "cancelled"; [ -n "$dec" ] && rm -f "$dec"; return 0;; esac
   fi
   # Snapshot current config first (best effort).
   local snap; snap="$(make_backup "$BACKUP_DIR/pre-restore-$(date +%Y%m%d-%H%M%S).tar.gz" 2>/dev/null || true)"
   [ -n "$snap" ] && info "Saved current config to $snap"
-  # Extract to a temp dir, then atomically swap into place with rollback.
+  # Extract to a temp dir, drop the decrypted copy, then atomically swap with rollback.
   ts="$(date +%Y%m%d-%H%M%S)"
   local tmp; tmp="$(mktemp -d)"
-  if ! tar xzf "$src" -C "$tmp" 2>/dev/null; then rm -rf "$tmp"; die "extract failed"; fi
+  if ! tar xzf "$work" -C "$tmp" 2>/dev/null; then rm -rf "$tmp"; [ -n "$dec" ] && rm -f "$dec"; die "extract failed"; fi
+  [ -n "$dec" ] && { shred -u "$dec" 2>/dev/null || rm -f "$dec"; }
   [ -f "$tmp/$base/config/alerts.yaml" ] || { rm -rf "$tmp"; die "backup missing config after extract"; }
   if [ -e "$etc" ]; then mv "$etc" "$etc.old.$ts" || { rm -rf "$tmp"; die "could not move current config aside"; }; fi
   if mv "$tmp/$base" "$etc"; then
@@ -4349,7 +4490,6 @@ cmd_restore() {
     [ -e "$etc.old.$ts" ] && mv "$etc.old.$ts" "$etc"
     rm -rf "$tmp"; die "restore swap failed; original config kept"
   fi
-  # Defensive perms on sensitive bits.
   chmod 0700 "$SECRETS" 2>/dev/null || true
   chmod 0600 "$SECRETS"/* 2>/dev/null || true
   chmod 0600 "$TLSDIR/key.pem" 2>/dev/null || true
@@ -4359,7 +4499,11 @@ cmd_restore() {
   info "Restore complete."
 }
 
-_menu_backup() { cmd_backup ""; }
+_menu_backup() {
+  local p
+  printf 'Password-protect this backup? [y/N]> '; read -r p
+  case "$p" in y|Y) cmd_backup --password;; *) cmd_backup;; esac
+}
 
 _menu_restore() {
   need_root
@@ -4582,9 +4726,10 @@ This script OWNS syslog-ng and Postfix on this box. syslog-ng listens on UDP/TCP
   check                     Validate the YAML config
   sweep                     Run the escalation/digest/prune sweep once now
   webui {enable|disable|password|config|status}   Manage the web GUI service
-  backup [outfile]          Back up config/templates/secrets/TLS to a tarball
-                            (default under $BACKUP_DIR)
-  restore <file> [-y]       Restore config from a backup tarball (regenerates)
+  backup [outfile] [--password]   Back up config/templates/secrets/TLS to a tarball
+                            (default under $BACKUP_DIR); --password = AES-256 encrypt
+  restore <file> [-y] [--password]   Restore config from a backup (.tar.gz or
+                            encrypted .tar.gz.enc); regenerates afterwards
   uninstall [opts]          Remove all traces: code, GUI service, cron, syslog-ng
                             fragment + managed config, Postfix settings, config,
                             secrets, DB, logs. Options:
