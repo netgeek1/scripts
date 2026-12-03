@@ -65,15 +65,30 @@ Running the script with no arguments prints current status, then this menu:
   Operate
    7) Regenerate config + reload    6) Validate configuration
    4) Send a test email             5) Dry-run a rule (sample line)   t) Run sweep now
+  Docker
+   d) Run in Docker (build + manage an all-in-one container)
   Maintenance
    b) Back up config   r) Restore config   u) Uninstall...   0) Quit
 
   Choice:
 ```
 
-The menu is grouped (Setup / Operate / Maintenance). Every action runs
+The menu is grouped (Setup / Operate / **Docker** / Maintenance). Every action runs
 contained, so a blank entry at any prompt cancels back to the menu rather than
 exiting the script. `t` and `10` both run the sweep.
+
+**It adapts when containerized:** on a host where the syslog container exists, the
+main menu becomes Docker-centric — a full-parity Docker menu (container lifecycle plus
+every in-container app action: Rules, Relays, Certificates, Web GUI, Mail relay, Log
+archive, Regenerate, Validate, Test email, Dry-run, Sweep, Backup, Restore, app logs)
+— and the bare-metal Setup/Operate actions (which manage a *local* install) are hidden.
+Each Docker-menu action runs inside the container via `docker exec`.
+
+Every submenu is also reachable directly from the CLI with `menu <section>`
+(`rules`, `relays`, `cert`, `webui`, `mta`, `archive`, `backup`, `restore`, `dryrun`,
+`mailtest`, `docker`, `uninstall`) — e.g. `syslog-alert-router menu cert`. That's how
+the Docker menu reaches them in the container (`docker menu cert`), and
+`docker <app-cmd>` passthrough works for everything too.
 
 | Option | What it does |
 |---|---|
