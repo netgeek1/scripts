@@ -4,6 +4,26 @@ All notable changes to `syslog-alert-router.sh` are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [3.23.0] - 2026-12-02
+### Added
+- **Docker support** via a self-contained installer, `syslog-alert-router-docker.sh`
+  (no tarball — the app is embedded). It builds an **all-in-one image** (Ubuntu 24.04
+  with syslog-ng + Postfix + the Python pipeline + web GUI) that runs the **exact same
+  `syslog-alert-router.sh`** under `supervisord`, on **host networking** so senders'
+  real source IPs are preserved (host/program rules keep working). Persistent named
+  volumes for `/etc/alerts`, `/var/lib/alerts`, `/var/log/alerts`, `/logs`, and
+  `/var/backups/alerts` (bind `/logs` with `ALERT_ARCHIVE_HOSTDIR`). The installer has
+  a menu plus CLI verbs (`install`, `upgrade`, `start/stop/restart`, `logs`, `shell`,
+  `status`, `uninstall [--purge]`) and passes `relays`/`rules`/`cert`/`webui`/`backup`
+  straight through to the app inside the container.
+- **`build.sh` now emits both artifacts and keeps them in sync.** It re-embeds the
+  freshly built monolith (base64) and its `VERSION` into the Docker installer on every
+  build, so the container can never drift from the bare-metal script.
+- **Container mode in the app** (`container` entrypoint + `container-cron`): the same
+  script detects the container, skips host-only steps (apt, cron, systemd), generates a
+  `supervisord` config for syslog-ng/Postfix/scheduler/web-GUI, and runs the sweep + cert
+  refresh on an internal timer (replacing cron and the systemd cert timer/path unit).
+
 ## [3.22.1] - 2026-12-02
 ### Fixed
 - **CLI private-key paste could hang.** The key reader had no idle timeout and only
