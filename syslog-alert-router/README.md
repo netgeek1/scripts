@@ -460,44 +460,45 @@ restarts the GUI, so the page reconnects after a few seconds.
 
 ## Running in Docker
 
-`syslog-alert-router-docker.sh` is a self-contained installer (nothing else to
-download) that runs the **exact same** `syslog-alert-router.sh` inside an
-**all-in-one container** — Ubuntu 24.04 with syslog-ng, Postfix, the Python
-pipeline and the web GUI, supervised by `supervisord`. It uses **host networking**,
-so UDP/TCP **514**, TLS **6514** and SMTP **25** bind directly and every sender's
-real source IP is preserved (your `host`/`program` rules keep working — bridged port
-publishing would hide senders behind the Docker gateway).
+The **same** `syslog-alert-router.sh` is also its own Docker installer — one file,
+no second script. `docker install` builds an **all-in-one image** (Ubuntu 24.04 with
+syslog-ng, Postfix, the Python pipeline and the web GUI, supervised by `supervisord`)
+whose Dockerfile **`COPY`s this exact script in** and runs it as the entrypoint. It
+uses **host networking**, so UDP/TCP **514**, TLS **6514** and SMTP **25** bind
+directly and every sender's real source IP is preserved (your `host`/`program` rules
+keep working — bridged port publishing would hide senders behind the Docker gateway).
 
 ```bash
-chmod +x syslog-alert-router-docker.sh
-sudo ./syslog-alert-router-docker.sh install      # installs Docker if needed, builds the image, starts the container
-sudo ./syslog-alert-router-docker.sh relays       # these open the app's own menus INSIDE the container
-sudo ./syslog-alert-router-docker.sh rules
-sudo ./syslog-alert-router-docker.sh cert
-sudo ./syslog-alert-router-docker.sh webui
+sudo ./syslog-alert-router.sh docker install   # installs Docker if needed, builds the image, starts the container
+sudo ./syslog-alert-router.sh docker relays    # relays/rules/cert/webui run the app's menus INSIDE the container
+sudo ./syslog-alert-router.sh docker rules
+sudo ./syslog-alert-router.sh docker cert
+sudo ./syslog-alert-router.sh docker webui
 ```
 
-Run it with no arguments for the menu. Other verbs: `upgrade` (rebuild to the current
-version), `start` / `stop` / `restart`, `logs` (follow), `shell`, `status`, and
-`uninstall` (add `--purge` to also delete the data volumes).
+Management verbs: `docker upgrade` (rebuild to the current version), `docker start` /
+`stop` / `restart`, `docker logs` (follow), `docker shell`, `docker status`, and
+`docker uninstall` (add `--purge` to also delete the data volumes). The interactive
+menu's **d) Run in Docker** opens the same actions.
 
 State persists in named volumes — `/etc/alerts` (config, secrets, TLS, templates),
 `/var/lib/alerts` (dedup DB), `/var/log/alerts`, `/logs` (the received-syslog archive),
 and `/var/backups/alerts`. To keep the archive on a specific host path instead of a
-volume, set `ALERT_ARCHIVE_HOSTDIR=/path` before `install`.
+volume, set `ALERT_ARCHIVE_HOSTDIR=/path` before `docker install`.
 
-**Staying in sync:** the container isn't a fork — the installer embeds this build's
-`syslog-alert-router.sh`, and `build.sh` re-embeds it (and the version) on every
-build. So a change to the app ships to both the bare-metal script and the container
-from one source; `upgrade` rebuilds the image from the embedded copy.
+**Nothing to keep in sync.** There's no separate Docker artifact and no embedded copy:
+the image is built from the very file you ran (`COPY` of `$0`), so the container always
+runs the exact same script as the host. `docker upgrade` just rebuilds from the current
+file. Inside the image the script detects the container, skips host-only steps
+(apt/cron/systemd), and runs syslog-ng + Postfix + the web GUI + a sweep/cert-refresh
+scheduler under `supervisord` (replacing cron and the systemd cert timer/path unit).
 
-**Certificates in the container:** all modes work. The systemd cert timer/path unit is
-replaced by the container's internal scheduler; the **push** receiver's `ddcertpush`
-user and forced command live inside the container, so point your cert manager's push at
-the container host (host networking means the SSH/relevant ports are the host's).
+**Certificates in the container:** all modes work. The **push** receiver's `ddcertpush`
+user and forced command live inside the container; with host networking the SSH and
+listener ports are the host's, so point your cert manager's push at the container host.
 
-> The image build pulls Ubuntu packages, so the **first `install` needs internet**
-> on the Docker host. After that the container runs offline.
+> The image build pulls Ubuntu packages, so the **first `docker install` needs
+> internet** on the Docker host. After that the container runs offline.
 
 ## Command-line interface (for scripting)
 
