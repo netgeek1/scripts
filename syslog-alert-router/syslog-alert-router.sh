@@ -31,7 +31,7 @@
 #   /etc/cron.d/alert-sweeper
 #
 set -euo pipefail
-VERSION="3.25.2"
+VERSION="3.26.0"
 
 ORIG_ARGV=("$@")
 SELF="$(readlink -f "$0" 2>/dev/null || echo "$0")"
@@ -983,7 +983,7 @@ try:
 except ImportError:  # surfaced with a clear message by callers
     yaml = None
 
-__version__ = "3.25.2"
+__version__ = "3.26.0"
 
 CONFIG_DIR = os.environ.get("ALERT_CONFIG_DIR", "/etc/alerts/config")
 TEMPLATE_DIR = os.environ.get("ALERT_TEMPLATE_DIR", "/etc/alerts/templates")
@@ -2426,7 +2426,7 @@ try:
 except ImportError:
     yaml = None
 
-__version__ = "3.25.2"
+__version__ = "3.26.0"
 
 CONFIG_DIR = os.environ.get("ALERT_CONFIG_DIR", "/etc/alerts/config")
 SECRETS_DIR = os.environ.get("ALERT_SECRETS_DIR", "/etc/alerts/secrets")
@@ -5837,6 +5837,7 @@ EOF
     logs)    _docker_need; _compose logs -f --tail 200;;
     ps)      _docker_need; _compose ps;;
     shell|sh|bash) _docker_need; docker exec -it "$DOCKER_CTR" bash;;
+    applogs) _docker_need; _docker_running || die "container not running"; docker exec -it "$DOCKER_CTR" tail -n 200 -f /var/log/alerts/dispatcher.log;;
     status)
       if [ -f "$COMPOSE_FILE" ]; then
         _compose ps 2>/dev/null || true
@@ -5875,26 +5876,83 @@ EOF
   esac
 }
 
+_docker_has_ctr() { command -v docker >/dev/null 2>&1 && docker inspect "$DOCKER_CTR" >/dev/null 2>&1; }
+
+# Full-parity Docker submenu: container lifecycle + EVERY app menu, each run inside
+# the container via `docker exec` (and each also reachable on the CLI as
+# `$0 docker <cmd>`). Shown as the primary menu when a container exists on the host.
 _menu_docker() {
   if in_container; then warn "already inside the container."; return 0; fi
+  local B NC; if [ -t 1 ]; then B=$'\033[1m'; NC=$'\033[0m'; else B=""; NC=""; fi
+  if ! _docker_has_ctr; then
+    printf '  %sDocker%s -- no container yet\n' "$B" "$NC"
+    echo "   i) install / build + run      q) back"
+    printf '  choose> '; read -r c
+    case "$c" in i|I|1) cmd_docker install;; *) :;; esac
+    return 0
+  fi
   cmd_docker status 2>/dev/null || true
-  echo "  1) install / build + run   2) upgrade (rebuild)   3) start   4) stop   5) restart"
-  echo "  6) logs (follow)           7) shell               8) uninstall   q) back"
-  printf 'choose> '; read -r c
+  printf '\n  %sContainer%s\n' "$B" "$NC"
+  echo "   i) rebuild/upgrade   s) start   p) stop   e) restart"
+  echo "   l) logs (follow)     h) shell   v) status   x) uninstall"
+  printf '  %sConfigure (runs inside the container)%s\n' "$B" "$NC"
+  echo "   1) Rules + recipients   2) Relays + credentials   3) Certificates   4) Web GUI"
+  echo "   5) Mail relay (Postfix) 6) Log archive + retention"
+  printf '  %sOperate (inside the container)%s\n' "$B" "$NC"
+  echo "   7) Regenerate+reload    8) Validate   9) Test email   t) Dry-run a rule   z) Run sweep now"
+  printf '  %sData (inside the container)%s\n' "$B" "$NC"
+  echo "   b) Backup   r) Restore   g) App logs (dispatcher)   0) back"
+  printf '  choose> '; read -r c
   case "$c" in
-    1) cmd_docker install;; 2) cmd_docker upgrade;; 3) cmd_docker start;;
-    4) cmd_docker stop;; 5) cmd_docker restart;; 6) cmd_docker logs;;
-    7) cmd_docker shell;; 8) cmd_docker uninstall;; *) :;;
+    i|I) cmd_docker upgrade;;        s|S) cmd_docker start;;  p|P) cmd_docker stop;;
+    e|E) cmd_docker restart;;        l|L) cmd_docker logs;;   h|H) cmd_docker shell;;
+    v|V) cmd_docker status;;         x|X) cmd_docker uninstall;;
+    1) cmd_docker menu rules;;       2) cmd_docker menu relays;;
+    3) cmd_docker menu cert;;        4) cmd_docker menu webui;;
+    5) cmd_docker menu mta;;         6) cmd_docker menu archive;;
+    7) cmd_docker regen;;            8) cmd_docker check;;
+    9) cmd_docker menu mailtest;;    t|T) cmd_docker menu dryrun;;  z|Z) cmd_docker sweep;;
+    b|B) cmd_docker menu backup;;    r|R) cmd_docker menu restore;;
+    g|G) cmd_docker applogs;;
+    0|q|Q) return 10;;               # leave this menu (quit when it is the primary menu)
+    *) :;;
   esac
+  return 0
 }
 
 cmd_menu() {
+  # Direct submenu open -- every menu is reachable from the CLI (and thus via
+  # `docker exec ... syslog-alert-router menu <section>` from the host).
+  case "${1:-}" in
+    rules)            cmd_rules; return 0;;
+    relays)           cmd_relays; return 0;;
+    cert|certs)       _menu_cert; return 0;;
+    webui)            _menu_webui; return 0;;
+    mta|setup-mta)    _menu_setup_mta; return 0;;
+    archive)          _menu_archive; return 0;;
+    backup)           _menu_backup; return 0;;
+    restore)          _menu_restore; return 0;;
+    dryrun)           _menu_dryrun; return 0;;
+    mailtest)         _menu_mailtest; return 0;;
+    docker)           _menu_docker; return 0;;
+    uninstall)        _menu_uninstall; return 0;;
+    "")               : ;;   # fall through to the interactive main menu
+    *)                echo "unknown menu section: $1"; return 1;;
+  esac
+
   local B NC c
   if [ -t 1 ]; then B=$'\033[1m'; NC=$'\033[0m'; else B=""; NC=""; fi
   while true; do
     echo
     printf '%s==== syslog-alert-router v%s ====%s\n' "$B" "$VERSION" "$NC"
     cmd_status
+    if ! in_container && _docker_has_ctr; then
+      # Containerized: Docker is primary; bare-metal install actions don't apply.
+      printf '\n  %sThis host runs the appliance in Docker -- managing the container.%s\n' "$B" "$NC"
+      local rc=0; ( _menu_docker ) || rc=$?   # subshell contains any die from an action
+      [ "$rc" = 10 ] && { echo "Bye."; break; }
+      continue
+    fi
     printf '\n  %sSetup%s\n' "$B" "$NC"
     printf '   1) Install / update everything   2) Alert rules + recipients   3) Relays + credentials\n'
     printf '   8) Mail relay (Postfix)          9) Log archive + retention\n'
@@ -5902,8 +5960,10 @@ cmd_menu() {
     printf '  %sOperate%s\n' "$B" "$NC"
     printf '   7) Regenerate config + reload    6) Validate configuration\n'
     printf '   4) Send a test email             5) Dry-run a rule (sample line)   t) Run sweep now\n'
+    printf '  %sDocker%s\n' "$B" "$NC"
+    printf '   d) Run in Docker (build + manage an all-in-one container)\n'
     printf '  %sMaintenance%s\n' "$B" "$NC"
-    printf '   b) Back up config   r) Restore config   d) Run in Docker   u) Uninstall...   0) Quit\n\n'
+    printf '   b) Back up config   r) Restore config   u) Uninstall...   0) Quit\n\n'
     printf '  Choice: '; read -r c || break
     case "$c" in
       0|q|Q|"") echo "Bye."; break;;
