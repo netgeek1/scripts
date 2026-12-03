@@ -4,6 +4,18 @@ All notable changes to `syslog-alert-router.sh` are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [3.25.1] - 2026-12-02
+### Fixed
+- **`docker install` failed with "docker compose plugin not available" when Docker
+  was already present from `docker.io`** (no Compose plugin). It now installs the
+  plugin (`docker-compose-v2`, falling back to `docker-compose-plugin`) when `docker
+  compose` is missing, instead of only installing it on a fresh `docker-ce` install.
+- **`docker uninstall` now removes the image and build dir too**, so every package
+  baked into the image is actually gone (previously only the container was removed and
+  the image lingered). `--purge` additionally deletes the data volumes. The Docker
+  Engine itself is left installed (other containers may use it); the command prints the
+  exact `apt-get purge` line to remove it if you want.
+
 ## [3.25.0] - 2026-12-02
 ### Changed
 - **`docker` now follows the standard Compose convention.** It installs Docker the
