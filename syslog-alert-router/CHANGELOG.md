@@ -4,6 +4,16 @@ All notable changes to `syslog-alert-router.sh` are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [3.25.2] - 2026-12-02
+### Changed
+- **`docker uninstall` now removes Docker Engine too when the syslog container was the
+  only container on the host** (`docker ps -aq` empty after teardown): it purges
+  `docker-ce`/`docker.io`/`containerd.io`/the compose plugin and cleans the apt repo +
+  keyring. If other containers exist it leaves Docker in place; pass `--keep-docker` to
+  always keep it. `/var/lib/docker` is left for you to delete manually.
+- **The docker group is ensured on every `docker install`** — the group is created if
+  missing and the invoking (sudo) user is added only if not already a member.
+
 ## [3.25.1] - 2026-12-02
 ### Fixed
 - **`docker install` failed with "docker compose plugin not available" when Docker
