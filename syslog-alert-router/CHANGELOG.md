@@ -4,6 +4,21 @@ All notable changes to `syslog-alert-router.sh` are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [3.21.0] - 2026-12-02
+### Changed
+- **Reorganized the interactive menu** into grouped sections (**Setup / Operate /
+  Maintenance**) with compact multi-option lines and a `Choice:` prompt, matching the
+  docker-dashboard layout. All keys are unchanged (sweep is now also reachable as `t`).
+- **A blank entry (or any validation error) at a menu prompt can no longer exit the
+  script.** Each menu action runs in a subshell, so a cancel/`die` returns to the menu
+  instead of dropping to the shell.
+
+### Fixed
+- `cert push-setup` with an empty/invalid key now **cancels cleanly** (warns and
+  returns) instead of aborting, and only switches to `push` mode on success — so
+  cancelling the receiver setup no longer leaves the mode changed. It also accepts
+  `--from CIDR` / `--user NAME` directly.
+
 ## [3.20.0] - 2026-12-02
 ### Changed
 - **Reworked certificate management into a persisted CERT_MODE model**
