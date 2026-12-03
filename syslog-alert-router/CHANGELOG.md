@@ -4,6 +4,15 @@ All notable changes to `syslog-alert-router.sh` are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [3.26.2] - 2026-12-02
+### Added
+- **`docker status` now self-diagnoses the services.** Alongside the app status it
+  shows `supervisorctl status` (syslog-ng / postfix / scheduler / web GUI) and which of
+  the expected ports (514/6514/25/465/587/8750) are actually listening inside the
+  container — so you can confirm the listeners without guessing. (With `network_mode:
+  host`, `docker ps` shows an empty PORTS column by design; the listeners bind directly
+  on the host.)
+
 ## [3.26.1] - 2026-12-02
 ### Fixed
 - **`docker install` skipped the real install when a stray/non-working `docker` binary
