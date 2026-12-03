@@ -4,6 +4,19 @@ All notable changes to `syslog-alert-router.sh` are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [3.26.5] - 2026-12-03
+### Fixed
+- **postfix crash-looped in the container (`exit status 1` → BACKOFF) because two
+  masters fought over the queue and `:25`.** `configure_postfix` ended by running
+  `service postfix restart` (no systemd in the image, so it took the SysV path), which
+  launched a *daemonized* postfix master during `cmd_install`. supervisord then started
+  its own `postfix start-fg`, which found postfix "already running" and exited 1 — on a
+  permanent restart loop. (The unsupervised daemon was the one actually bound to `:25`,
+  which is why `status` showed `:25` listening while supervisord reported BACKOFF.) In
+  the container, `configure_postfix` now never starts postfix itself — supervisord owns
+  the process — and only issues `postfix reload` when it's already running (e.g. a live
+  relay change from the GUI). The systemd/SysV restart path is unchanged on bare metal.
+
 ## [3.26.4] - 2026-12-03
 ### Fixed
 - **postfix crash-looped in the container: `fatal: open /etc/postfix/main.cf: No such
