@@ -4,6 +4,16 @@ All notable changes to `syslog-alert-router.sh` are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [3.22.0] - 2026-12-02
+### Changed
+- **CLI certificate paste is now hidden and auto-completing** (menu option `t`),
+  matching the mediastack-installer style. The certificate chain is read whole and
+  ends 3 s after the paste burst (or on `END` / Ctrl-D); the **private key is read
+  with echo off and terminates automatically at its `-----END …PRIVATE KEY-----`
+  line** — no `.` terminator to type, and the key never appears on screen. Pasted
+  chains with multiple blocks and blank lines are handled, and a final line without a
+  trailing newline is still captured (non-canonical `stty` read).
+
 ## [3.21.0] - 2026-12-02
 ### Changed
 - **Reorganized the interactive menu** into grouped sections (**Setup / Operate /
