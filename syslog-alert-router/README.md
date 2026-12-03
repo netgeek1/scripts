@@ -404,9 +404,9 @@ The four modes:
   ```
 - **custom** — install your own files (leaf, key, optional chain → fullchain), or
   **paste** the PEM (menu option `t`, or the GUI textareas). On the CLI the paste is
-  hidden and auto-completing: the certificate chain ends 3 s after the paste (or on
-  `END` / Ctrl-D), and the **private key is typed hidden and ends automatically at its
-  `-----END …PRIVATE KEY-----` line** — no terminator to type:
+  hidden and auto-completing: both the certificate chain and the **hidden** private
+  key end **3 s after the paste** (or on `END` / Ctrl-D), and the key also breaks
+  early as soon as its `-----END …PRIVATE KEY-----` line is seen — no terminator to type:
   ```bash
   sudo ./syslog-alert-router.sh cert import --cert server.pem --key server.key --chain chain.pem
   ```
