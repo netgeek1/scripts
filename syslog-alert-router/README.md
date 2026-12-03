@@ -55,18 +55,25 @@ See `QUICKSTART.md` for the same flow as copy-paste commands.
 Running the script with no arguments prints current status, then this menu:
 
 ```
-----------------------------------------------------------------------
-  1) Install / update everything       6) Validate configuration
-  2) Manage alert rules + recipients   7) Regenerate filter + base config
-  3) Manage relays + credentials       8) Configure mail relay (Postfix/smarthost)
-  4) Send a test email                 9) Configure log archive + retention
-  5) Dry-run a rule (sample log line) 10) Run sweep now (escalate/digest)
-                                       b) Backup config   r) Restore config
-                                       c) Certificates (TLS)
-                                       w) Web GUI (configure/enable)
-                                       u) Uninstall    0/q) Quit
-----------------------------------------------------------------------
+==== syslog-alert-router vX.Y.Z ====
+  (current status: listeners, mailer, smarthost, web GUI, versions)
+
+  Setup
+   1) Install / update everything   2) Alert rules + recipients   3) Relays + credentials
+   8) Mail relay (Postfix)          9) Log archive + retention
+   c) Certificates (TLS)            w) Web GUI (configure/enable)
+  Operate
+   7) Regenerate config + reload    6) Validate configuration
+   4) Send a test email             5) Dry-run a rule (sample line)   t) Run sweep now
+  Maintenance
+   b) Back up config   r) Restore config   u) Uninstall...   0) Quit
+
+  Choice:
 ```
+
+The menu is grouped (Setup / Operate / Maintenance). Every action runs
+contained, so a blank entry at any prompt cancels back to the menu rather than
+exiting the script. `t` and `10` both run the sweep.
 
 | Option | What it does |
 |---|---|
