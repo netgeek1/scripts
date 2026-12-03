@@ -4,6 +4,27 @@ All notable changes to `syslog-alert-router.sh` are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [3.25.0] - 2026-12-02
+### Changed
+- **`docker` now follows the standard Compose convention.** It installs Docker the
+  standard way (`docker-ce` + `docker-compose-plugin`, adds the invoking user to the
+  `docker` group) and generates a `docker-compose.yml` under `/opt/syslog-alert-router`
+  (`network_mode: host`, named volumes, `restart: unless-stopped`, `init: true`,
+  `pull_policy: never`, json-file log limits), driving everything through
+  `docker compose up -d --build` / `compose start|stop|restart|logs|ps|down`.
+
+### Fixed
+- **Apprise now installs via `pip` in the image** (`python3-apprise` isn't in the
+  noble archive, so the build logged `Unable to locate package`). `python3-pip` is
+  removed again after, keeping the image lean.
+- **`docker install` no longer shows a premature status.** It waits for the
+  container's first-run init (code + config + cert) to finish before printing status,
+  instead of racing it (which showed `dispatcher: MISSING`, `tls cert: none`).
+- **Dropped `cron` (and its `systemd` pull-in) and the `tini` package from the image.**
+  The in-container scheduler replaces cron, Compose's `init: true` reaps zombies, and
+  `ensure_cert_units` is skipped in the container — no more `tmpfiles`/`invoke-rc.d`
+  build warnings, smaller image.
+
 ## [3.24.0] - 2026-12-02
 ### Changed
 - **Docker is now a subcommand of the one script — no separate installer.** Replaced
