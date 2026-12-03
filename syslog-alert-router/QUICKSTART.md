@@ -6,12 +6,29 @@ this host.
 
 ## 1. Install
 
+**Bare metal** (a dedicated Ubuntu 24.04 box):
+
 ```bash
 chmod +x syslog-alert-router.sh
 sudo ./syslog-alert-router.sh install
 ```
 
-Installs prerequisites (syslog-ng-core, python3-yaml, cron, openssl,
+**Docker** (all-in-one container, host networking — same app, same menus):
+
+```bash
+chmod +x syslog-alert-router-docker.sh
+sudo ./syslog-alert-router-docker.sh install        # builds the image + starts the container
+sudo ./syslog-alert-router-docker.sh relays         # relays/rules/cert/webui run inside the container
+sudo ./syslog-alert-router-docker.sh logs           # follow; 'status', 'upgrade', 'uninstall [--purge]' too
+```
+
+The container runs the identical `syslog-alert-router.sh` (re-embedded by `build.sh`
+each build, so it never drifts); data persists in volumes for `/etc/alerts`,
+`/var/lib/alerts`, `/var/log/alerts`, `/logs` and `/var/backups/alerts`. The rest of
+this guide applies inside the container too — prefix commands with
+`syslog-alert-router-docker.sh` (or use `… shell`). The first build needs internet.
+
+The bare-metal installer installs prerequisites (syslog-ng-core, python3-yaml, cron, openssl,
 ca-certificates, postfix), writes a managed `/etc/syslog-ng/syslog-ng.conf` with
 listeners on **UDP/TCP 514** and **TLS 6514** (self-signed cert auto-generated in
 `/etc/alerts/tls`) plus local logging, archives everything received under
