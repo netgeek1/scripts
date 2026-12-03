@@ -31,7 +31,7 @@
 #   /etc/cron.d/alert-sweeper
 #
 set -euo pipefail
-VERSION="3.20.0"
+VERSION="3.21.0"
 
 ORIG_ARGV=("$@")
 SELF="$(readlink -f "$0" 2>/dev/null || echo "$0")"
@@ -379,18 +379,23 @@ push_authorized_line() {   # push_authorized_line PUBKEY [FROM]
   printf '%s,command="sudo -n %s --cert-receive" %s\n' "$opts" "$MAIN_SBIN" "$1"
 }
 push_sudoers_line() { printf '%s ALL=(root) NOPASSWD: %s --cert-receive\n' "$1" "$MAIN_SBIN"; }
-cert_push_setup() {   # cert_push_setup [PUBKEY_FILE|-]  -- create the restricted push user
+cert_push_setup() {   # cert_push_setup [PUBKEY_FILE|-] [--from CIDR] [--user NAME]
   need_root; cert_state_load
-  local u="$CERT_PUSH_USER" from="$CERT_PUSH_FROM" src="${1:-}" key home sud tmp
+  local u="$CERT_PUSH_USER" from="$CERT_PUSH_FROM" src="" key home sud tmp
+  while [ $# -gt 0 ]; do case "$1" in
+    --from) from="$2"; shift;; --user) u="$2"; shift;;
+    --*) warn "unknown option: $1";; *) [ -z "$src" ] && src="$1";; esac; shift; done
   info "Certificate push receiver (user $u)"
   if [ -n "$src" ] && [ "$src" != - ]; then key="$(grep -m1 -E '^(ssh-ed25519|ssh-rsa|ecdsa-sha2-[a-z0-9-]+) ' "$src" 2>/dev/null || true)"
   elif [ "$src" = - ]; then key="$(grep -m1 -E '^(ssh-ed25519|ssh-rsa|ecdsa-sha2-[a-z0-9-]+) ' || true)"
-  else printf 'Paste the deployer PUBLIC key (ssh-ed25519 AAAA... comment)> '; read -r key || true; fi
+  else printf 'Paste the deployer PUBLIC key (blank to cancel)> '; read -r key || true; fi
   key="$(printf '%s' "${key:-}" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')"
-  { [ -n "$key" ] && ssh-keygen -l -f /dev/stdin <<<"$key" >/dev/null 2>&1; } || die "that is not an SSH public key"
-  command -v sudo >/dev/null 2>&1 || { info "installing sudo"; apt-get install -y -qq sudo >/dev/null 2>&1 || die "could not install sudo"; }
+  # A blank or invalid key cancels cleanly -- it must never abort the script/menu.
+  if [ -z "$key" ]; then warn "no key entered; push setup cancelled."; return 1; fi
+  if ! ssh-keygen -l -f /dev/stdin <<<"$key" >/dev/null 2>&1; then warn "that is not an SSH public key; cancelled."; return 1; fi
+  command -v sudo >/dev/null 2>&1 || { info "installing sudo"; apt-get install -y -qq sudo >/dev/null 2>&1 || { warn "could not install sudo; cancelled."; return 1; }; }
   if ! id "$u" >/dev/null 2>&1; then
-    useradd --system --create-home --shell /bin/sh --comment "syslog-alert-router certificate push" "$u" || die "useradd failed"
+    useradd --system --create-home --shell /bin/sh --comment "syslog-alert-router certificate push" "$u" || { warn "useradd failed; cancelled."; return 1; }
     info "created system user $u (no password; key login only)"
   fi
   [ "$(getent shadow "$u" 2>/dev/null | cut -d: -f2)" = "*" ] || usermod -p '*' "$u"
@@ -400,14 +405,17 @@ cert_push_setup() {   # cert_push_setup [PUBKEY_FILE|-]  -- create the restricte
   chmod 600 "$home/.ssh/authorized_keys"; chown "$u:$u" "$home/.ssh/authorized_keys"
   sud="/etc/sudoers.d/syslog-alert-router-certpush"
   tmp="$(mktemp)"; push_sudoers_line "$u" > "$tmp"
-  visudo -cf "$tmp" >/dev/null 2>&1 || { rm -f "$tmp"; die "visudo rejected the sudoers rule"; }
+  visudo -cf "$tmp" >/dev/null 2>&1 || { rm -f "$tmp"; warn "visudo rejected the sudoers rule; cancelled."; return 1; }
   install -m 440 -o root -g root "$tmp" "$sud"; rm -f "$tmp"; info "wrote $sud"
+  # Switch to push mode now that a receiver exists (only on success, never on cancel).
+  CERT_MODE=push; CERT_PUSH_USER="$u"; CERT_PUSH_FROM="$from"; cert_state_save
   [ -x "$MAIN_SBIN" ] || warn "$MAIN_SBIN is missing; run install so the forced command exists"
-  [ "$CERT_MODE" = push ] || warn "CERT_MODE is $CERT_MODE: pushes are refused until you run '$MAIN_SBIN cert mode push'"
   local h; h="$(hostname -f 2>/dev/null || hostname || echo this-host)"
-  info "Deployer side: user=$u host=$h, key=the private half of the key above."
+  info "Push mode enabled. Deployer side: user=$u host=$h, key=the private half of the key above."
   info "Test:  cat fullchain.pem privkey.pem | ssh -i KEY $u@$h"
-  [ -n "$from" ] || info "Tip: 'cert mode push --from CIDR' locks the key to the deployer's address."
+  [ -n "$from" ] || info "Tip: add --from CIDR to lock the key to the deployer's address."
+  ensure_cert && { [ "${CERT_CHANGED:-0}" = 1 ] && cert_reload || true; } || true
+  return 0
 }
 
 # ---- custom / import / acme --------------------------------------------------
@@ -607,15 +615,19 @@ _menu_cert() {
          _read_until_dot > "$tc"
          echo "Paste the PRIVATE KEY PEM, then a single dot (.):"
          _read_until_dot > "$tk"
-         cert_import --cert "$tc" --key "$tk"; rm -f "$tc" "$tk";;
-    f|F) local src fc fk; printf 'fetch source (user@host:/path)> '; read -r src
+         if [ -s "$tc" ] && [ -s "$tk" ]; then cert_import --cert "$tc" --key "$tk"; else warn "nothing pasted; cancelled."; fi
+         rm -f "$tc" "$tk";;
+    f|F) local src fc fk; printf 'fetch source (user@host:/path; blank to cancel)> '; read -r src
+         [ -n "$src" ] || { warn "no source; cancelled."; return 0; }
          printf 'cert filename [fullchain.pem]> '; read -r fc; printf 'key filename [privkey.pem]> '; read -r fk
-         cert_mode fetch ${src:+--source "$src"} ${fc:+--fetch-cert "$fc"} ${fk:+--fetch-key-name "$fk"}; cert_fetch && cert_refresh;;
+         cert_mode fetch --source "$src" ${fc:+--fetch-cert "$fc"} ${fk:+--fetch-key-name "$fk"}; cert_fetch && cert_refresh;;
     k|K) cert_fetch_key;;
     p|P) local frm; printf 'lock to deployer address/CIDR (optional)> '; read -r frm
-         [ -n "$frm" ] && cert_mode push --from "$frm" || cert_mode push
-         cert_push_setup;;
-    a|A) local d dns; printf 'domain> '; read -r d; printf 'acme.sh DNS provider (e.g. dns_cf)> '; read -r dns
+         cert_push_setup ${frm:+--from "$frm"};;
+    a|A) local d dns; printf 'domain (blank to cancel)> '; read -r d
+         [ -n "$d" ] || { warn "no domain; cancelled."; return 0; }
+         printf 'acme.sh DNS provider (e.g. dns_cf)> '; read -r dns
+         [ -n "$dns" ] || { warn "no DNS provider; cancelled."; return 0; }
          cert_acme --domain "$d" --dns "$dns";;
     *) :;;
   esac
@@ -909,7 +921,7 @@ try:
 except ImportError:  # surfaced with a clear message by callers
     yaml = None
 
-__version__ = "3.20.0"
+__version__ = "3.21.0"
 
 CONFIG_DIR = os.environ.get("ALERT_CONFIG_DIR", "/etc/alerts/config")
 TEMPLATE_DIR = os.environ.get("ALERT_TEMPLATE_DIR", "/etc/alerts/templates")
@@ -2352,7 +2364,7 @@ try:
 except ImportError:
     yaml = None
 
-__version__ = "3.20.0"
+__version__ = "3.21.0"
 
 CONFIG_DIR = os.environ.get("ALERT_CONFIG_DIR", "/etc/alerts/config")
 SECRETS_DIR = os.environ.get("ALERT_SECRETS_DIR", "/etc/alerts/secrets")
@@ -2927,14 +2939,11 @@ def act_cert_push_setup(d):
     if not pub.startswith(("ssh-ed25519", "ssh-rsa", "ecdsa-")):
         return {"ok": False, "err": "paste the deployer's SSH public key (ssh-ed25519 AAAA... )"}
     frm = (d.get("from") or "").strip()
-    r = _main_cert(["mode", "push"] + (["--from", frm] if frm else []))
-    if r.get("ok") is False:
-        return r
     fd, p = tempfile.mkstemp(prefix="alert-pushkey-", suffix=".pub")
     try:
         with os.fdopen(fd, "w") as f:
             f.write(pub + "\n")
-        return _main_cert(["push-setup", p], timeout=60)
+        return _main_cert(["push-setup", p] + (["--from", frm] if frm else []), timeout=60)
     finally:
         try:
             os.remove(p)
@@ -5488,44 +5497,50 @@ _menu_uninstall() {
 }
 
 cmd_menu() {
+  local B NC c
+  if [ -t 1 ]; then B=$'\033[1m'; NC=$'\033[0m'; else B=""; NC=""; fi
   while true; do
     echo
-    echo "==================== syslog-alert-router v$VERSION ===================="
+    printf '%s==== syslog-alert-router v%s ====%s\n' "$B" "$VERSION" "$NC"
     cmd_status
-    cat <<'MENU'
-----------------------------------------------------------------------
-  1) Install / update everything       6) Validate configuration
-  2) Manage alert rules + recipients   7) Regenerate filter + base config
-  3) Manage relays + credentials       8) Configure mail relay (Postfix/smarthost)
-  4) Send a test email                 9) Configure log archive + retention
-  5) Dry-run a rule (sample log line) 10) Run sweep now (escalate/digest)
-                                       b) Backup config   r) Restore config
-                                       c) Certificates (TLS)
-                                       w) Web GUI (configure/enable)
-                                       u) Uninstall    0/q) Quit
-----------------------------------------------------------------------
-MENU
-    printf 'choose> '; read -r c || break
+    printf '\n  %sSetup%s\n' "$B" "$NC"
+    printf '   1) Install / update everything   2) Alert rules + recipients   3) Relays + credentials\n'
+    printf '   8) Mail relay (Postfix)          9) Log archive + retention\n'
+    printf '   c) Certificates (TLS)            w) Web GUI (configure/enable)\n'
+    printf '  %sOperate%s\n' "$B" "$NC"
+    printf '   7) Regenerate config + reload    6) Validate configuration\n'
+    printf '   4) Send a test email             5) Dry-run a rule (sample line)   t) Run sweep now\n'
+    printf '  %sMaintenance%s\n' "$B" "$NC"
+    printf '   b) Back up config   r) Restore config   u) Uninstall...   0) Quit\n\n'
+    printf '  Choice: '; read -r c || break
     case "$c" in
-      1) cmd_install || true; _pause;;
-      2) cmd_rules || true;;
-      3) cmd_relays || true;;
-      4) _menu_mailtest || true; _pause;;
-      5) _menu_dryrun || true; _pause;;
-      6) cmd_check || true; _pause;;
-      7) cmd_regen || true; _pause;;
-      8) _menu_setup_mta || true; _pause;;
-      9) _menu_archive || true;;
-      10) cmd_sweep || true; _pause;;
-      b|B) _menu_backup || true; _pause;;
-      r|R) _menu_restore || true; _pause;;
-      c|C) _menu_cert || true; _pause;;
-      w|W) cmd_webui config || true; _pause;;
-      u|U) _menu_uninstall || true;;
       0|q|Q|"") echo "Bye."; break;;
-      *) echo "unknown option: $c";;
+      # Each action runs in a subshell so a validation error (e.g. a blank at a
+      # prompt calling die) can never abort the menu or the script.
+      *) ( _menu_dispatch "$c" ) || true;;
     esac
   done
+}
+
+_menu_dispatch() {
+  case "$1" in
+    1) cmd_install || true; _pause;;
+    2) cmd_rules || true;;
+    3) cmd_relays || true;;
+    4) _menu_mailtest || true; _pause;;
+    5) _menu_dryrun || true; _pause;;
+    6) cmd_check || true; _pause;;
+    7) cmd_regen || true; _pause;;
+    8) _menu_setup_mta || true; _pause;;
+    9) _menu_archive || true;;
+    10|t|T) cmd_sweep || true; _pause;;
+    b|B) _menu_backup || true; _pause;;
+    r|R) _menu_restore || true; _pause;;
+    c|C) _menu_cert || true; _pause;;
+    w|W) cmd_webui config || true; _pause;;
+    u|U) _menu_uninstall || true;;
+    *) echo "unknown option: $1"; sleep 1;;
+  esac
 }
 
 cmd_regen() {
