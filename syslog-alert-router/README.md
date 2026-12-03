@@ -481,8 +481,14 @@ sudo ./syslog-alert-router.sh docker webui
 
 Management verbs: `docker upgrade` (rebuild to the current version), `docker start` /
 `stop` / `restart`, `docker logs` (follow), `docker shell`, `docker status`, and
-`docker uninstall` (add `--purge` to also delete the data volumes). The interactive
-menu's **d) Run in Docker** opens the same actions.
+`docker uninstall`. The interactive menu's **d) Run in Docker** opens the same actions.
+
+`docker uninstall` removes the container, the image (so every package baked into it is
+gone) and the build dir; add `--purge` to also delete the data volumes. When ours was
+the **only container on the host**, it also uninstalls Docker Engine itself (purges the
+packages and cleans the apt repo/keyring); pass `--keep-docker` to keep Docker, and it
+is always kept when other containers are present. The group that lets you run `docker`
+without `sudo` is created and your user added to it on `docker install` if not already.
 
 State persists in named volumes — `/etc/alerts` (config, secrets, TLS, templates),
 `/var/lib/alerts` (dedup DB), `/var/log/alerts`, `/logs` (the received-syslog archive),
