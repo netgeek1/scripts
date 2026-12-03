@@ -31,7 +31,7 @@
 #   /etc/cron.d/alert-sweeper
 #
 set -euo pipefail
-VERSION="3.21.0"
+VERSION="3.22.0"
 
 ORIG_ARGV=("$@")
 SELF="$(readlink -f "$0" 2>/dev/null || echo "$0")"
@@ -571,7 +571,65 @@ ensure_tls_cert() {
 }
 
 # Read pasted PEM from stdin until a line containing only a single dot.
-_read_until_dot() { local l; while IFS= read -r l; do [ "$l" = "." ] && break; printf '%s\n' "$l"; done; }
+# Paste a block from the terminal, ending on a line "END", Ctrl-D, or 3s of silence
+# after the paste burst arrives (a terminal paste lands at once). CR stripped.
+# _read_paste OUT [hidden]
+_read_paste() {
+  local out=$1 hid=${2:-0} line n=0 rc stty_save=""
+  local -a ro
+  : >"$out"
+  # Non-canonical: a final line without a newline is still delivered (not left in
+  # the tty buffer to become the next prompt's answer).
+  if [ -t 0 ]; then stty_save=$(stty -g 2>/dev/null || true); stty -icanon -echoctl min 1 time 0 2>/dev/null || true; fi
+  while :; do
+    ro=(-r); [ "$hid" = 1 ] && ro+=(-s); [ "$n" -gt 0 ] && ro+=(-t 3)
+    line=""; rc=0
+    IFS= read "${ro[@]}" line || rc=$?
+    line=${line%$'\r'}
+    if [ "$rc" != 0 ]; then
+      if [ -n "$line" ] && [ "$line" != END ] && [ "$line" != end ]; then printf '%s\n' "$line" >>"$out"; [ -t 0 ] && echo; fi
+      break
+    fi
+    if [ "$line" = END ] || [ "$line" = end ]; then break; fi
+    printf '%s\n' "$line" >>"$out"; n=$((n + 1))
+  done
+  [ -n "$stty_save" ] && stty "$stty_save" 2>/dev/null || true
+  [ "$hid" = 1 ] && echo
+  local body; body=$(cat "$out")            # trim trailing blank lines
+  if [ -n "$body" ]; then printf '%s\n' "$body" >"$out"; else : >"$out"; fi
+  return 0
+}
+
+# _read_pem KIND OUT -- cert: the whole chain (visible; ends 3s after paste / END / Ctrl-D).
+#                       key : ONE private key, HIDDEN, auto-ends at its -----END ...KEY----- line.
+_read_pem() {
+  local kind=$1 out=$2 line n=0 ends stty_save=""
+  if [ "$kind" = cert ]; then
+    info "Paste the certificate chain (leaf + any intermediates). Ends 3s after the paste,"
+    info "or type END / press Ctrl-D:"
+    _read_paste "$out" 0
+    ends=$(grep -c -- '-----END CERTIFICATE-----' "$out" 2>/dev/null || true)
+    [ "${ends:-0}" -gt 0 ] || { err "no -----BEGIN/END CERTIFICATE----- block found in the pasted text"; return 1; }
+    info "Read ${ends} certificate(s)."
+    return 0
+  fi
+  : >"$out"
+  info "Paste the PRIVATE KEY (input is hidden; it ends automatically at its -----END ...----- line):"
+  if [ -t 0 ]; then stty_save=$(stty -g 2>/dev/null || true); stty -icanon -echoctl min 1 time 0 2>/dev/null || true; fi
+  while :; do
+    line=""; IFS= read -rs line || { line=${line%$'\r'}; [ -n "$line" ] && printf '%s\n' "$line" >>"$out"; break; }
+    line=${line%$'\r'}
+    if [ "$line" = END ] || [ "$line" = end ]; then break; fi
+    if [ -z "$line" ]; then [ -s "$out" ] && printf '\n' >>"$out"; continue; fi
+    printf '%s\n' "$line" >>"$out"; n=$((n + 1))
+    case "$line" in *-----END*"PRIVATE KEY-----") break;; esac
+  done
+  [ -n "$stty_save" ] && stty "$stty_save" 2>/dev/null || true
+  echo
+  grep -qE -- '-----BEGIN .*PRIVATE KEY-----' "$out" || { err "no private key block found in the pasted text"; return 1; }
+  info "Read the private key (${n} lines)."
+  return 0
+}
 
 cmd_cert() {
   local sub="${1:-status}"; [ $# -gt 0 ] && shift || true
@@ -611,11 +669,8 @@ _menu_cert() {
          [ -n "$cf" ] && [ -n "$kf" ] || { warn "cert file and key file are both required (use 't' to paste)"; return 0; }
          cert_import --cert "$cf" --key "$kf" ${ch:+--chain "$ch"};;
     t|T) local tc tk; tc="$(mktemp)"; tk="$(mktemp)"
-         echo "Paste the CERTIFICATE PEM (append the chain too if you have it), then a single dot (.):"
-         _read_until_dot > "$tc"
-         echo "Paste the PRIVATE KEY PEM, then a single dot (.):"
-         _read_until_dot > "$tk"
-         if [ -s "$tc" ] && [ -s "$tk" ]; then cert_import --cert "$tc" --key "$tk"; else warn "nothing pasted; cancelled."; fi
+         if _read_pem cert "$tc" && _read_pem key "$tk"; then cert_import --cert "$tc" --key "$tk"
+         else warn "paste incomplete; cancelled."; fi
          rm -f "$tc" "$tk";;
     f|F) local src fc fk; printf 'fetch source (user@host:/path; blank to cancel)> '; read -r src
          [ -n "$src" ] || { warn "no source; cancelled."; return 0; }
@@ -921,7 +976,7 @@ try:
 except ImportError:  # surfaced with a clear message by callers
     yaml = None
 
-__version__ = "3.21.0"
+__version__ = "3.22.0"
 
 CONFIG_DIR = os.environ.get("ALERT_CONFIG_DIR", "/etc/alerts/config")
 TEMPLATE_DIR = os.environ.get("ALERT_TEMPLATE_DIR", "/etc/alerts/templates")
@@ -2364,7 +2419,7 @@ try:
 except ImportError:
     yaml = None
 
-__version__ = "3.21.0"
+__version__ = "3.22.0"
 
 CONFIG_DIR = os.environ.get("ALERT_CONFIG_DIR", "/etc/alerts/config")
 SECRETS_DIR = os.environ.get("ALERT_SECRETS_DIR", "/etc/alerts/secrets")
