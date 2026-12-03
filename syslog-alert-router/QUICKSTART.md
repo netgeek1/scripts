@@ -13,20 +13,21 @@ chmod +x syslog-alert-router.sh
 sudo ./syslog-alert-router.sh install
 ```
 
-**Docker** (all-in-one container, host networking — same app, same menus):
+**Docker** (all-in-one container, host networking — the same script is its own installer):
 
 ```bash
-chmod +x syslog-alert-router-docker.sh
-sudo ./syslog-alert-router-docker.sh install        # builds the image + starts the container
-sudo ./syslog-alert-router-docker.sh relays         # relays/rules/cert/webui run inside the container
-sudo ./syslog-alert-router-docker.sh logs           # follow; 'status', 'upgrade', 'uninstall [--purge]' too
+chmod +x syslog-alert-router.sh
+sudo ./syslog-alert-router.sh docker install        # builds the image + starts the container
+sudo ./syslog-alert-router.sh docker relays         # relays/rules/cert/webui run inside the container
+sudo ./syslog-alert-router.sh docker logs           # follow; 'status', 'upgrade', 'uninstall [--purge]' too
 ```
 
-The container runs the identical `syslog-alert-router.sh` (re-embedded by `build.sh`
-each build, so it never drifts); data persists in volumes for `/etc/alerts`,
-`/var/lib/alerts`, `/var/log/alerts`, `/logs` and `/var/backups/alerts`. The rest of
-this guide applies inside the container too — prefix commands with
-`syslog-alert-router-docker.sh` (or use `… shell`). The first build needs internet.
+One file: the image is built from the very script you ran (`COPY` of itself), so the
+container runs the identical app — nothing to keep in sync. Data persists in volumes
+for `/etc/alerts`, `/var/lib/alerts`, `/var/log/alerts`, `/logs` and
+`/var/backups/alerts`. The rest of this guide applies inside the container too — prefix
+commands with `./syslog-alert-router.sh docker …` (or use `docker shell`). The first
+build needs internet.
 
 The bare-metal installer installs prerequisites (syslog-ng-core, python3-yaml, cron, openssl,
 ca-certificates, postfix), writes a managed `/etc/syslog-ng/syslog-ng.conf` with
