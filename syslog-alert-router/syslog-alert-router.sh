@@ -31,7 +31,7 @@
 #   /etc/cron.d/alert-sweeper
 #
 set -euo pipefail
-VERSION="3.26.3"
+VERSION="3.26.4"
 
 ORIG_ARGV=("$@")
 SELF="$(readlink -f "$0" 2>/dev/null || echo "$0")"
@@ -983,7 +983,7 @@ try:
 except ImportError:  # surfaced with a clear message by callers
     yaml = None
 
-__version__ = "3.26.3"
+__version__ = "3.26.4"
 
 CONFIG_DIR = os.environ.get("ALERT_CONFIG_DIR", "/etc/alerts/config")
 TEMPLATE_DIR = os.environ.get("ALERT_TEMPLATE_DIR", "/etc/alerts/templates")
@@ -2426,7 +2426,7 @@ try:
 except ImportError:
     yaml = None
 
-__version__ = "3.26.3"
+__version__ = "3.26.4"
 
 CONFIG_DIR = os.environ.get("ALERT_CONFIG_DIR", "/etc/alerts/config")
 SECRETS_DIR = os.environ.get("ALERT_SECRETS_DIR", "/etc/alerts/secrets")
@@ -4798,6 +4798,12 @@ install_postfix_pkg() {
 # Configure Postfix as a relay/smarthost driven by the default relay + settings.
 configure_postfix() {
   command -v postconf >/dev/null 2>&1 || { warn "postfix not installed; skipping mail config."; return 1; }
+  # Seed base config if absent (the container image installs postfix with "No
+  # configuration", so /etc/postfix/{main,master}.cf don't exist until we create them;
+  # postconf -e below needs main.cf to exist).
+  mkdir -p /etc/postfix
+  [ -f /etc/postfix/main.cf ] || cp /usr/share/postfix/main.cf.debian /etc/postfix/main.cf 2>/dev/null || postconf -d >/etc/postfix/main.cf 2>/dev/null || true
+  [ -f /etc/postfix/master.cf ] || cp /usr/share/postfix/master.cf.dist /etc/postfix/master.cf 2>/dev/null || true
   local mailname nets enable
   mailname="$(hostname -f 2>/dev/null || hostname)"
   nets="$(_settings_get relay_networks)"; nets="${nets:-$RELAY_NETWORKS_DEFAULT}"
@@ -5575,12 +5581,9 @@ _menu_uninstall() {
 # The SAME script is the app in the container; supervisord runs the daemons and a
 # periodic loop replaces cron + the cert systemd timer/path unit.
 _webui_enabled() {
-  python3 - "$WEBUI_YAML" <<'PY' 2>/dev/null
-import sys, yaml
-try: d = yaml.safe_load(open(sys.argv[1])) or {}
-except Exception: d = {}
-sys.exit(0 if d.get("enabled") else 1)
-PY
+  # Use webui_get so this matches exactly how `status` reads webui.enabled (nested
+  # under the top-level 'webui:' key, which the old top-level check missed).
+  case "$(webui_get enabled 2>/dev/null)" in 1|true|True|yes|on) return 0;; *) return 1;; esac
 }
 
 write_supervisord_conf() {
@@ -5660,21 +5663,15 @@ cmd_container() {
   export ALERT_CONTAINER=1
   umask 022
   mkdir -p "$CFGDIR" "$LIBDIR" "$TPLDIR" "$DBDIR" "$LOGDIR" "$ARCHIVE_DIR" 2>/dev/null || true
-  local marker="$CFGDIR/.container-initialized"
-  if [ ! -f "$marker" ]; then
-    info "First run: writing config, certificate and mail setup..."
-    cmd_install -y || warn "initialization reported issues (continuing to start services)"
-    : > "$marker" 2>/dev/null || true
-  else
-    info "Existing config found; refreshing code + config on start."
-    write_code       || warn "code refresh reported issues"
-    cmd_regen        || warn "regen reported issues"
-    ensure_cert      || true
-  fi
-  # Postfix needs a writable, permission-correct spool + aliases DB in a fresh container.
+  # The container root filesystem is EPHEMERAL -- only /etc/alerts, the DB, logs,
+  # archive and backups are volumes. So (re)deploy the code and regenerate the
+  # ephemeral config (/etc/syslog-ng, /etc/postfix, the embedded Python modules) on
+  # EVERY boot, not just the first. cmd_install is idempotent in a container (apt,
+  # cron and systemd steps are skipped), and bootstrap_config only seeds missing files.
+  info "Deploying appliance (code, config, certificate, mail setup)..."
+  cmd_install -y || warn "initialization reported issues (continuing to start services)"
   command -v newaliases >/dev/null 2>&1 && newaliases >/dev/null 2>&1 || true
   postfix set-permissions >/dev/null 2>&1 || true
-  postfix check >/dev/null 2>&1 || true
   write_supervisord_conf
   info "Starting syslog-ng + Postfix + scheduler$(_webui_enabled && echo ' + web GUI') under supervisord"
   exec supervisord -n
@@ -5845,13 +5842,14 @@ EOF
 # Wait for the first-run init (code+config+cert) to finish before reporting status.
 docker_wait_ready() {
   local i=0
-  printf '  waiting for first-run init'
+  printf '  waiting for the stack to come up'
   while [ "$i" -lt 60 ]; do
-    docker exec "$DOCKER_CTR" test -f /etc/alerts/.container-initialized >/dev/null 2>&1 && { echo " ok"; return 0; }
-    _docker_running || { echo; warn "container exited during init -- see: $0 docker logs"; return 1; }
+    # Ready = supervisord is up and syslog-ng has reached RUNNING (deploy done, listener bound).
+    docker exec "$DOCKER_CTR" supervisorctl status syslog-ng 2>/dev/null | grep -q RUNNING && { echo " ok"; return 0; }
+    _docker_running || { echo; warn "container exited during startup -- see: $0 docker logs"; return 1; }
     printf '.'; sleep 2; i=$((i + 1))
   done
-  echo; warn "init still not complete after 2 min -- check: $0 docker logs"; return 1
+  echo; warn "not fully up after 2 min -- check: $0 docker status / $0 docker logs"; return 1
 }
 
 cmd_docker() {
