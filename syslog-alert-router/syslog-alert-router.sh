@@ -31,7 +31,7 @@
 #   /etc/cron.d/alert-sweeper
 #
 set -euo pipefail
-VERSION="3.25.1"
+VERSION="3.25.2"
 
 ORIG_ARGV=("$@")
 SELF="$(readlink -f "$0" 2>/dev/null || echo "$0")"
@@ -983,7 +983,7 @@ try:
 except ImportError:  # surfaced with a clear message by callers
     yaml = None
 
-__version__ = "3.25.1"
+__version__ = "3.25.2"
 
 CONFIG_DIR = os.environ.get("ALERT_CONFIG_DIR", "/etc/alerts/config")
 TEMPLATE_DIR = os.environ.get("ALERT_TEMPLATE_DIR", "/etc/alerts/templates")
@@ -2426,7 +2426,7 @@ try:
 except ImportError:
     yaml = None
 
-__version__ = "3.25.1"
+__version__ = "3.25.2"
 
 CONFIG_DIR = os.environ.get("ALERT_CONFIG_DIR", "/etc/alerts/config")
 SECRETS_DIR = os.environ.get("ALERT_SECRETS_DIR", "/etc/alerts/secrets")
@@ -5707,13 +5707,31 @@ docker_install_engine() {
     docker compose version >/dev/null 2>&1 || die "docker compose still not available after install."
     info "Compose plugin installed: $(docker compose version 2>/dev/null | head -1)"
   fi
-  # 3) docker group for the invoking user
+  # 3) docker group for the invoking user (create the group + add them if not already in it)
+  getent group docker >/dev/null 2>&1 || groupadd docker 2>/dev/null || true
   local ru="${SUDO_USER:-}"
-  if [ -n "$ru" ] && [ "$ru" != root ]; then
-    getent group docker >/dev/null || groupadd docker || true
-    id "$ru" 2>/dev/null | grep -q '(docker)' || { usermod -aG docker "$ru" 2>/dev/null && warn "added $ru to the docker group (log out/in to use docker without sudo)"; }
+  if [ -n "$ru" ] && [ "$ru" != root ] && id "$ru" >/dev/null 2>&1; then
+    if id -nG "$ru" 2>/dev/null | tr ' ' '\n' | grep -qx docker; then
+      info "$ru is already in the docker group."
+    else
+      usermod -aG docker "$ru" 2>/dev/null && warn "added $ru to the docker group (log out/in to use docker without sudo)"
+    fi
   fi
   _docker_up || die "Docker daemon not reachable (is it running?)."
+}
+
+docker_uninstall_engine() {
+  need_root
+  info "Removing Docker Engine (this was the only container on the host)..."
+  command -v systemctl >/dev/null 2>&1 && { systemctl disable --now docker.socket docker containerd >/dev/null 2>&1 || true; }
+  if command -v apt-get >/dev/null 2>&1; then
+    DEBIAN_FRONTEND=noninteractive apt-get purge -y \
+      docker-ce docker-ce-cli docker-buildx-plugin docker-compose-plugin containerd.io \
+      docker.io docker-compose-v2 docker-doc podman-docker >/dev/null 2>&1 || true
+    DEBIAN_FRONTEND=noninteractive apt-get autoremove -y --purge >/dev/null 2>&1 || true
+    rm -f /etc/apt/sources.list.d/docker.list /etc/apt/keyrings/docker.gpg 2>/dev/null || true
+  fi
+  info "Docker Engine removed. Its data dir /var/lib/docker is left in place; delete it manually if you want it gone."
 }
 
 docker_write_context() {
@@ -5826,7 +5844,8 @@ EOF
       else info "not installed (run: $0 docker install)"; fi;;
     uninstall)
       _docker_need
-      local purge=""; [ "${1:-}" = "--purge" ] && purge=1
+      local purge="" keepdocker=""
+      for a in "$@"; do case "$a" in --purge) purge=1;; --keep-docker) keepdocker=1;; esac; done
       # down removes the container (+ -v the named volumes); then remove the image so
       # every package baked into it is gone, and the generated build dir.
       if [ -n "$purge" ]; then _compose down -v --rmi all || true
@@ -5835,7 +5854,15 @@ EOF
       rm -rf "$DOCKER_DIR" 2>/dev/null || true
       if [ -n "$purge" ]; then info "removed container, image, build dir AND data volumes"
       else info "removed container, image and build dir; data volumes kept (use --purge to delete them)"; fi
-      warn "Docker Engine itself was left installed (other containers may use it); remove it with: apt-get purge docker-ce docker-ce-cli containerd.io docker-compose-plugin docker.io docker-compose-v2";;
+      # If ours was the ONLY container on the host, uninstall Docker Engine too.
+      local others; others=$(docker ps -aq 2>/dev/null | wc -l | tr -d ' ')
+      if [ -n "$keepdocker" ]; then
+        info "Docker Engine left installed (--keep-docker)."
+      elif [ "${others:-0}" = 0 ]; then
+        docker_uninstall_engine
+      else
+        info "Docker Engine left installed -- $others other container(s) present on this host."
+      fi;;
     ""|help|-h|--help)
       cat <<EOF
 usage: $0 docker {install|upgrade|start|stop|restart|logs|ps|shell|status|uninstall [--purge]}
