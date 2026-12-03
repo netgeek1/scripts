@@ -461,12 +461,15 @@ restarts the GUI, so the page reconnects after a few seconds.
 ## Running in Docker
 
 The **same** `syslog-alert-router.sh` is also its own Docker installer — one file,
-no second script. `docker install` builds an **all-in-one image** (Ubuntu 24.04 with
-syslog-ng, Postfix, the Python pipeline and the web GUI, supervised by `supervisord`)
-whose Dockerfile **`COPY`s this exact script in** and runs it as the entrypoint. It
-uses **host networking**, so UDP/TCP **514**, TLS **6514** and SMTP **25** bind
-directly and every sender's real source IP is preserved (your `host`/`program` rules
-keep working — bridged port publishing would hide senders behind the Docker gateway).
+no second script. `docker install` installs Docker the standard way (`docker-ce` +
+`docker-compose-plugin`), writes a build context and a `docker-compose.yml` under
+`/opt/syslog-alert-router`, and runs `docker compose up -d --build`. The image is an
+**all-in-one** Ubuntu 24.04 (syslog-ng, Postfix, the Python pipeline and the web GUI,
+supervised by `supervisord`) whose Dockerfile **`COPY`s this exact script in** and runs
+it as the entrypoint. Compose uses **host networking** (`network_mode: host`), so
+UDP/TCP **514**, TLS **6514** and SMTP **25** bind directly and every sender's real
+source IP is preserved (your `host`/`program` rules keep working — bridged port
+publishing would hide senders behind the Docker gateway).
 
 ```bash
 sudo ./syslog-alert-router.sh docker install   # installs Docker if needed, builds the image, starts the container
