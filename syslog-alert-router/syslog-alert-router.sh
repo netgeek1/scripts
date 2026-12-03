@@ -31,7 +31,7 @@
 #   /etc/cron.d/alert-sweeper
 #
 set -euo pipefail
-VERSION="3.22.0"
+VERSION="3.22.1"
 
 ORIG_ARGV=("$@")
 SELF="$(readlink -f "$0" 2>/dev/null || echo "$0")"
@@ -571,17 +571,20 @@ ensure_tls_cert() {
 }
 
 # Read pasted PEM from stdin until a line containing only a single dot.
-# Paste a block from the terminal, ending on a line "END", Ctrl-D, or 3s of silence
-# after the paste burst arrives (a terminal paste lands at once). CR stripped.
-# _read_paste OUT [hidden]
+# Paste a block from the terminal, ending on: a line "END", Ctrl-D (EOF), a line
+# matching STOP_REGEX, or -- the reliable fallback -- 3s of silence once input has
+# started (a terminal paste lands as one burst). CR stripped; echo off when hidden.
+# _read_paste OUT [hidden] [stop_regex]
 _read_paste() {
-  local out=$1 hid=${2:-0} line n=0 rc stty_save=""
+  local out=$1 hid=${2:-0} stop=${3:-} line n=0 rc stty_save=""
   local -a ro
   : >"$out"
   # Non-canonical: a final line without a newline is still delivered (not left in
   # the tty buffer to become the next prompt's answer).
   if [ -t 0 ]; then stty_save=$(stty -g 2>/dev/null || true); stty -icanon -echoctl min 1 time 0 2>/dev/null || true; fi
   while :; do
+    # First read waits indefinitely for the paste to start; later reads time out
+    # after 3s of silence, so input ALWAYS ends even if no terminator is seen.
     ro=(-r); [ "$hid" = 1 ] && ro+=(-s); [ "$n" -gt 0 ] && ro+=(-t 3)
     line=""; rc=0
     IFS= read "${ro[@]}" line || rc=$?
@@ -592,6 +595,7 @@ _read_paste() {
     fi
     if [ "$line" = END ] || [ "$line" = end ]; then break; fi
     printf '%s\n' "$line" >>"$out"; n=$((n + 1))
+    if [ -n "$stop" ] && printf '%s' "$line" | grep -qE -- "$stop"; then break; fi
   done
   [ -n "$stty_save" ] && stty "$stty_save" 2>/dev/null || true
   [ "$hid" = 1 ] && echo
@@ -600,10 +604,10 @@ _read_paste() {
   return 0
 }
 
-# _read_pem KIND OUT -- cert: the whole chain (visible; ends 3s after paste / END / Ctrl-D).
-#                       key : ONE private key, HIDDEN, auto-ends at its -----END ...KEY----- line.
+# _read_pem KIND OUT -- cert: the whole chain (visible). key: ONE private key, HIDDEN.
+# Both end 3s after the paste; the key also breaks early on its -----END ...KEY----- line.
 _read_pem() {
-  local kind=$1 out=$2 line n=0 ends stty_save=""
+  local kind=$1 out=$2 ends
   if [ "$kind" = cert ]; then
     info "Paste the certificate chain (leaf + any intermediates). Ends 3s after the paste,"
     info "or type END / press Ctrl-D:"
@@ -613,21 +617,10 @@ _read_pem() {
     info "Read ${ends} certificate(s)."
     return 0
   fi
-  : >"$out"
-  info "Paste the PRIVATE KEY (input is hidden; it ends automatically at its -----END ...----- line):"
-  if [ -t 0 ]; then stty_save=$(stty -g 2>/dev/null || true); stty -icanon -echoctl min 1 time 0 2>/dev/null || true; fi
-  while :; do
-    line=""; IFS= read -rs line || { line=${line%$'\r'}; [ -n "$line" ] && printf '%s\n' "$line" >>"$out"; break; }
-    line=${line%$'\r'}
-    if [ "$line" = END ] || [ "$line" = end ]; then break; fi
-    if [ -z "$line" ]; then [ -s "$out" ] && printf '\n' >>"$out"; continue; fi
-    printf '%s\n' "$line" >>"$out"; n=$((n + 1))
-    case "$line" in *-----END*"PRIVATE KEY-----") break;; esac
-  done
-  [ -n "$stty_save" ] && stty "$stty_save" 2>/dev/null || true
-  echo
+  info "Paste the PRIVATE KEY (input is hidden; ends 3s after the paste, or END / Ctrl-D):"
+  _read_paste "$out" 1 '-----END .*PRIVATE KEY-----[[:space:]]*$'
   grep -qE -- '-----BEGIN .*PRIVATE KEY-----' "$out" || { err "no private key block found in the pasted text"; return 1; }
-  info "Read the private key (${n} lines)."
+  info "Read the private key."
   return 0
 }
 
@@ -976,7 +969,7 @@ try:
 except ImportError:  # surfaced with a clear message by callers
     yaml = None
 
-__version__ = "3.22.0"
+__version__ = "3.22.1"
 
 CONFIG_DIR = os.environ.get("ALERT_CONFIG_DIR", "/etc/alerts/config")
 TEMPLATE_DIR = os.environ.get("ALERT_TEMPLATE_DIR", "/etc/alerts/templates")
@@ -2419,7 +2412,7 @@ try:
 except ImportError:
     yaml = None
 
-__version__ = "3.22.0"
+__version__ = "3.22.1"
 
 CONFIG_DIR = os.environ.get("ALERT_CONFIG_DIR", "/etc/alerts/config")
 SECRETS_DIR = os.environ.get("ALERT_SECRETS_DIR", "/etc/alerts/secrets")
