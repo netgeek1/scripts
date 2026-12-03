@@ -31,7 +31,7 @@
 #   /etc/cron.d/alert-sweeper
 #
 set -euo pipefail
-VERSION="3.25.0"
+VERSION="3.25.1"
 
 ORIG_ARGV=("$@")
 SELF="$(readlink -f "$0" 2>/dev/null || echo "$0")"
@@ -983,7 +983,7 @@ try:
 except ImportError:  # surfaced with a clear message by callers
     yaml = None
 
-__version__ = "3.25.0"
+__version__ = "3.25.1"
 
 CONFIG_DIR = os.environ.get("ALERT_CONFIG_DIR", "/etc/alerts/config")
 TEMPLATE_DIR = os.environ.get("ALERT_TEMPLATE_DIR", "/etc/alerts/templates")
@@ -2426,7 +2426,7 @@ try:
 except ImportError:
     yaml = None
 
-__version__ = "3.25.0"
+__version__ = "3.25.1"
 
 CONFIG_DIR = os.environ.get("ALERT_CONFIG_DIR", "/etc/alerts/config")
 SECRETS_DIR = os.environ.get("ALERT_SECRETS_DIR", "/etc/alerts/secrets")
@@ -5679,10 +5679,12 @@ _docker_running() { [ "$(docker inspect -f '{{.State.Running}}' "$DOCKER_CTR" 2>
 # Install Docker Engine + compose plugin the standard way (docker-ce), add the
 # invoking user to the docker group.
 docker_install_engine() {
-  _docker_up && { info "Docker present: $(docker --version 2>/dev/null | sed 's/Docker version //')"; }
-  if ! command -v docker >/dev/null 2>&1; then
+  # 1) Docker Engine
+  if command -v docker >/dev/null 2>&1; then
+    info "Docker present: $(docker --version 2>/dev/null | sed 's/Docker version //')"
+  else
     need_root
-    info "Installing Docker Engine + compose plugin..."
+    info "Installing Docker Engine + compose plugin (docker-ce)..."
     apt-get update
     apt-get install -y ca-certificates curl gnupg lsb-release openssl
     install -m 0755 -d /etc/apt/keyrings
@@ -5694,7 +5696,18 @@ docker_install_engine() {
     systemctl enable --now docker >/dev/null 2>&1 || true
     info "Docker installed."
   fi
-  docker compose version >/dev/null 2>&1 || die "docker compose plugin not available."
+  # 2) Compose plugin -- may be missing when Docker came from docker.io (Ubuntu).
+  if ! docker compose version >/dev/null 2>&1; then
+    need_root
+    info "Installing the Docker Compose plugin..."
+    apt-get update || true
+    apt-get install -y docker-compose-v2 >/dev/null 2>&1 \
+      || apt-get install -y docker-compose-plugin >/dev/null 2>&1 \
+      || die "could not install a 'docker compose' plugin (tried docker-compose-v2 and docker-compose-plugin); install one and re-run."
+    docker compose version >/dev/null 2>&1 || die "docker compose still not available after install."
+    info "Compose plugin installed: $(docker compose version 2>/dev/null | head -1)"
+  fi
+  # 3) docker group for the invoking user
   local ru="${SUDO_USER:-}"
   if [ -n "$ru" ] && [ "$ru" != root ]; then
     getent group docker >/dev/null || groupadd docker || true
@@ -5813,8 +5826,16 @@ EOF
       else info "not installed (run: $0 docker install)"; fi;;
     uninstall)
       _docker_need
-      if [ "${1:-}" = "--purge" ]; then _compose down -v || true; info "container + data volumes removed"
-      else _compose down || true; info "container removed; data volumes kept"; fi;;
+      local purge=""; [ "${1:-}" = "--purge" ] && purge=1
+      # down removes the container (+ -v the named volumes); then remove the image so
+      # every package baked into it is gone, and the generated build dir.
+      if [ -n "$purge" ]; then _compose down -v --rmi all || true
+      else _compose down --rmi all || true; fi
+      docker rmi -f "$DOCKER_IMAGE:$VERSION" "$DOCKER_IMAGE:latest" >/dev/null 2>&1 || true
+      rm -rf "$DOCKER_DIR" 2>/dev/null || true
+      if [ -n "$purge" ]; then info "removed container, image, build dir AND data volumes"
+      else info "removed container, image and build dir; data volumes kept (use --purge to delete them)"; fi
+      warn "Docker Engine itself was left installed (other containers may use it); remove it with: apt-get purge docker-ce docker-ce-cli containerd.io docker-compose-plugin docker.io docker-compose-v2";;
     ""|help|-h|--help)
       cat <<EOF
 usage: $0 docker {install|upgrade|start|stop|restart|logs|ps|shell|status|uninstall [--purge]}
