@@ -127,8 +127,11 @@ cat fullchain.pem privkey.pem | ssh -i KEY ddcertpush@syslogbox
 ```
 
 Prefer not to use files? Menu option `c` → `t` (and the GUI **Certificates** tab)
-let you **paste** the cert/key PEM directly. A GUI cert change restarts the GUI,
-so the page reconnects a few seconds after you apply it.
+let you **paste** the cert/key PEM directly. On the CLI the paste is hidden and
+auto-completing — the cert chain ends 3 s after you paste (or `END` / Ctrl-D), and
+the **private key is typed hidden and ends on its own `-----END …PRIVATE KEY-----`
+line**, nothing to type after. A GUI cert change restarts the GUI, so the page
+reconnects a few seconds after you apply it.
 
 ## Day-to-day
 
