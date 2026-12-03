@@ -322,7 +322,7 @@ the alert log), a **Rule Test** screen (classify pasted or replayed log lines
 against your rules, non-destructively, and create a rule from any line), tools (dry-run, test email via a relay dropdown, validate,
 regenerate, sweep, install, and config backup/restore), and a **Certificates** tab
 (view the current TLS cert and install a new one by self-signed regen, pasting
-PEM, importing, pulling from a path/host, or ACME — see Certificate management).
+PEM, importing, fetching (pull), push-receiver setup, or ACME — see Certificate management).
 It runs as a systemd unit (`alert-webui.service`)
 and edits the same YAML through the same CLIs, so GUI and CLI stay in sync.
 
@@ -373,72 +373,76 @@ plain `uninstall` leaves them in place for a later restore.
 ## Certificate management
 
 The appliance uses **one TLS keypair** — `/etc/alerts/tls/{cert,key}.pem` — for
-**both** the encrypted syslog listener on **6514** and the web GUI's **HTTPS**.
-On install a self-signed pair is generated automatically; the `cert` command (menu
-option `c`) manages it afterwards. Any change validates the material (the key must
-match the certificate), installs it atomically (`cert.pem` `0644`, `key.pem`
-`0600`), then reloads syslog-ng and restarts the web GUI so both pick it up.
+**both** the encrypted syslog listener on **6514** and the web GUI's **HTTPS**. A
+persisted **mode** (in `/etc/alerts/config/cert.env`) decides where that keypair
+comes from. `ensure_cert` reconciles it on install, a **daily systemd timer**
+(`alert-cert-refresh.timer`) re-checks it, and a **path unit**
+(`alert-cert-watch.path`) redeploys if the files change underneath. Every install
+validates key↔cert and expiry, writes atomically (`cert.pem` `0644`, `key.pem`
+`0600`), reloads syslog-ng, and restarts the web GUI out-of-band (so a GUI-driven
+change finishes its response first). Manage it with `cert` (menu option `c`) or the
+GUI's **Certificates** tab.
 
 ```bash
-sudo ./syslog-alert-router.sh cert status        # subject, SAN, issuer, expiry, key-match
+sudo ./syslog-alert-router.sh cert status      # mode + subject/SAN/expiry/key-match
 ```
 
-Four ways to install a certificate:
+The four modes:
 
-- **Self-signed** — regenerate the built-in pair, with a custom common name and
-  Subject Alternative Names (IPs are detected and added as `IP:`, everything else
-  as `DNS:`):
+- **selfsigned** (default) — regenerate the built-in pair, with a custom CN and SANs
+  (IPs become `IP:`, names `DNS:`); auto-renews when it nears expiry or the names change:
   ```bash
   sudo ./syslog-alert-router.sh cert self-signed --cn syslog.example.net \
        --san "alerts.example.net,10.0.0.9" --days 3650
   ```
-- **Import** your own files (leaf cert, private key, and optional intermediate
-  chain — the chain is appended to make a fullchain for both services):
+- **custom** — install your own files (leaf, key, optional chain → fullchain), or
+  **paste** the PEM (menu option `t`, or the GUI textareas):
   ```bash
   sudo ./syslog-alert-router.sh cert import --cert server.pem --key server.key --chain chain.pem
   ```
-- **Pull** from another host or a shared path — a local path or `user@host:path`
-  (fetched over `scp` with `BatchMode`, so set up key-based SSH first). Add
-  `--cron` to keep it refreshed on a schedule (writes `/etc/cron.d/alert-cert-pull`):
+- **fetch** (pull) — this box pulls the pair over `scp` using a dedicated ed25519
+  key with a **pinned known-hosts** file; the daily timer keeps it fresh. Create the
+  key, authorize its public half on the source, then set the source and fetch:
   ```bash
-  sudo ./syslog-alert-router.sh cert pull \
-       --cert ca@vault:/certs/syslog/fullchain.pem \
-       --key  ca@vault:/certs/syslog/privkey.pem \
-       --cron "0 3 * * 0"
+  sudo ./syslog-alert-router.sh cert fetch-key          # prints the public key to authorize
+  sudo ./syslog-alert-router.sh cert mode fetch --source certsync@vault:/certs/syslog
+  sudo ./syslog-alert-router.sh cert fetch              # pull + deploy now
   ```
-- **Push** — the mirror of pull, for when a central cert manager (an acme.sh or
-  wildcard host) owns issuance and **pushes** certs out to appliances. This box is
-  the *target*: the manager drops the files in the root-only inbox
-  (`/etc/alerts/tls/incoming/`, created on install) and triggers a deploy over SSH.
+- **push** — a central cert manager (your acme.sh / wildcard host) **pushes** the
+  cert to this box. Wire-compatible with the docker-dashboard `--cert-receive`
+  protocol, so the manager uses the invocation it already has. Set up a restricted
+  receiver with the deployer's **public** key:
   ```bash
-  # on the cert manager, after (re)issuing the cert:
-  scp fullchain.pem root@syslogbox:/etc/alerts/tls/incoming/cert.pem
-  scp privkey.pem   root@syslogbox:/etc/alerts/tls/incoming/key.pem
-  ssh root@syslogbox syslog-alert-router cert deploy
+  sudo ./syslog-alert-router.sh cert push-setup /path/to/deployer_key.pub
+  # (switches mode to push; add 'cert mode push --from 10.0.0.0/24' to lock the key to the deployer)
   ```
-  `cert deploy` validates (key must match cert), installs, reloads both services,
-  and clears the inbox. It accepts `cert.pem`+`key.pem` or `fullchain.pem`+`privkey.pem`
-  (plus an optional `chain.pem`), so it drops into most deploy hooks unchanged — it's
-  the natural `--reloadcmd`/post-deploy step for an acme.sh or Let's Encrypt manager
-  that already distributes wildcard certs to your other hosts. The web GUI's
-  **Certificates** tab shows the exact push commands for this host and a **Deploy
-  staged cert now** button.
-- **ACME** via [`acme.sh`](https://acme.sh) using **DNS-01** (no inbound port 80
-  needed — ideal for an appliance). Install `acme.sh` and export your DNS
-  provider's API credentials first, then:
+  That creates a key-only system user (`ddcertpush`) whose `authorized_keys` forces
+  `sudo -n syslog-alert-router --cert-receive` (`restrict`, optional `from=`, plus a
+  one-command sudoers rule). The deployer then streams the bundle — **no root, no
+  scp, no remote command**:
+  ```bash
+  cat fullchain.pem privkey.pem | ssh -i KEY ddcertpush@syslogbox
+  ```
+  The receiver reads a bounded stdin (30 s / 64 KiB), validates key-match and expiry,
+  deploys, reloads, and prints a machine-readable line the manager parses:
+  ```
+  DD-CERT-RECEIVE OK changed sha256=AA:..:FF notafter=... live=yes
+  DD-CERT-RECEIVE FAIL <reason>
+  ```
+  Because the user, stdin format, and status line match docker-dashboard, adding this
+  box to an existing `install_wildcard_cert_api.sh`-style manager is just one more
+  target line reusing the same push key — no new manager code.
+- **ACME** via [`acme.sh`](https://acme.sh) DNS-01 (no inbound port 80 — ideal for an
+  appliance). Issues into the custom dir, sets mode `custom`, and renews via `cert refresh`:
   ```bash
   export CF_Token=...            # e.g. Cloudflare
   sudo ./syslog-alert-router.sh cert acme --domain syslog.example.net --dns dns_cf
   ```
-  `acme.sh` installs the keypair, registers its own renewal cron, and re-runs the
-  appliance's reload hook (`cert reload-hook`) on every renewal.
 
-The menu (option `c`) and the web GUI's **Certificates** tab do the same. In the
-menu, option `i` imports from files and option `t` lets you **paste** the cert/key
-PEM directly (end each block with a line containing only `.`); the GUI uses
-textareas for the same paste-in flow. Since installing a cert restarts the web
-GUI, a GUI-initiated change is applied out-of-band and the page reconnects after a
-few seconds.
+The GUI's **Certificates** tab mirrors all of this: current status/mode, self-signed,
+paste/import, fetch (set source + reveal the fetch key), and push-receiver setup
+(paste the deployer's key; it shows the exact push command). A GUI-driven change
+restarts the GUI, so the page reconnects after a few seconds.
 
 > Senders that verify the 6514 certificate (and browsers hitting the GUI) must
 > trust whatever is installed — distribute your CA or the self-signed `cert.pem`
@@ -467,15 +471,16 @@ syslog-alert-router.sh [command] [options]
   backup [outfile] [--password]   Back up config/templates/secrets/TLS; --password
                             encrypts with AES-256 (.tar.gz.enc)
   restore <file> [-y] [--password]   Restore from a .tar.gz or encrypted .tar.gz.enc
-  cert status                            Show the current TLS cert (subject/SAN/expiry/key-match)
+  cert status                            Show mode + the deployed cert (SAN/expiry/key-match)
+  cert mode selfsigned|custom|fetch|push [opts]   Switch mode (persisted in cert.env)
   cert self-signed [--cn CN] [--san a,b] [--days N]    Regenerate a self-signed pair
-  cert import --cert F --key F [--chain F]             Install your own cert/key(/chain)
-  cert pull --cert SRC --key SRC [--chain SRC] [--cron "SCHED"]
-                            Copy a cert/key from a path or user@host:path (optionally on cron)
-  cert deploy [--cert F --key F [--chain F]] [--inbox DIR]
-                            PUSH target: install a cert dropped in the inbox by a remote
-                            manager (then reload); drains /etc/alerts/tls/incoming by default
+  cert import --cert F --key F [--chain F]             Install your own cert/key(/chain) (custom)
+  cert fetch                             Pull now from CERT_FETCH_SOURCE (fetch mode)
+  cert fetch-key                         Create/show the ed25519 fetch key
+  cert push-setup [PUBKEY|-]             Create the restricted push user (push mode)
+  cert refresh                           Reconcile + reload (run by the timer/path unit)
   cert acme --domain D --dns PROVIDER [--acme-sh PATH]  Issue/renew via acme.sh DNS-01
+  (push deployers stream a bundle to the forced command: cat fullchain.pem privkey.pem | ssh ddcertpush@host)
   uninstall [--keep-config|--purge-archive|--purge-packages|--all|-y]
                             Remove all traces (see the Uninstall row above)
   version | help
