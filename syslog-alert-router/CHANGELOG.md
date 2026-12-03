@@ -4,6 +4,39 @@ All notable changes to `syslog-alert-router.sh` are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [3.20.0] - 2026-12-02
+### Changed
+- **Reworked certificate management into a persisted CERT_MODE model**
+  (`selfsigned` | `custom` | `fetch` | `push`), driven by `ensure_cert`/`cert_refresh`
+  on install, a **daily systemd timer**, and a **path unit** that redeploys when the
+  files change. State lives in `/etc/alerts/config/cert.env`. `cert self-signed`,
+  `cert import`, and `cert acme` now set the matching mode; ACME installs into the
+  custom dir and renews via `cert refresh`.
+- **Replaced the simple push inbox (3.19.0) with a wire-compatible push receiver.**
+  The old root-only drop-dir + `cert deploy` is gone; pushes now use the hardened
+  `--cert-receive` protocol below (no root needed by the deployer).
+- **Replaced `cert pull` with a hardened `fetch` mode** — dedicated ed25519 key
+  (`cert fetch-key`) + pinned known-hosts, `scp` from `CERT_FETCH_SOURCE` into
+  `certs-fetched`, auto-refreshed by the timer. (`cert pull` is removed.)
+
+### Added
+- **Wire-compatible certificate PUSH** (`cert push-setup`, `--cert-receive`),
+  interoperable with the docker-dashboard / `install_wildcard_cert_api.sh` deploy
+  pattern: a central manager pushes with the **same invocation it already uses** —
+  `cat fullchain.pem privkey.pem | ssh -i KEY ddcertpush@host` — against a restricted
+  system user whose key forces `sudo -n <bin> --cert-receive` (with `restrict`,
+  optional `from=`, and a one-command sudoers rule). The receiver reads a bounded
+  stdin (30 s timeout, 64 KiB cap), splits the PEM bundle, validates key-match and
+  expiry, stores atomically, reloads, and prints the machine-readable status line
+  `DD-CERT-RECEIVE OK changed|unchanged sha256=… notafter=… live=yes|no` /
+  `DD-CERT-RECEIVE FAIL <reason>`. So this box is just one more `install_docker_cert`
+  target line in the manager — no new manager code.
+- **`cert mode`, `cert fetch`, `cert fetch-key`, `cert push-setup`, `cert refresh`**
+  CLI subcommands; the web GUI's **Certificates** tab gains mode display, a Fetch
+  card (set source + fetch-key reveal), and a Push-receiver card (paste the
+  deployer's key to set it up; shows the exact push command).
+- `openssh-client` added to install prerequisites (for `ssh`/`scp`/`ssh-keygen`).
+
 ## [3.19.0] - 2026-12-02
 ### Added
 - **Certificate PUSH deploy** (`cert deploy` / menu option `d` / web GUI button) —
