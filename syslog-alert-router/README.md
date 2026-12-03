@@ -458,6 +458,47 @@ restarts the GUI, so the page reconnects after a few seconds.
 > trust whatever is installed — distribute your CA or the self-signed `cert.pem`
 > accordingly, or use an ACME/CA-signed cert so existing trust stores just work.
 
+## Running in Docker
+
+`syslog-alert-router-docker.sh` is a self-contained installer (nothing else to
+download) that runs the **exact same** `syslog-alert-router.sh` inside an
+**all-in-one container** — Ubuntu 24.04 with syslog-ng, Postfix, the Python
+pipeline and the web GUI, supervised by `supervisord`. It uses **host networking**,
+so UDP/TCP **514**, TLS **6514** and SMTP **25** bind directly and every sender's
+real source IP is preserved (your `host`/`program` rules keep working — bridged port
+publishing would hide senders behind the Docker gateway).
+
+```bash
+chmod +x syslog-alert-router-docker.sh
+sudo ./syslog-alert-router-docker.sh install      # installs Docker if needed, builds the image, starts the container
+sudo ./syslog-alert-router-docker.sh relays       # these open the app's own menus INSIDE the container
+sudo ./syslog-alert-router-docker.sh rules
+sudo ./syslog-alert-router-docker.sh cert
+sudo ./syslog-alert-router-docker.sh webui
+```
+
+Run it with no arguments for the menu. Other verbs: `upgrade` (rebuild to the current
+version), `start` / `stop` / `restart`, `logs` (follow), `shell`, `status`, and
+`uninstall` (add `--purge` to also delete the data volumes).
+
+State persists in named volumes — `/etc/alerts` (config, secrets, TLS, templates),
+`/var/lib/alerts` (dedup DB), `/var/log/alerts`, `/logs` (the received-syslog archive),
+and `/var/backups/alerts`. To keep the archive on a specific host path instead of a
+volume, set `ALERT_ARCHIVE_HOSTDIR=/path` before `install`.
+
+**Staying in sync:** the container isn't a fork — the installer embeds this build's
+`syslog-alert-router.sh`, and `build.sh` re-embeds it (and the version) on every
+build. So a change to the app ships to both the bare-metal script and the container
+from one source; `upgrade` rebuilds the image from the embedded copy.
+
+**Certificates in the container:** all modes work. The systemd cert timer/path unit is
+replaced by the container's internal scheduler; the **push** receiver's `ddcertpush`
+user and forced command live inside the container, so point your cert manager's push at
+the container host (host networking means the SSH/relevant ports are the host's).
+
+> The image build pulls Ubuntu packages, so the **first `install` needs internet**
+> on the Docker host. After that the container runs offline.
+
 ## Command-line interface (for scripting)
 
 The menu is the primary interface, but every action has a subcommand:
