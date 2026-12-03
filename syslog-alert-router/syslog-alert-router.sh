@@ -31,7 +31,7 @@
 #   /etc/cron.d/alert-sweeper
 #
 set -euo pipefail
-VERSION="3.26.0"
+VERSION="3.26.1"
 
 ORIG_ARGV=("$@")
 SELF="$(readlink -f "$0" 2>/dev/null || echo "$0")"
@@ -983,7 +983,7 @@ try:
 except ImportError:  # surfaced with a clear message by callers
     yaml = None
 
-__version__ = "3.26.0"
+__version__ = "3.26.1"
 
 CONFIG_DIR = os.environ.get("ALERT_CONFIG_DIR", "/etc/alerts/config")
 TEMPLATE_DIR = os.environ.get("ALERT_TEMPLATE_DIR", "/etc/alerts/templates")
@@ -2426,7 +2426,7 @@ try:
 except ImportError:
     yaml = None
 
-__version__ = "3.26.0"
+__version__ = "3.26.1"
 
 CONFIG_DIR = os.environ.get("ALERT_CONFIG_DIR", "/etc/alerts/config")
 SECRETS_DIR = os.environ.get("ALERT_SECRETS_DIR", "/etc/alerts/secrets")
@@ -5676,38 +5676,61 @@ _compose() { docker compose -f "$COMPOSE_FILE" -p "$DOCKER_PROJECT" "$@"; }
 _docker_need() { [ -f "$COMPOSE_FILE" ] || die "not installed yet -- run: $0 docker install"; }
 _docker_running() { [ "$(docker inspect -f '{{.State.Running}}' "$DOCKER_CTR" 2>/dev/null)" = true ]; }
 
-# Install Docker Engine + compose plugin the standard way (docker-ce), add the
-# invoking user to the docker group.
+_docker_start_daemon() {
+  command -v systemctl >/dev/null 2>&1 && systemctl enable --now docker >/dev/null 2>&1 || true
+  command -v service >/dev/null 2>&1 && service docker start >/dev/null 2>&1 || true
+  local i=0; while [ "$i" -lt 10 ] && ! docker info >/dev/null 2>&1; do sleep 1; i=$((i + 1)); done
+  docker info >/dev/null 2>&1
+}
+
+_docker_install_ce() {
+  info "Installing Docker Engine (docker-ce) from the official repository..."
+  # Remove any conflicting/partial packages first (Docker's own guidance).
+  apt-get remove -y docker.io docker-doc docker-compose docker-compose-v2 podman-docker containerd runc >/dev/null 2>&1 || true
+  apt-get update
+  apt-get install -y ca-certificates curl gnupg lsb-release openssl
+  install -m 0755 -d /etc/apt/keyrings
+  curl -fsSL https://download.docker.com/linux/ubuntu/gpg | gpg --dearmor -o /etc/apt/keyrings/docker.gpg
+  chmod a+r /etc/apt/keyrings/docker.gpg
+  echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.gpg] https://download.docker.com/linux/ubuntu $(lsb_release -cs) stable" >/etc/apt/sources.list.d/docker.list
+  apt-get update
+  apt-get install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
+  info "Docker Engine installed."
+}
+
+# Ensure Docker actually WORKS (daemon reachable) -- not merely that a `docker`
+# binary is on PATH. Installs docker-ce if needed, starts the daemon, ensures the
+# compose plugin, and adds the invoking user to the docker group.
 docker_install_engine() {
-  # 1) Docker Engine
-  if command -v docker >/dev/null 2>&1; then
-    info "Docker present: $(docker --version 2>/dev/null | sed 's/Docker version //')"
+  if docker info >/dev/null 2>&1; then
+    info "Docker present and running: $(docker --version 2>/dev/null | sed 's/Docker version //')"
   else
     need_root
-    info "Installing Docker Engine + compose plugin (docker-ce)..."
-    apt-get update
-    apt-get install -y ca-certificates curl gnupg lsb-release openssl
-    install -m 0755 -d /etc/apt/keyrings
-    curl -fsSL https://download.docker.com/linux/ubuntu/gpg | gpg --dearmor -o /etc/apt/keyrings/docker.gpg
-    chmod a+r /etc/apt/keyrings/docker.gpg
-    echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.gpg] https://download.docker.com/linux/ubuntu $(lsb_release -cs) stable" >/etc/apt/sources.list.d/docker.list
-    apt-get update
-    apt-get install -y docker-ce docker-ce-cli containerd.io docker-compose-plugin
-    systemctl enable --now docker >/dev/null 2>&1 || true
-    info "Docker installed."
+    # A docker binary may exist but the daemon be stopped -- try starting it first.
+    if command -v dockerd >/dev/null 2>&1 || command -v docker >/dev/null 2>&1; then
+      info "A docker binary is present but not responding; trying to start the daemon..."
+      _docker_start_daemon || true
+    fi
+    # Still not working -> run the real install, then start it.
+    if ! docker info >/dev/null 2>&1; then
+      _docker_install_ce
+      _docker_start_daemon || true
+    fi
+    docker info >/dev/null 2>&1 || die "Docker was installed but the daemon won't start. Check: systemctl status docker ; journalctl -xeu docker"
+    info "Docker ready: $(docker --version 2>/dev/null | sed 's/Docker version //')"
   fi
-  # 2) Compose plugin -- may be missing when Docker came from docker.io (Ubuntu).
+  # Compose plugin -- may be missing (e.g. Docker came from docker.io).
   if ! docker compose version >/dev/null 2>&1; then
     need_root
     info "Installing the Docker Compose plugin..."
     apt-get update || true
-    apt-get install -y docker-compose-v2 >/dev/null 2>&1 \
-      || apt-get install -y docker-compose-plugin >/dev/null 2>&1 \
-      || die "could not install a 'docker compose' plugin (tried docker-compose-v2 and docker-compose-plugin); install one and re-run."
+    apt-get install -y docker-compose-plugin >/dev/null 2>&1 \
+      || apt-get install -y docker-compose-v2 >/dev/null 2>&1 \
+      || die "could not install a 'docker compose' plugin; install one and re-run."
     docker compose version >/dev/null 2>&1 || die "docker compose still not available after install."
     info "Compose plugin installed: $(docker compose version 2>/dev/null | head -1)"
   fi
-  # 3) docker group for the invoking user (create the group + add them if not already in it)
+  # docker group for the invoking user (create the group + add them if not already in it)
   getent group docker >/dev/null 2>&1 || groupadd docker 2>/dev/null || true
   local ru="${SUDO_USER:-}"
   if [ -n "$ru" ] && [ "$ru" != root ] && id "$ru" >/dev/null 2>&1; then
@@ -5717,7 +5740,7 @@ docker_install_engine() {
       usermod -aG docker "$ru" 2>/dev/null && warn "added $ru to the docker group (log out/in to use docker without sudo)"
     fi
   fi
-  _docker_up || die "Docker daemon not reachable (is it running?)."
+  docker info >/dev/null 2>&1 || die "Docker daemon still not reachable. Start it with: sudo systemctl start docker  (or 'sudo service docker start'), then re-run."
 }
 
 docker_uninstall_engine() {
