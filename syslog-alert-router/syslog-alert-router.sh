@@ -31,7 +31,7 @@
 #   /etc/cron.d/alert-sweeper
 #
 set -euo pipefail
-VERSION="3.26.4"
+VERSION="3.26.5"
 
 ORIG_ARGV=("$@")
 SELF="$(readlink -f "$0" 2>/dev/null || echo "$0")"
@@ -983,7 +983,7 @@ try:
 except ImportError:  # surfaced with a clear message by callers
     yaml = None
 
-__version__ = "3.26.4"
+__version__ = "3.26.5"
 
 CONFIG_DIR = os.environ.get("ALERT_CONFIG_DIR", "/etc/alerts/config")
 TEMPLATE_DIR = os.environ.get("ALERT_TEMPLATE_DIR", "/etc/alerts/templates")
@@ -2426,7 +2426,7 @@ try:
 except ImportError:
     yaml = None
 
-__version__ = "3.26.4"
+__version__ = "3.26.5"
 
 CONFIG_DIR = os.environ.get("ALERT_CONFIG_DIR", "/etc/alerts/config")
 SECRETS_DIR = os.environ.get("ALERT_SECRETS_DIR", "/etc/alerts/secrets")
@@ -4852,7 +4852,16 @@ configure_postfix() {
     fi
     info "Postfix smarthost -> [$host]:$port (tls $sec${user:+, auth $user})."
   fi
-  if command -v systemctl >/dev/null 2>&1; then
+  if in_container; then
+    # supervisord owns the postfix process in the container. Never start a
+    # second, daemonized master here: it would grab the queue/pid and :25, and
+    # supervisord's own "postfix start-fg" would then die with "already running"
+    # (exit 1) in a permanent crash loop. Only reload if it's already supervised
+    # (e.g. a live relay change from the GUI); otherwise leave it for supervisord.
+    if postfix status >/dev/null 2>&1; then
+      postfix reload >/dev/null 2>&1 || true
+    fi
+  elif command -v systemctl >/dev/null 2>&1; then
     systemctl enable postfix >/dev/null 2>&1 || true
     systemctl restart postfix || warn "postfix restart failed; check: journalctl -xeu postfix"
   else
