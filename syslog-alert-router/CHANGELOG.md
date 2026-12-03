@@ -4,6 +4,15 @@ All notable changes to `syslog-alert-router.sh` are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [3.22.1] - 2026-12-02
+### Fixed
+- **CLI private-key paste could hang.** The key reader had no idle timeout and only
+  ended when it recognized the `-----END …PRIVATE KEY-----` line, so a terminal that
+  decorates the paste (e.g. bracketed-paste escape bytes on that line) left it waiting
+  for Ctrl-D. The key now uses the same **3 s idle-timeout** reader as the certificate
+  (with the END-line early break kept as an optimization), so it always finishes a few
+  seconds after the paste.
+
 ## [3.22.0] - 2026-12-02
 ### Changed
 - **CLI certificate paste is now hidden and auto-completing** (menu option `t`),
