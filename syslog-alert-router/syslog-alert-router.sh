@@ -31,7 +31,7 @@
 #   /etc/cron.d/alert-sweeper
 #
 set -euo pipefail
-VERSION="3.26.1"
+VERSION="3.26.2"
 
 ORIG_ARGV=("$@")
 SELF="$(readlink -f "$0" 2>/dev/null || echo "$0")"
@@ -983,7 +983,7 @@ try:
 except ImportError:  # surfaced with a clear message by callers
     yaml = None
 
-__version__ = "3.26.1"
+__version__ = "3.26.2"
 
 CONFIG_DIR = os.environ.get("ALERT_CONFIG_DIR", "/etc/alerts/config")
 TEMPLATE_DIR = os.environ.get("ALERT_TEMPLATE_DIR", "/etc/alerts/templates")
@@ -2426,7 +2426,7 @@ try:
 except ImportError:
     yaml = None
 
-__version__ = "3.26.1"
+__version__ = "3.26.2"
 
 CONFIG_DIR = os.environ.get("ALERT_CONFIG_DIR", "/etc/alerts/config")
 SECRETS_DIR = os.environ.get("ALERT_SECRETS_DIR", "/etc/alerts/secrets")
@@ -5864,7 +5864,13 @@ EOF
     status)
       if [ -f "$COMPOSE_FILE" ]; then
         _compose ps 2>/dev/null || true
-        _docker_running && docker exec "$DOCKER_CTR" syslog-alert-router status || true
+        if _docker_running; then
+          docker exec "$DOCKER_CTR" syslog-alert-router status || true
+          echo "  -- supervised processes --"
+          docker exec "$DOCKER_CTR" supervisorctl status 2>/dev/null | sed 's/^/  /' || true
+          echo "  -- listeners (host network; no PORTS shown in 'docker ps' is normal) --"
+          docker exec "$DOCKER_CTR" sh -c "ss -tulnH 2>/dev/null | awk '{print \$5}' | grep -oE '[0-9]+\$' | sort -un | awk '/^(514|6514|25|465|587|8750)\$/{print \"  listening on \"\$1}'" 2>/dev/null || true
+        fi
       else info "not installed (run: $0 docker install)"; fi;;
     uninstall)
       _docker_need
