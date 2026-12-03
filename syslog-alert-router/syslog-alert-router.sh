@@ -31,7 +31,7 @@
 #   /etc/cron.d/alert-sweeper
 #
 set -euo pipefail
-VERSION="3.23.0"
+VERSION="3.24.0"
 
 ORIG_ARGV=("$@")
 SELF="$(readlink -f "$0" 2>/dev/null || echo "$0")"
@@ -74,6 +74,13 @@ LOGMAINT_CRON="${LOGMAINT_CRON:-/etc/cron.d/alert-logmaint}"
 BACKUP_DIR="${BACKUP_DIR:-/var/backups/alerts}"
 SUPERVISORD_CONF="${SUPERVISORD_CONF:-/etc/supervisor/conf.d/alert-router.conf}"
 CONTAINER_INTERVAL="${CONTAINER_INTERVAL:-300}"   # seconds between in-container sweep/cert passes
+# Host-side Docker manager (`docker` subcommand). The image COPYs THIS script in.
+DOCKER_IMAGE="${ALERT_IMAGE:-syslog-alert-router}"
+DOCKER_CTR="${ALERT_CONTAINER_NAME:-syslog-alert-router}"
+DOCKER_BUILD_DIR="${ALERT_BUILD_DIR:-/opt/syslog-alert-router}"
+DV_ETC="${ALERT_VOL_ETC:-alertrtr_etc}"; DV_DB="${ALERT_VOL_DB:-alertrtr_db}"
+DV_LOG="${ALERT_VOL_LOG:-alertrtr_log}"; DV_ARCHIVE="${ALERT_VOL_ARCHIVE:-alertrtr_archive}"
+DV_BACKUP="${ALERT_VOL_BACKUP:-alertrtr_backup}"
 MAILLOG="${MAILLOG:-/var/log/mail.log}"
 INSTALL_DEPS="${INSTALL_DEPS:-0}"
 RELAY="${RELAY:-}"            # relay NAME for 'mailtest --relay NAME'
@@ -979,7 +986,7 @@ try:
 except ImportError:  # surfaced with a clear message by callers
     yaml = None
 
-__version__ = "3.23.0"
+__version__ = "3.24.0"
 
 CONFIG_DIR = os.environ.get("ALERT_CONFIG_DIR", "/etc/alerts/config")
 TEMPLATE_DIR = os.environ.get("ALERT_TEMPLATE_DIR", "/etc/alerts/templates")
@@ -2422,7 +2429,7 @@ try:
 except ImportError:
     yaml = None
 
-__version__ = "3.23.0"
+__version__ = "3.24.0"
 
 CONFIG_DIR = os.environ.get("ALERT_CONFIG_DIR", "/etc/alerts/config")
 SECRETS_DIR = os.environ.get("ALERT_SECRETS_DIR", "/etc/alerts/secrets")
@@ -5658,6 +5665,138 @@ cmd_container() {
   exec supervisord -n
 }
 
+# ---- host-side Docker manager ----------------------------------------------
+# One file: `docker install` builds an all-in-one image that COPYs THIS script in
+# and runs it (the `container` entrypoint) under supervisord on the host network.
+# Because the image contains the exact script you ran, there is nothing to keep in
+# sync -- no second artifact, no embedded copy.
+_docker_up() { command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; }
+_docker_need_ctr() { docker inspect "$DOCKER_CTR" >/dev/null 2>&1 || die "No '$DOCKER_CTR' container yet -- run: $0 docker install"; }
+_docker_running() { [ "$(docker inspect -f '{{.State.Running}}' "$DOCKER_CTR" 2>/dev/null)" = true ]; }
+
+docker_install_engine() {
+  _docker_up && { info "Docker present: $(docker --version 2>/dev/null | sed 's/Docker version //')"; return 0; }
+  need_root
+  info "Installing Docker Engine..."
+  if command -v apt-get >/dev/null 2>&1; then
+    DEBIAN_FRONTEND=noninteractive apt-get update -qq || true
+    DEBIAN_FRONTEND=noninteractive apt-get install -y ca-certificates curl gnupg >/dev/null 2>&1 || true
+    if ! DEBIAN_FRONTEND=noninteractive apt-get install -y docker.io >/dev/null 2>&1; then
+      install -m 0755 -d /etc/apt/keyrings
+      curl -fsSL https://download.docker.com/linux/ubuntu/gpg | gpg --dearmor -o /etc/apt/keyrings/docker.gpg
+      chmod a+r /etc/apt/keyrings/docker.gpg
+      . /etc/os-release
+      echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.gpg] https://download.docker.com/linux/ubuntu ${VERSION_CODENAME} stable" >/etc/apt/sources.list.d/docker.list
+      DEBIAN_FRONTEND=noninteractive apt-get update -qq
+      DEBIAN_FRONTEND=noninteractive apt-get install -y docker-ce docker-ce-cli containerd.io >/dev/null
+    fi
+    command -v systemctl >/dev/null 2>&1 && systemctl enable --now docker >/dev/null 2>&1 || true
+  else die "Install Docker manually, then re-run."; fi
+  _docker_up || die "Docker still not reachable (is the daemon running?)."
+  info "Docker installed."
+}
+
+docker_build_image() {
+  docker_install_engine
+  [ -f "$SELF" ] || die "cannot locate this script on disk to build from ($SELF)"
+  mkdir -p "$DOCKER_BUILD_DIR"
+  cp -f "$SELF" "$DOCKER_BUILD_DIR/syslog-alert-router"; chmod 0755 "$DOCKER_BUILD_DIR/syslog-alert-router"
+  atomic_write "$DOCKER_BUILD_DIR/Dockerfile" 0644 <<'DOCKERFILE'
+FROM ubuntu:24.04
+ENV DEBIAN_FRONTEND=noninteractive ALERT_CONTAINER=1
+# Postfix must not prompt; the app configures main.cf at first run.
+RUN echo "postfix postfix/main_mailer_type select No configuration" | debconf-set-selections \
+ && apt-get update \
+ && apt-get install -y --no-install-recommends \
+      syslog-ng-core python3 python3-yaml openssl openssh-client sudo \
+      postfix supervisor tini ca-certificates tzdata procps iproute2 cron \
+ && apt-get install -y --no-install-recommends python3-apprise || true \
+ && rm -rf /var/lib/apt/lists/*
+COPY syslog-alert-router /usr/local/sbin/syslog-alert-router
+RUN chmod 0755 /usr/local/sbin/syslog-alert-router && mkdir -p /var/lib/syslog-ng /var/spool/postfix
+ENTRYPOINT ["/usr/bin/tini","--","/usr/local/sbin/syslog-alert-router","container"]
+DOCKERFILE
+  info "Building $DOCKER_IMAGE:$VERSION (pulls Ubuntu packages; first build needs internet)"
+  docker build -t "$DOCKER_IMAGE:$VERSION" -t "$DOCKER_IMAGE:latest" "$DOCKER_BUILD_DIR" || die "docker build failed"
+  info "Built $DOCKER_IMAGE:$VERSION"
+}
+
+_docker_archive_mount() {
+  if [ -n "${ALERT_ARCHIVE_HOSTDIR:-}" ]; then mkdir -p "$ALERT_ARCHIVE_HOSTDIR"; printf '%s:/logs' "$ALERT_ARCHIVE_HOSTDIR"
+  else docker volume inspect "$DV_ARCHIVE" >/dev/null 2>&1 || docker volume create "$DV_ARCHIVE" >/dev/null; printf '%s:/logs' "$DV_ARCHIVE"; fi
+}
+
+docker_run_container() {
+  local v am; am="$(_docker_archive_mount)"
+  for v in "$DV_ETC" "$DV_DB" "$DV_LOG" "$DV_BACKUP"; do docker volume inspect "$v" >/dev/null 2>&1 || docker volume create "$v" >/dev/null; done
+  info "Starting container $DOCKER_CTR (host network)"
+  docker rm -f "$DOCKER_CTR" >/dev/null 2>&1 || true
+  docker run -d --name "$DOCKER_CTR" --network host --restart unless-stopped --cap-add NET_BIND_SERVICE \
+    -e ALERT_CONTAINER=1 \
+    -v "$DV_ETC:/etc/alerts" -v "$DV_DB:/var/lib/alerts" -v "$DV_LOG:/var/log/alerts" \
+    -v "$DV_BACKUP:/var/backups/alerts" -v "$am" \
+    "$DOCKER_IMAGE:$VERSION" >/dev/null || die "docker run failed"
+  info "Container started. Follow logs: $0 docker logs"
+}
+
+cmd_docker() {
+  in_container && die "you're inside the container already; 'docker' is a host-side command."
+  local sub="${1:-}"; [ $# -gt 0 ] && shift || true
+  case "$sub" in
+    install)
+      docker_build_image; docker_run_container
+      _docker_running && docker exec "$DOCKER_CTR" syslog-alert-router status 2>/dev/null || true
+      cat <<EOF
+
+Next (these open the app's own menus INSIDE the container):
+  $0 docker relays | rules | cert | webui
+Point your gear at this host: syslog UDP/TCP 514, TLS 6514; mail -> :25.
+EOF
+      ;;
+    upgrade|update) docker_build_image; docker_run_container; info "Upgraded to $VERSION and restarted.";;
+    start)   _docker_need_ctr; docker start "$DOCKER_CTR" >/dev/null && info "started";;
+    stop)    _docker_need_ctr; docker stop "$DOCKER_CTR" >/dev/null && info "stopped";;
+    restart) _docker_need_ctr; docker restart "$DOCKER_CTR" >/dev/null && info "restarted";;
+    logs)    _docker_need_ctr; docker logs -f --tail 200 "$DOCKER_CTR";;
+    shell|sh|bash) _docker_need_ctr; docker exec -it "$DOCKER_CTR" bash;;
+    status)
+      if docker inspect "$DOCKER_CTR" >/dev/null 2>&1; then
+        printf 'container: %s  image: %s  state: %s\n' "$DOCKER_CTR" \
+          "$(docker inspect -f '{{.Config.Image}}' "$DOCKER_CTR" 2>/dev/null)" \
+          "$(docker inspect -f '{{.State.Status}}' "$DOCKER_CTR" 2>/dev/null)"
+        _docker_running && docker exec "$DOCKER_CTR" syslog-alert-router status || true
+      else info "not installed (run: $0 docker install)"; fi;;
+    uninstall)
+      _docker_need_ctr
+      local purge=""; [ "${1:-}" = "--purge" ] && purge=1
+      docker rm -f "$DOCKER_CTR" >/dev/null 2>&1 || true
+      if [ -n "$purge" ]; then docker volume rm "$DV_ETC" "$DV_DB" "$DV_LOG" "$DV_BACKUP" "$DV_ARCHIVE" >/dev/null 2>&1 || true; info "container + data volumes removed"
+      else info "container removed; data volumes kept ($DV_ETC $DV_DB $DV_LOG $DV_ARCHIVE $DV_BACKUP)"; fi;;
+    ""|help|-h|--help)
+      cat <<EOF
+usage: $0 docker {install|upgrade|start|stop|restart|logs|shell|status|uninstall [--purge]}
+       $0 docker <app-cmd> [args]   run an app command inside the container (relays, rules, cert, webui, ...)
+EOF
+      ;;
+    *)  # pass any other verb straight through to the app inside the container
+      _docker_need_ctr; _docker_running || die "container '$DOCKER_CTR' is not running (start it first)."
+      docker exec -it "$DOCKER_CTR" syslog-alert-router "$sub" "$@";;
+  esac
+}
+
+_menu_docker() {
+  if in_container; then warn "already inside the container."; return 0; fi
+  cmd_docker status 2>/dev/null || true
+  echo "  1) install / build + run   2) upgrade (rebuild)   3) start   4) stop   5) restart"
+  echo "  6) logs (follow)           7) shell               8) uninstall   q) back"
+  printf 'choose> '; read -r c
+  case "$c" in
+    1) cmd_docker install;; 2) cmd_docker upgrade;; 3) cmd_docker start;;
+    4) cmd_docker stop;; 5) cmd_docker restart;; 6) cmd_docker logs;;
+    7) cmd_docker shell;; 8) cmd_docker uninstall;; *) :;;
+  esac
+}
+
 cmd_menu() {
   local B NC c
   if [ -t 1 ]; then B=$'\033[1m'; NC=$'\033[0m'; else B=""; NC=""; fi
@@ -5673,7 +5812,7 @@ cmd_menu() {
     printf '   7) Regenerate config + reload    6) Validate configuration\n'
     printf '   4) Send a test email             5) Dry-run a rule (sample line)   t) Run sweep now\n'
     printf '  %sMaintenance%s\n' "$B" "$NC"
-    printf '   b) Back up config   r) Restore config   u) Uninstall...   0) Quit\n\n'
+    printf '   b) Back up config   r) Restore config   d) Run in Docker   u) Uninstall...   0) Quit\n\n'
     printf '  Choice: '; read -r c || break
     case "$c" in
       0|q|Q|"") echo "Bye."; break;;
@@ -5698,6 +5837,7 @@ _menu_dispatch() {
     10|t|T) cmd_sweep || true; _pause;;
     b|B) _menu_backup || true; _pause;;
     r|R) _menu_restore || true; _pause;;
+    d|D) _menu_docker || true; _pause;;
     c|C) _menu_cert || true; _pause;;
     w|W) cmd_webui config || true; _pause;;
     u|U) _menu_uninstall || true;;
@@ -6137,6 +6277,7 @@ main() {
     backup)                cmd_backup "$@";;
     restore)               cmd_restore "$@";;
     cert|certs|tls)        cmd_cert "$@";;
+    docker)                cmd_docker "$@";;      # host-side: build/run the all-in-one container
     container)             cmd_container;;        # image entrypoint (PID 1)
     container-cron)        cmd_container_cron;;   # in-container scheduler loop
     --cert-receive)        cert_receive;;   # forced-command entry for pushed certs
