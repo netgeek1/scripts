@@ -498,6 +498,12 @@ Management verbs: `docker upgrade` (rebuild to the current version), `docker sta
 `stop` / `restart`, `docker logs` (follow), `docker shell`, `docker status`, and
 `docker uninstall`. The interactive menu's **d) Run in Docker** opens the same actions.
 
+Because it uses `network_mode: host`, `docker ps` shows an **empty PORTS column** — that's
+normal for host networking (the container shares the host's network stack, so there are no
+port mappings to list); the listeners bind directly on the host (check with
+`sudo ss -tulnp | grep -E ':(514|6514|25)\b'`). `docker status` also reports
+`supervisorctl` process states and which ports are actually listening inside the container.
+
 `docker uninstall` removes the container, the image (so every package baked into it is
 gone) and the build dir; add `--purge` to also delete the data volumes. When ours was
 the **only container on the host**, it also uninstalls Docker Engine itself (purges the
