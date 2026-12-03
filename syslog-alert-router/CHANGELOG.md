@@ -4,6 +4,17 @@ All notable changes to `syslog-alert-router.sh` are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [3.26.1] - 2026-12-02
+### Fixed
+- **`docker install` skipped the real install when a stray/non-working `docker` binary
+  was on PATH**, then died with "Docker daemon not reachable." It now decides based on
+  whether Docker actually *works* (`docker info`), not merely whether a binary exists:
+  if Docker isn't working it tries to start an already-installed daemon, and if that
+  fails it runs the full `docker-ce` install (removing conflicting `docker.io`/`runc`/
+  `containerd` packages per Docker's guidance), starts the daemon, and waits for it —
+  only failing if the daemon genuinely won't come up, with the diagnostic commands to
+  run. The Compose plugin and docker-group steps then proceed as before.
+
 ## [3.26.0] - 2026-12-02
 ### Changed
 - **Docker is now its own top-level menu section, and the menu adapts when
