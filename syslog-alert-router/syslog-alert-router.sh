@@ -31,7 +31,7 @@
 #   /etc/cron.d/alert-sweeper
 #
 set -euo pipefail
-VERSION="3.19.0"
+VERSION="3.20.0"
 
 ORIG_ARGV=("$@")
 SELF="$(readlink -f "$0" 2>/dev/null || echo "$0")"
@@ -54,7 +54,14 @@ SYSLOGNG_CONF="${SYSLOGNG_CONF:-/etc/syslog-ng/syslog-ng.conf}"
 CONFD="${CONFD:-/etc/syslog-ng/conf.d}"
 FRAGMENT="${FRAGMENT:-$CONFD/10-alert-router.conf}"
 TLSDIR="${TLSDIR:-/etc/alerts/tls}"
-CERT_INBOX="${CERT_INBOX:-$TLSDIR/incoming}"   # push target: remote managers drop certs here
+# Certificate subsystem (CERT_MODE: selfsigned|custom|fetch|push).
+PUSH_DIR="${PUSH_DIR:-$TLSDIR/certs-pushed}"      # push mode: cert_receive stores here
+FETCH_DIR="${FETCH_DIR:-$TLSDIR/certs-fetched}"   # fetch mode: scp pulls here
+CUSTOM_DIR="${CUSTOM_DIR:-$TLSDIR/certs-custom}"  # custom/import + acme land here
+CERT_STATE="${CERT_STATE:-$CFGDIR/cert.env}"      # persisted mode + settings
+FETCH_KEY="${FETCH_KEY:-$SECRETS/certfetch_ed25519}"
+FETCH_KNOWN_HOSTS="${FETCH_KNOWN_HOSTS:-$SECRETS/certfetch_known_hosts}"
+PUSH_MAX_BYTES="${PUSH_MAX_BYTES:-65536}"
 ARCHIVE_DIR="${ARCHIVE_DIR:-/logs}"
 CRON="${CRON:-/etc/cron.d/alert-sweeper}"
 WEBUI="${WEBUI:-/usr/local/bin/alert-webui.py}"
@@ -137,42 +144,55 @@ syslogng_version() {
     | sed -n 's/.*syslog-ng \([0-9]\{1,\}\.[0-9]\{1,\}\).*/\1/p' | head -n1
 }
 
-# Self-signed cert for the TLS (6514) listener if none exists. Replace with a
-# CA-signed pair by dropping cert.pem/key.pem into $TLSDIR (key mode 0600).
-ensure_tls_cert() {
-  # Push-deploy inbox: a known, root-only drop point so a remote cert manager can
-  # scp a new cert/key in and then trigger `cert deploy` (see Certificate mgmt).
-  mkdir -p "$CERT_INBOX"; chmod 0700 "$CERT_INBOX" 2>/dev/null || true
-  [ -s "$TLSDIR/cert.pem" ] && [ -s "$TLSDIR/key.pem" ] && return 0
-  if ! command -v openssl >/dev/null 2>&1; then
-    warn "openssl missing; TLS listener will not start until $TLSDIR/{cert,key}.pem exist."
-    return 1
-  fi
-  mkdir -p "$TLSDIR"; chmod 0700 "$TLSDIR"
-  local cn; cn="$(hostname -f 2>/dev/null || hostname || echo syslog)"
-  info "Generating self-signed TLS cert for the 6514 listener (CN=$cn, 10y)"
-  if openssl req -x509 -newkey rsa:2048 -nodes -days 3650 \
-       -keyout "$TLSDIR/key.pem" -out "$TLSDIR/cert.pem" -subj "/CN=$cn" >/dev/null 2>&1; then
-    chmod 0600 "$TLSDIR/key.pem"; chmod 0644 "$TLSDIR/cert.pem"
-  else
-    warn "openssl cert generation failed; TLS listener will not start."
-    return 1
-  fi
-}
+# =============================================================================
+# Certificate management.  One keypair ($TLSDIR/{cert,key}.pem) secures BOTH the
+# syslog TLS listener (6514) and the web GUI HTTPS.  A persisted CERT_MODE
+# (selfsigned|custom|fetch|push) drives ensure_cert/cert_refresh, run on install,
+# by a daily timer, and by a path unit that watches the deployed files.
+#
+# PUSH is wire-compatible with the docker-dashboard --cert-receive protocol, so a
+# central cert manager pushes with the same invocation it already uses:
+#   cat fullchain.pem privkey.pem | ssh -i KEY ddcertpush@host
+# The push user's key forces "sudo -n <bin> --cert-receive"; the receiver prints
+#   DD-CERT-RECEIVE OK changed|unchanged sha256=<FP> notafter=<DATE> live=yes|no
+#   DD-CERT-RECEIVE FAIL <reason>
+# =============================================================================
 
-# =============================================================================
-# certificate management (manual import / pull / ACME / self-signed)
-# Manages $TLSDIR/{cert,key}.pem used by BOTH the syslog TLS listener (6514)
-# and the web GUI HTTPS.
-# =============================================================================
+# ---- persisted state ---------------------------------------------------------
+cert_state_load() {
+  CERT_MODE=selfsigned; CERT_CN=""; CERT_SANS=""; CERT_DAYS=3650; CERT_LAST_SANS=""
+  CERT_FETCH_SOURCE=""; CERT_FETCH_CERT="fullchain.pem"; CERT_FETCH_KEY="privkey.pem"
+  CERT_PUSH_USER="ddcertpush"; CERT_PUSH_FROM=""
+  if [ -f "$CERT_STATE" ]; then . "$CERT_STATE"; fi
+  return 0
+}
+_cq() { printf "%s" "$1" | sed "s/'/'\\\\''/g"; }   # single-quote-escape for the state file
+cert_state_save() {
+  mkdir -p "$CFGDIR"
+  atomic_write "$CERT_STATE" 0600 <<EOF
+# syslog-alert-router certificate state -- edit with: $MAIN_SBIN cert mode ...
+CERT_MODE='$(_cq "$CERT_MODE")'
+CERT_CN='$(_cq "$CERT_CN")'
+CERT_SANS='$(_cq "$CERT_SANS")'
+CERT_DAYS='$(_cq "$CERT_DAYS")'
+CERT_LAST_SANS='$(_cq "$CERT_LAST_SANS")'
+CERT_FETCH_SOURCE='$(_cq "$CERT_FETCH_SOURCE")'
+CERT_FETCH_CERT='$(_cq "$CERT_FETCH_CERT")'
+CERT_FETCH_KEY='$(_cq "$CERT_FETCH_KEY")'
+CERT_PUSH_USER='$(_cq "$CERT_PUSH_USER")'
+CERT_PUSH_FROM='$(_cq "$CERT_PUSH_FROM")'
+EOF
+}
+cert_state_init() { [ -f "$CERT_STATE" ] || { cert_state_load; cert_state_save; }; }
+
+# ---- services / liveness -----------------------------------------------------
 cert_reload() {
   info "Reloading services to pick up the certificate..."
   reload_syslogng || warn "syslog-ng reload failed; check: journalctl -xeu syslog-ng"
   if command -v systemctl >/dev/null 2>&1; then
     # Restart the web GUI OUT OF BAND: a cert change triggered from the GUI runs
     # inside the alert-webui cgroup, so an immediate restart would kill the
-    # request before its HTTP response flushes. systemd-run schedules the restart
-    # a couple of seconds later in its own transient unit, which survives.
+    # request before its HTTP response flushes.  systemd-run defers it.
     if command -v systemd-run >/dev/null 2>&1; then
       systemd-run --on-active=2 --collect systemctl restart alert-webui >/dev/null 2>&1 \
         || systemctl restart alert-webui >/dev/null 2>&1 || true
@@ -182,36 +202,301 @@ cert_reload() {
   fi
 }
 
-# Read pasted PEM from stdin until a line containing only a single dot.
-_read_until_dot() { local l; while IFS= read -r l; do [ "$l" = "." ] && break; printf '%s\n' "$l"; done; }
+cert_tls_port() {   # the syslog TLS listener port (0/empty if disabled)
+  local p; p="$(awk -F: '/^[[:space:]]*listen_tls:/{gsub(/[^0-9]/,"",$2); print $2; exit}' "$CFGDIR/alerts.yaml" 2>/dev/null)"
+  [ -n "$p" ] && { echo "$p"; return; }; echo 6514
+}
+cert_fp() { openssl x509 -in "$1" -noout -fingerprint -sha256 2>/dev/null | sed 's/^.*=//'; }
+live_cert_fp() {   # cert the 6514 TLS listener is actually serving right now
+  local port; port="$(cert_tls_port)"; [ "$port" = 0 ] && return 0
+  echo | timeout 5 openssl s_client -connect "127.0.0.1:$port" 2>/dev/null \
+    | openssl x509 -noout -fingerprint -sha256 2>/dev/null | sed 's/^.*=//'
+}
 
-# 0 if the key matches the cert (compares public-key modulus).
-cert_key_matches() {
+# ---- validation --------------------------------------------------------------
+cert_key_matches() {   # 0 if key matches cert (compares public keys)
   command -v openssl >/dev/null 2>&1 || return 0
   local cm km
   cm="$(openssl x509 -noout -pubkey -in "$1" 2>/dev/null | openssl md5 2>/dev/null)"
   km="$(openssl pkey -pubout -in "$2" 2>/dev/null | openssl md5 2>/dev/null)"
   [ -n "$cm" ] && [ "$cm" = "$km" ]
 }
-
-cert_install_files() {  # $1 cert(or fullchain)  $2 key
-  mkdir -p "$TLSDIR"; chmod 0700 "$TLSDIR"
-  install -m 0644 "$1" "$TLSDIR/cert.pem"
-  install -m 0600 "$2" "$TLSDIR/key.pem"
+cert_names_needed() {   # hostnames the cert should cover (for coverage warnings)
+  cert_state_load
+  { [ -n "$CERT_CN" ] && echo "$CERT_CN"
+    hostname -s 2>/dev/null; hostname -f 2>/dev/null
+    printf '%s\n' "$CERT_SANS" | tr ',' '\n'; } | awk 'NF'
+}
+cert_check() {   # cert_check CRT KEY -> 0 ok (hard: match+expiry; soft: name coverage)
+  local crt="$1" key="$2" n
+  cert_key_matches "$crt" "$key" || { err "certificate and key do not match"; return 1; }
+  openssl x509 -in "$crt" -noout -checkend 0 >/dev/null 2>&1 || { err "certificate has expired"; return 1; }
+  openssl x509 -in "$crt" -noout -checkend 1209600 >/dev/null 2>&1 || warn "certificate expires within 14 days"
+  while IFS= read -r n; do
+    [ -n "$n" ] || continue
+    openssl x509 -in "$crt" -noout -checkhost "$n" 2>/dev/null | grep -q 'does match' \
+      || warn "certificate does not cover $n"
+  done < <(cert_names_needed)
+  return 0
+}
+cert_sans() {   # cert_sans CN EXTRA -> subjectAltName value (dedup, DNS:/IP:)
+  local cn="$1" extra="$2" item seen="" out="" oifs="$IFS"
+  set -- "$cn" "$(hostname -s 2>/dev/null)" "$(hostname -f 2>/dev/null)"
+  local base="$* "; IFS=','; for item in $extra; do base="$base$item "; done; IFS="$oifs"
+  for item in $base; do
+    item="$(printf '%s' "$item" | tr -d '[:space:]')"; [ -z "$item" ] && continue
+    case ",$seen," in *",$item,"*) continue;; esac; seen="$seen,$item"
+    if printf '%s' "$item" | grep -qE '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$'; then out="$out,IP:$item"; else out="$out,DNS:$item"; fi
+  done
+  printf '%s' "${out#,}"
 }
 
-_cert_fetch() {  # $1 src (local path or user@host:path)  $2 dest
-  case "$1" in
-    *@*:*|*:*/*) scp -q -o BatchMode=yes -- "$1" "$2";;
-    *)           cp -- "$1" "$2";;
+# ---- deploy / ensure ---------------------------------------------------------
+cert_deploy_files() {   # src_cert src_key -> install into $TLSDIR only if changed; sets CERT_CHANGED
+  CERT_CHANGED=0
+  mkdir -p "$TLSDIR"; chmod 0700 "$TLSDIR" 2>/dev/null || true
+  if ! cmp -s "$1" "$TLSDIR/cert.pem" 2>/dev/null || ! cmp -s "$2" "$TLSDIR/key.pem" 2>/dev/null; then
+    install -m 0644 "$1" "$TLSDIR/cert.pem.new"; install -m 0600 "$2" "$TLSDIR/key.pem.new"
+    mv -f "$TLSDIR/cert.pem.new" "$TLSDIR/cert.pem"; mv -f "$TLSDIR/key.pem.new" "$TLSDIR/key.pem"
+    CERT_CHANGED=1
+  fi
+}
+cert_make_selfsigned() {   # regenerate a self-signed pair only when needed
+  command -v openssl >/dev/null 2>&1 || { warn "openssl missing; cannot self-sign"; return 1; }
+  cert_state_load
+  local cn="$CERT_CN"; [ -n "$cn" ] || cn="$(hostname -f 2>/dev/null || hostname || echo syslog)"
+  local sans; sans="$(cert_sans "$cn" "$CERT_SANS")"
+  local need=0
+  [ -s "$TLSDIR/cert.pem" ] && [ -s "$TLSDIR/key.pem" ] || need=1
+  [ "$CERT_LAST_SANS" = "$sans" ] || need=1
+  openssl x509 -in "$TLSDIR/cert.pem" -noout -checkend $((30*86400)) >/dev/null 2>&1 || need=1
+  [ "$need" = 1 ] || { CERT_CHANGED=0; return 0; }
+  info "Generating self-signed cert (CN=$cn, SAN=$sans, ${CERT_DAYS:-3650}d)"
+  local tc tk; tc="$(mktemp)"; tk="$(mktemp)"
+  if openssl req -x509 -newkey rsa:2048 -nodes -days "${CERT_DAYS:-3650}" -keyout "$tk" -out "$tc" \
+       -subj "/CN=$cn" -addext "subjectAltName=$sans" >/dev/null 2>&1; then
+    cert_deploy_files "$tc" "$tk"; rm -f "$tc" "$tk"
+    CERT_LAST_SANS="$sans"; cert_state_save
+  else rm -f "$tc" "$tk"; warn "self-signed generation failed"; return 1; fi
+}
+ensure_cert() {   # deploy the cert for the current mode; sets CERT_CHANGED
+  cert_state_init; cert_state_load
+  mkdir -p "$PUSH_DIR" "$FETCH_DIR" "$CUSTOM_DIR"; chmod 700 "$PUSH_DIR" "$FETCH_DIR" "$CUSTOM_DIR" 2>/dev/null || true
+  local src_c="" src_k=""
+  case "$CERT_MODE" in
+    custom)
+      src_c="$CUSTOM_DIR/fullchain.pem"; src_k="$CUSTOM_DIR/privkey.pem"
+      [ -s "$src_c" ] && [ -s "$src_k" ] || { warn "custom mode but no cert in $CUSTOM_DIR (use cert import); falling back to self-signed"; cert_make_selfsigned; return $?; } ;;
+    fetch)
+      cert_fetch || warn "fetch failed; using the last fetched copy if present"
+      src_c="$FETCH_DIR/fullchain.pem"; src_k="$FETCH_DIR/privkey.pem"
+      [ -s "$src_c" ] && [ -s "$src_k" ] || { warn "no fetched cert yet; falling back to self-signed"; cert_make_selfsigned; return $?; } ;;
+    push)
+      src_c="$PUSH_DIR/fullchain.pem"; src_k="$PUSH_DIR/privkey.pem"
+      [ -s "$src_c" ] && [ -s "$src_k" ] || { warn "push mode but nothing pushed yet; serving a temporary self-signed cert until the first push"; cert_make_selfsigned; return $?; } ;;
+    selfsigned|*) cert_make_selfsigned; return $?;;
   esac
+  cert_check "$src_c" "$src_k" || { err "refusing to deploy this certificate"; return 1; }
+  cert_deploy_files "$src_c" "$src_k"
+}
+cert_refresh() {   # timer / path-unit entry point: reconcile, reload only on change
+  need_root
+  ensure_cert || { warn "certificate refresh had problems"; return 1; }
+  [ "${CERT_CHANGED:-0}" = 1 ] && cert_reload || info "certificate already current"
+  return 0
 }
 
+# ---- fetch (pull) ------------------------------------------------------------
+cert_fetch() {   # scp the pair from CERT_FETCH_SOURCE into $FETCH_DIR
+  cert_state_load
+  local src="${CERT_FETCH_SOURCE%/}" t
+  [ -n "$src" ] || { warn "CERT_FETCH_SOURCE not set (cert mode fetch --source user@host:/path)"; return 1; }
+  [ -f "$FETCH_KEY" ] || { warn "no fetch key yet; run: $MAIN_SBIN cert fetch-key"; return 1; }
+  t="$(mktemp -d)"
+  if ! scp -q -i "$FETCH_KEY" -o BatchMode=yes -o ConnectTimeout=15 -o StrictHostKeyChecking=accept-new \
+          -o UserKnownHostsFile="$FETCH_KNOWN_HOSTS" "$src/$CERT_FETCH_CERT" "$src/$CERT_FETCH_KEY" "$t/" 2>"$t/err"; then
+    warn "fetch from $src failed: $(tr '\n' ' ' < "$t/err")"; rm -rf "$t"; return 1
+  fi
+  mkdir -p "$FETCH_DIR"; chmod 700 "$FETCH_DIR"
+  install -m 644 "$t/$CERT_FETCH_CERT" "$FETCH_DIR/fullchain.pem"
+  install -m 600 "$t/$CERT_FETCH_KEY"  "$FETCH_DIR/privkey.pem"
+  rm -rf "$t"; info "Certificate fetched from $src"
+}
+cert_fetch_key() {   # create the ed25519 fetch key and print the public half
+  need_root
+  if [ ! -f "$FETCH_KEY" ]; then
+    mkdir -p "$SECRETS"; chmod 700 "$SECRETS"
+    ssh-keygen -q -t ed25519 -N "" -C "syslog-alert-router@$(hostname -s 2>/dev/null || echo host)" -f "$FETCH_KEY" || die "ssh-keygen failed"
+    info "Created $FETCH_KEY"
+  fi
+  echo "Public key -- authorize it for the account in CERT_FETCH_SOURCE:"
+  printf '\n    %s\n\n' "$(cat "$FETCH_KEY.pub" 2>/dev/null)"
+}
+
+# ---- push receiver (wire-compatible with docker-dashboard --cert-receive) -----
+pem_split() {   # pem_split IN CRT_OUT KEY_OUT -> certificate(s) in order + exactly one key
+  awk -v c="$2" -v k="$3" '
+    /^-----BEGIN CERTIFICATE-----/            { o = c; nc++ }
+    /^-----BEGIN ([A-Z]+ )?PRIVATE KEY-----/  { o = k; nk++ }
+    o != ""                                   { print > o }
+    /^-----END /                              { o = "" }
+    END { exit (nc >= 1 && nk == 1) ? 0 : 1 }' "$1"
+}
+cert_receive_fail() { printf 'DD-CERT-RECEIVE FAIL %s\n' "$*"; logger -t syslog-alert-router "cert-receive: $*" 2>/dev/null || true; exit 1; }
+cert_receive() {   # forced-command handler: reads a PEM bundle on stdin
+  cert_state_load
+  [ "$CERT_MODE" = push ] || cert_receive_fail "CERT_MODE is $CERT_MODE, not push"
+  command -v openssl >/dev/null 2>&1 || cert_receive_fail "openssl missing on receiver"
+  local t n before after state=unchanged
+  t="$(mktemp -d)"; chmod 700 "$t"; trap "rm -rf '$t'" EXIT
+  timeout 30 head -c $((PUSH_MAX_BYTES + 1)) > "$t/in" || [ $? != 124 ] || cert_receive_fail "timed out waiting for input"
+  n=$(wc -c < "$t/in")
+  [ "$n" -gt 0 ] || cert_receive_fail "nothing received on stdin"
+  [ "$n" -le "$PUSH_MAX_BYTES" ] || cert_receive_fail "input larger than $PUSH_MAX_BYTES bytes"
+  pem_split "$t/in" "$t/crt" "$t/key" || cert_receive_fail "expected certificate(s) followed by exactly one private key (PEM)"
+  openssl x509 -in "$t/crt" -noout 2>/dev/null || cert_receive_fail "certificate does not parse"
+  cert_check "$t/crt" "$t/key" >&2 || cert_receive_fail "certificate rejected (key mismatch or expired)"
+  mkdir -p "$PUSH_DIR"; chmod 700 "$PUSH_DIR"
+  if ! cmp -s "$t/crt" "$PUSH_DIR/fullchain.pem" 2>/dev/null || ! cmp -s "$t/key" "$PUSH_DIR/privkey.pem" 2>/dev/null; then
+    install -m 600 "$t/key" "$PUSH_DIR/privkey.pem.new"; install -m 644 "$t/crt" "$PUSH_DIR/fullchain.pem.new"
+    mv -f "$PUSH_DIR/privkey.pem.new" "$PUSH_DIR/privkey.pem"; mv -f "$PUSH_DIR/fullchain.pem.new" "$PUSH_DIR/fullchain.pem"
+    echo "stored the pushed certificate in $PUSH_DIR" >&2
+  fi
+  before=$(cert_fp "$TLSDIR/cert.pem")
+  ensure_cert >&2
+  after=$(cert_fp "$TLSDIR/cert.pem")
+  if [ "$before" != "$after" ] || [ "${CERT_CHANGED:-0}" = 1 ]; then cert_reload >&2; state=changed; fi
+  local fp live=no i=1 port; fp=$(cert_fp "$TLSDIR/cert.pem"); port="$(cert_tls_port)"
+  [ "$port" = 0 ] && { i=99; live=n/a; }
+  while [ "$i" -le 10 ]; do [ "$(live_cert_fp)" = "$fp" ] && { live=yes; break; }; sleep 1; i=$((i+1)); done
+  [ "$live" = no ] && echo "note: the 6514 TLS listener is not serving the new cert yet" >&2
+  printf 'DD-CERT-RECEIVE OK %s sha256=%s notafter=%s live=%s\n' "$state" "$fp" \
+    "$(openssl x509 -in "$TLSDIR/cert.pem" -noout -enddate 2>/dev/null | sed 's/^notAfter=//; s/ /_/g')" "$live"
+  logger -t syslog-alert-router "cert-receive: $state $fp" 2>/dev/null || true
+}
+push_authorized_line() {   # push_authorized_line PUBKEY [FROM]
+  local opts="restrict"; [ -n "${2:-}" ] && opts="$opts,from=\"$2\""
+  printf '%s,command="sudo -n %s --cert-receive" %s\n' "$opts" "$MAIN_SBIN" "$1"
+}
+push_sudoers_line() { printf '%s ALL=(root) NOPASSWD: %s --cert-receive\n' "$1" "$MAIN_SBIN"; }
+cert_push_setup() {   # cert_push_setup [PUBKEY_FILE|-]  -- create the restricted push user
+  need_root; cert_state_load
+  local u="$CERT_PUSH_USER" from="$CERT_PUSH_FROM" src="${1:-}" key home sud tmp
+  info "Certificate push receiver (user $u)"
+  if [ -n "$src" ] && [ "$src" != - ]; then key="$(grep -m1 -E '^(ssh-ed25519|ssh-rsa|ecdsa-sha2-[a-z0-9-]+) ' "$src" 2>/dev/null || true)"
+  elif [ "$src" = - ]; then key="$(grep -m1 -E '^(ssh-ed25519|ssh-rsa|ecdsa-sha2-[a-z0-9-]+) ' || true)"
+  else printf 'Paste the deployer PUBLIC key (ssh-ed25519 AAAA... comment)> '; read -r key || true; fi
+  key="$(printf '%s' "${key:-}" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')"
+  { [ -n "$key" ] && ssh-keygen -l -f /dev/stdin <<<"$key" >/dev/null 2>&1; } || die "that is not an SSH public key"
+  command -v sudo >/dev/null 2>&1 || { info "installing sudo"; apt-get install -y -qq sudo >/dev/null 2>&1 || die "could not install sudo"; }
+  if ! id "$u" >/dev/null 2>&1; then
+    useradd --system --create-home --shell /bin/sh --comment "syslog-alert-router certificate push" "$u" || die "useradd failed"
+    info "created system user $u (no password; key login only)"
+  fi
+  [ "$(getent shadow "$u" 2>/dev/null | cut -d: -f2)" = "*" ] || usermod -p '*' "$u"
+  home="$(getent passwd "$u" | cut -d: -f6)"; [ -n "$home" ] || home="/home/$u"
+  install -d -m 700 -o "$u" -g "$u" "$home/.ssh"
+  push_authorized_line "$key" "$from" > "$home/.ssh/authorized_keys"
+  chmod 600 "$home/.ssh/authorized_keys"; chown "$u:$u" "$home/.ssh/authorized_keys"
+  sud="/etc/sudoers.d/syslog-alert-router-certpush"
+  tmp="$(mktemp)"; push_sudoers_line "$u" > "$tmp"
+  visudo -cf "$tmp" >/dev/null 2>&1 || { rm -f "$tmp"; die "visudo rejected the sudoers rule"; }
+  install -m 440 -o root -g root "$tmp" "$sud"; rm -f "$tmp"; info "wrote $sud"
+  [ -x "$MAIN_SBIN" ] || warn "$MAIN_SBIN is missing; run install so the forced command exists"
+  [ "$CERT_MODE" = push ] || warn "CERT_MODE is $CERT_MODE: pushes are refused until you run '$MAIN_SBIN cert mode push'"
+  local h; h="$(hostname -f 2>/dev/null || hostname || echo this-host)"
+  info "Deployer side: user=$u host=$h, key=the private half of the key above."
+  info "Test:  cat fullchain.pem privkey.pem | ssh -i KEY $u@$h"
+  [ -n "$from" ] || info "Tip: 'cert mode push --from CIDR' locks the key to the deployer's address."
+}
+
+# ---- custom / import / acme --------------------------------------------------
+cert_import() {   # install your own files -> custom mode
+  need_root; cert_state_load
+  local cert="" key="" chain=""
+  while [ $# -gt 0 ]; do case "$1" in
+    --cert) cert="$2"; shift;; --key) key="$2"; shift;; --chain) chain="$2"; shift;;
+    *) warn "unknown option: $1";; esac; shift; done
+  [ -s "$cert" ] && [ -s "$key" ] || die "need --cert FILE and --key FILE"
+  command -v openssl >/dev/null 2>&1 && { openssl x509 -in "$cert" -noout >/dev/null 2>&1 || die "not a valid certificate: $cert"; }
+  cert_key_matches "$cert" "$key" || die "key does not match the certificate"
+  mkdir -p "$CUSTOM_DIR"; chmod 700 "$CUSTOM_DIR"
+  local full; full="$(mktemp)"; cat "$cert" > "$full"
+  [ -n "$chain" ] && [ -s "$chain" ] && cat "$chain" >> "$full"
+  install -m 644 "$full" "$CUSTOM_DIR/fullchain.pem"; install -m 600 "$key" "$CUSTOM_DIR/privkey.pem"; rm -f "$full"
+  CERT_MODE=custom; cert_state_save
+  info "Certificate imported (mode=custom)."
+  ensure_cert && { [ "${CERT_CHANGED:-0}" = 1 ] && cert_reload || info "certificate already current"; }
+}
+cert_self_signed() {   # (re)generate a self-signed pair -> selfsigned mode
+  need_root; cert_state_load
+  local cn="" san="" days=""
+  while [ $# -gt 0 ]; do case "$1" in
+    --cn) cn="$2"; shift;; --san) san="$2"; shift;; --days) days="$2"; shift;;
+    *) warn "unknown option: $1";; esac; shift; done
+  CERT_MODE=selfsigned
+  [ -n "$cn" ] && CERT_CN="$cn"; [ -n "$san" ] && CERT_SANS="$san"; [ -n "$days" ] && CERT_DAYS="$days"
+  CERT_LAST_SANS=""   # force regeneration
+  cert_state_save
+  ensure_cert && { [ "${CERT_CHANGED:-0}" = 1 ] && cert_reload; }
+  info "Self-signed certificate active."
+}
+cert_acme() {   # issue/renew via acme.sh DNS-01 into custom mode
+  need_root; cert_state_load
+  local domain="" dns="" acmesh=""
+  while [ $# -gt 0 ]; do case "$1" in
+    --domain) domain="$2"; shift;; --dns) dns="$2"; shift;; --acme-sh) acmesh="$2"; shift;;
+    *) warn "unknown option: $1";; esac; shift; done
+  [ -n "$domain" ] || die "need --domain DOMAIN"
+  [ -n "$acmesh" ] || acmesh="$(command -v acme.sh 2>/dev/null || echo "$HOME/.acme.sh/acme.sh")"
+  [ -x "$acmesh" ] || [ -f "$acmesh" ] || die "acme.sh not found; install it (curl https://get.acme.sh | sh) or pass --acme-sh PATH"
+  [ -n "$dns" ] || die "need --dns PROVIDER (e.g. dns_cf); set its API env vars first"
+  mkdir -p "$CUSTOM_DIR"; chmod 700 "$CUSTOM_DIR"
+  info "Issuing certificate for $domain via acme.sh DNS-01 ($dns)..."
+  sh "$acmesh" --issue --dns "$dns" -d "$domain" || die "acme.sh issue failed (check the DNS API env vars for $dns)"
+  sh "$acmesh" --install-cert -d "$domain" \
+     --key-file "$CUSTOM_DIR/privkey.pem" --fullchain-file "$CUSTOM_DIR/fullchain.pem" \
+     --reloadcmd "$MAIN_SBIN cert refresh" || die "acme.sh install-cert failed"
+  CERT_MODE=custom; cert_state_save
+  info "ACME certificate installed (mode=custom); acme.sh will auto-renew and run 'cert refresh'."
+  ensure_cert && { [ "${CERT_CHANGED:-0}" = 1 ] && cert_reload; }
+}
+
+# ---- mode switch -------------------------------------------------------------
+cert_mode() {
+  need_root; cert_state_load
+  local m="${1:-}"; [ $# -gt 0 ] && shift || true
+  case "$m" in
+    selfsigned|custom|fetch|push) CERT_MODE="$m";;
+    "") echo "current mode: $CERT_MODE"; return 0;;
+    *) die "mode must be one of: selfsigned custom fetch push";;
+  esac
+  while [ $# -gt 0 ]; do case "$1" in
+    --cn) CERT_CN="$2"; shift;; --san) CERT_SANS="$2"; shift;; --days) CERT_DAYS="$2"; shift;;
+    --source) CERT_FETCH_SOURCE="$2"; shift;; --fetch-cert) CERT_FETCH_CERT="$2"; shift;; --fetch-key-name) CERT_FETCH_KEY="$2"; shift;;
+    --user) CERT_PUSH_USER="$2"; shift;; --from) CERT_PUSH_FROM="$2"; shift;;
+    *) warn "unknown option: $1";; esac; shift; done
+  cert_state_save
+  info "CERT_MODE set to $CERT_MODE"
+  ensure_cert && { [ "${CERT_CHANGED:-0}" = 1 ] && cert_reload || info "certificate already current"; }
+  ensure_cert_units
+}
+
+# ---- status ------------------------------------------------------------------
 cert_status() {
+  cert_state_load
+  echo "mode: $CERT_MODE"
+  case "$CERT_MODE" in
+    fetch) echo "  fetch source: ${CERT_FETCH_SOURCE:-<unset>} (${CERT_FETCH_CERT}, ${CERT_FETCH_KEY})"
+           [ -f "$FETCH_KEY" ] && echo "  fetch key: $FETCH_KEY.pub present" || echo "  fetch key: not created (cert fetch-key)";;
+    push)  echo "  push user: $CERT_PUSH_USER${CERT_PUSH_FROM:+ (from $CERT_PUSH_FROM)}"
+           id "$CERT_PUSH_USER" >/dev/null 2>&1 && echo "  push receiver: configured" || echo "  push receiver: not set up (cert push-setup)"
+           { [ -s "$PUSH_DIR/fullchain.pem" ] && echo "  pushed cert: present in $PUSH_DIR"; } || true;;
+  esac
   local c="$TLSDIR/cert.pem"
-  [ -s "$c" ] || { echo "No certificate installed at $c"; return 0; }
-  if ! command -v openssl >/dev/null 2>&1; then echo "Certificate present at $c (openssl unavailable for details)"; return 0; fi
-  echo "Certificate: $c"
+  [ -s "$c" ] || { echo "deployed: none at $c"; return 0; }
+  command -v openssl >/dev/null 2>&1 || { echo "deployed: $c (openssl unavailable)"; return 0; }
+  echo "deployed: $c"
   openssl x509 -in "$c" -noout -subject -issuer -dates 2>/dev/null | sed 's/^/  /'
   openssl x509 -in "$c" -noout -ext subjectAltName 2>/dev/null | grep -v 'X509v3' | sed 's/^ */  SAN: /'
   local s i; s="$(openssl x509 -in "$c" -noout -subject 2>/dev/null)"; i="$(openssl x509 -in "$c" -noout -issuer 2>/dev/null)"
@@ -220,168 +505,116 @@ cert_status() {
   es="$(date -d "$end" +%s 2>/dev/null || echo "")"; now="$(date +%s)"
   [ -n "$es" ] && { days=$(( (es-now)/86400 )); echo "  expires in: $days day(s)"; [ "$days" -lt 14 ] && warn "certificate expires soon."; }
   cert_key_matches "$c" "$TLSDIR/key.pem" && echo "  key matches cert: yes" || warn "key does NOT match the certificate"
-  if [ -s "$CERT_INBOX/cert.pem" ] || [ -s "$CERT_INBOX/fullchain.pem" ]; then
-    echo "  push inbox: a certificate is staged in $CERT_INBOX -- run 'cert deploy' to install it"
+}
+
+# ---- systemd units -----------------------------------------------------------
+ensure_cert_units() {
+  command -v systemctl >/dev/null 2>&1 || return 0
+  atomic_write /etc/systemd/system/alert-cert-refresh.service 0644 <<EOF
+[Unit]
+Description=syslog-alert-router: refresh the TLS certificate
+After=network-online.target
+Wants=network-online.target
+[Service]
+Type=oneshot
+ExecStart=$MAIN_SBIN cert refresh
+EOF
+  atomic_write /etc/systemd/system/alert-cert-refresh.timer 0644 <<EOF
+[Unit]
+Description=syslog-alert-router: refresh the TLS certificate daily
+[Timer]
+OnCalendar=*-*-* 04:27:00
+RandomizedDelaySec=30min
+Persistent=true
+[Install]
+WantedBy=timers.target
+EOF
+  atomic_write /etc/systemd/system/alert-cert-watch.service 0644 <<EOF
+[Unit]
+Description=syslog-alert-router: apply an externally-changed TLS cert
+[Service]
+Type=oneshot
+ExecStart=$MAIN_SBIN cert reload-hook
+EOF
+  atomic_write /etc/systemd/system/alert-cert-watch.path 0644 <<EOF
+[Unit]
+Description=syslog-alert-router: watch the deployed TLS cert for changes
+[Path]
+PathChanged=$TLSDIR/cert.pem
+PathChanged=$TLSDIR/key.pem
+[Install]
+WantedBy=multi-user.target
+EOF
+  systemctl daemon-reload >/dev/null 2>&1 || true
+  systemctl enable --now alert-cert-refresh.timer >/dev/null 2>&1 || true
+  systemctl enable --now alert-cert-watch.path >/dev/null 2>&1 || true
+}
+
+# Entry used on install/regen: initialise state, dirs, units, and deploy a cert.
+ensure_tls_cert() {
+  cert_state_init
+  mkdir -p "$PUSH_DIR" "$FETCH_DIR" "$CUSTOM_DIR"; chmod 700 "$PUSH_DIR" "$FETCH_DIR" "$CUSTOM_DIR" 2>/dev/null || true
+  if ! command -v openssl >/dev/null 2>&1; then
+    warn "openssl missing; TLS listener will not start until $TLSDIR/{cert,key}.pem exist."; return 1
   fi
+  ensure_cert
+  ensure_cert_units
+  return 0
 }
 
-cert_self_signed() {
-  command -v openssl >/dev/null 2>&1 || die "openssl required"
-  local cn="" san="" days=3650
-  while [ $# -gt 0 ]; do case "$1" in
-    --cn) cn="$2"; shift;; --san) san="$2"; shift;; --days) days="$2"; shift;;
-    *) warn "unknown option: $1";; esac; shift; done
-  [ -n "$cn" ] || cn="$(hostname -f 2>/dev/null || hostname || echo syslog)"
-  mkdir -p "$TLSDIR"; chmod 0700 "$TLSDIR"
-  local sanlist="DNS:$cn" item oifs="$IFS"; IFS=','
-  for item in $san; do item="$(printf '%s' "$item" | tr -d '[:space:]')"; [ -z "$item" ] && continue
-    if printf '%s' "$item" | grep -qE '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$'; then sanlist="$sanlist,IP:$item"; else sanlist="$sanlist,DNS:$item"; fi
-  done; IFS="$oifs"
-  info "Generating self-signed cert (CN=$cn, SAN=$sanlist, ${days}d)"
-  local tc tk; tc="$(mktemp)"; tk="$(mktemp)"
-  if openssl req -x509 -newkey rsa:2048 -nodes -days "$days" -keyout "$tk" -out "$tc" \
-       -subj "/CN=$cn" -addext "subjectAltName=$sanlist" >/dev/null 2>&1; then
-    cert_install_files "$tc" "$tk"; rm -f "$tc" "$tk"
-    info "Self-signed certificate installed."; cert_reload
-  else rm -f "$tc" "$tk"; die "cert generation failed"; fi
-}
-
-cert_import() {
-  local cert="" key="" chain=""
-  while [ $# -gt 0 ]; do case "$1" in
-    --cert) cert="$2"; shift;; --key) key="$2"; shift;; --chain) chain="$2"; shift;;
-    *) warn "unknown option: $1";; esac; shift; done
-  [ -s "$cert" ] && [ -s "$key" ] || die "need --cert FILE and --key FILE"
-  command -v openssl >/dev/null 2>&1 && { openssl x509 -in "$cert" -noout >/dev/null 2>&1 || die "not a valid certificate: $cert"; }
-  cert_key_matches "$cert" "$key" || die "key does not match the certificate"
-  local full; full="$(mktemp)"; cat "$cert" > "$full"
-  [ -n "$chain" ] && [ -s "$chain" ] && cat "$chain" >> "$full"
-  cert_install_files "$full" "$key"; rm -f "$full"
-  info "Certificate imported."; cert_reload
-}
-
-cert_pull() {
-  local cert="" key="" chain="" cron=""
-  while [ $# -gt 0 ]; do case "$1" in
-    --cert) cert="$2"; shift;; --key) key="$2"; shift;; --chain) chain="$2"; shift;;
-    --cron) cron="$2"; shift;;
-    *) warn "unknown option: $1";; esac; shift; done
-  [ -n "$cert" ] && [ -n "$key" ] || die "need --cert SRC and --key SRC (local path or user@host:path)"
-  local tc tk full tch; tc="$(mktemp)"; tk="$(mktemp)"; full="$(mktemp)"
-  _cert_fetch "$cert" "$tc" || { rm -f "$tc" "$tk" "$full"; die "could not fetch cert from $cert"; }
-  _cert_fetch "$key" "$tk"  || { rm -f "$tc" "$tk" "$full"; die "could not fetch key from $key"; }
-  command -v openssl >/dev/null 2>&1 && { openssl x509 -in "$tc" -noout >/dev/null 2>&1 || { rm -f "$tc" "$tk" "$full"; die "fetched cert is invalid"; }; }
-  cert_key_matches "$tc" "$tk" || { rm -f "$tc" "$tk" "$full"; die "fetched key does not match the certificate"; }
-  cat "$tc" > "$full"
-  if [ -n "$chain" ]; then tch="$(mktemp)"; _cert_fetch "$chain" "$tch" && cat "$tch" >> "$full"; rm -f "$tch"; fi
-  cert_install_files "$full" "$tk"; rm -f "$tc" "$tk" "$full"
-  info "Certificate pulled and installed."
-  if [ -n "$cron" ]; then
-    local cmd="$MAIN_SBIN cert pull --cert $cert --key $key"
-    [ -n "$chain" ] && cmd="$cmd --chain $chain"
-    atomic_write /etc/cron.d/alert-cert-pull 0644 <<CRON
-# Generated by syslog-alert-router.sh -- periodic certificate pull
-SHELL=/bin/sh
-PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
-$cron root $cmd >/var/log/alerts/cert-pull.log 2>&1
-CRON
-    info "Scheduled periodic pull: $cron (/etc/cron.d/alert-cert-pull)"
-  fi
-  cert_reload
-}
-
-cert_acme() {
-  local domain="" dns="" acmesh=""
-  while [ $# -gt 0 ]; do case "$1" in
-    --domain) domain="$2"; shift;; --dns) dns="$2"; shift;; --acme-sh) acmesh="$2"; shift;;
-    *) warn "unknown option: $1";; esac; shift; done
-  [ -n "$domain" ] || die "need --domain DOMAIN"
-  [ -n "$acmesh" ] || acmesh="$(command -v acme.sh 2>/dev/null || echo "$HOME/.acme.sh/acme.sh")"
-  [ -x "$acmesh" ] || [ -f "$acmesh" ] || die "acme.sh not found; install it (curl https://get.acme.sh | sh) or pass --acme-sh PATH"
-  [ -n "$dns" ] || die "need --dns PROVIDER (e.g. dns_cf for Cloudflare); set its API env vars first"
-  info "Issuing certificate for $domain via acme.sh DNS-01 ($dns)..."
-  sh "$acmesh" --issue --dns "$dns" -d "$domain" || die "acme.sh issue failed (check the DNS API env vars for $dns)"
-  sh "$acmesh" --install-cert -d "$domain" \
-     --key-file "$TLSDIR/key.pem" --fullchain-file "$TLSDIR/cert.pem" \
-     --reloadcmd "$MAIN_SBIN cert reload-hook" || die "acme.sh install-cert failed"
-  chmod 0600 "$TLSDIR/key.pem"; chmod 0644 "$TLSDIR/cert.pem" 2>/dev/null || true
-  info "ACME certificate installed; acme.sh will auto-renew and re-run the reload hook."
-  cert_reload
-}
-
-# PUSH path: a remote cert manager scp's a new cert/key into $CERT_INBOX and then
-# runs `cert deploy` over SSH. With no --cert/--key it drains the inbox
-# (cert.pem/key.pem, or fullchain.pem/privkey.pem, + optional chain.pem), installs
-# via the same validation as import, reloads both services, and clears the inbox.
-cert_deploy() {
-  mkdir -p "$CERT_INBOX"; chmod 0700 "$CERT_INBOX" 2>/dev/null || true
-  local cert="" key="" chain="" inbox="$CERT_INBOX" drained=0
-  while [ $# -gt 0 ]; do case "$1" in
-    --cert) cert="$2"; shift;; --key) key="$2"; shift;; --chain) chain="$2"; shift;;
-    --inbox) inbox="$2"; CERT_INBOX="$2"; shift;;
-    *) warn "unknown option: $1";; esac; shift; done
-  if [ -z "$cert" ] && [ -z "$key" ]; then
-    drained=1
-    if   [ -s "$inbox/cert.pem" ];     then cert="$inbox/cert.pem"
-    elif [ -s "$inbox/fullchain.pem" ]; then cert="$inbox/fullchain.pem"; fi
-    if   [ -s "$inbox/key.pem" ];      then key="$inbox/key.pem"
-    elif [ -s "$inbox/privkey.pem" ];  then key="$inbox/privkey.pem"; fi
-    [ -s "$inbox/chain.pem" ] && chain="$inbox/chain.pem"
-    [ -n "$cert" ] && [ -n "$key" ] || die "nothing to deploy: drop {cert,key}.pem (or fullchain/privkey.pem) in $inbox, or pass --cert/--key"
-    info "Deploying pushed certificate from $inbox"
-  fi
-  cert_import --cert "$cert" --key "$key" ${chain:+--chain "$chain"}
-  if [ "$drained" = 1 ]; then
-    rm -f "$inbox/cert.pem" "$inbox/key.pem" "$inbox/chain.pem" \
-          "$inbox/fullchain.pem" "$inbox/privkey.pem" 2>/dev/null || true
-    info "Cleared the push inbox."
-  fi
-}
+# Read pasted PEM from stdin until a line containing only a single dot.
+_read_until_dot() { local l; while IFS= read -r l; do [ "$l" = "." ] && break; printf '%s\n' "$l"; done; }
 
 cmd_cert() {
-  need_root
   local sub="${1:-status}"; [ $# -gt 0 ] && shift || true
   case "$sub" in
     status)       cert_status;;
+    mode)         cert_mode "$@";;
     self-signed)  cert_self_signed "$@";;
     import)       cert_import "$@";;
-    pull)         cert_pull "$@";;
-    deploy)       cert_deploy "$@";;
+    fetch)        need_root; ensure_cert_units; cert_state_load; [ "$CERT_MODE" = fetch ] || warn "CERT_MODE is $CERT_MODE; run 'cert mode fetch --source ...' first"; cert_fetch && cert_refresh;;
+    fetch-key)    cert_fetch_key;;
+    push-setup)   cert_push_setup "$@";;
+    receive)      cert_receive;;
+    refresh)      cert_refresh;;
+    reload-hook)  need_root; cert_reload;;
     acme)         cert_acme "$@";;
-    reload-hook)  cert_reload;;
-    *) echo "usage: $0 cert {status|self-signed|import|pull|deploy|acme} [options]";;
+    *) echo "usage: $0 cert {status|mode|self-signed|import|fetch|fetch-key|push-setup|refresh|acme} [options]";;
   esac
 }
 
 _menu_cert() {
-  need_root
+  need_root; cert_state_load
   cert_status; echo
-  echo "  push inbox: $CERT_INBOX  (scp a cert here, then run: $MAIN_SBIN cert deploy)"
+  echo "  mode is '$CERT_MODE'. choose an action:"
+  echo "  m) change mode (selfsigned/custom/fetch/push)"
   echo "  s) regenerate self-signed    i) import cert/key FILES"
-  echo "  t) paste cert/key TEXT       p) pull from path/host"
-  echo "  d) deploy pushed cert        a) issue via ACME (acme.sh)"
-  echo "  q) back"
+  echo "  t) paste cert/key TEXT       f) configure+run fetch (pull)"
+  echo "  k) create/show fetch key     p) set up push receiver (SSH)"
+  echo "  a) issue via ACME (acme.sh)  q) back"
   printf 'choose> '; read -r c
   case "$c" in
-    d|D) cert_deploy;;
+    m|M) local nm; printf 'mode [selfsigned/custom/fetch/push]> '; read -r nm; [ -n "$nm" ] && cert_mode "$nm";;
     s|S) local cn san; printf 'CN [blank=hostname]> '; read -r cn
          printf 'extra SAN entries (comma; DNS or IP)> '; read -r san
          cert_self_signed ${cn:+--cn "$cn"} ${san:+--san "$san"};;
     i|I) local cf kf ch; printf 'cert file> '; read -r cf; printf 'key file> '; read -r kf
          printf 'chain file (optional)> '; read -r ch
-         [ -n "$cf" ] && [ -n "$kf" ] || { warn "cert file and key file are both required (use 't' to paste instead)"; return 0; }
+         [ -n "$cf" ] && [ -n "$kf" ] || { warn "cert file and key file are both required (use 't' to paste)"; return 0; }
          cert_import --cert "$cf" --key "$kf" ${ch:+--chain "$ch"};;
     t|T) local tc tk; tc="$(mktemp)"; tk="$(mktemp)"
-         echo "Paste the CERTIFICATE PEM (append the chain/intermediates too if you have them),"
-         echo "then finish with a line containing only a single dot (.):"
+         echo "Paste the CERTIFICATE PEM (append the chain too if you have it), then a single dot (.):"
          _read_until_dot > "$tc"
-         echo "Paste the PRIVATE KEY PEM, then a single dot (.) to finish:"
+         echo "Paste the PRIVATE KEY PEM, then a single dot (.):"
          _read_until_dot > "$tk"
          cert_import --cert "$tc" --key "$tk"; rm -f "$tc" "$tk";;
-    p|P) local cf kf ch cr; printf 'cert source (path or user@host:path)> '; read -r cf
-         printf 'key source> '; read -r kf; printf 'chain source (optional)> '; read -r ch
-         printf 'schedule as cron (e.g. "0 3 * * 0"; blank=once)> '; read -r cr
-         cert_pull --cert "$cf" --key "$kf" ${ch:+--chain "$ch"} ${cr:+--cron "$cr"};;
+    f|F) local src fc fk; printf 'fetch source (user@host:/path)> '; read -r src
+         printf 'cert filename [fullchain.pem]> '; read -r fc; printf 'key filename [privkey.pem]> '; read -r fk
+         cert_mode fetch ${src:+--source "$src"} ${fc:+--fetch-cert "$fc"} ${fk:+--fetch-key-name "$fk"}; cert_fetch && cert_refresh;;
+    k|K) cert_fetch_key;;
+    p|P) local frm; printf 'lock to deployer address/CIDR (optional)> '; read -r frm
+         [ -n "$frm" ] && cert_mode push --from "$frm" || cert_mode push
+         cert_push_setup;;
     a|A) local d dns; printf 'domain> '; read -r d; printf 'acme.sh DNS provider (e.g. dns_cf)> '; read -r dns
          cert_acme --domain "$d" --dns "$dns";;
     *) :;;
@@ -676,7 +909,7 @@ try:
 except ImportError:  # surfaced with a clear message by callers
     yaml = None
 
-__version__ = "3.19.0"
+__version__ = "3.20.0"
 
 CONFIG_DIR = os.environ.get("ALERT_CONFIG_DIR", "/etc/alerts/config")
 TEMPLATE_DIR = os.environ.get("ALERT_TEMPLATE_DIR", "/etc/alerts/templates")
@@ -2119,7 +2352,7 @@ try:
 except ImportError:
     yaml = None
 
-__version__ = "3.19.0"
+__version__ = "3.20.0"
 
 CONFIG_DIR = os.environ.get("ALERT_CONFIG_DIR", "/etc/alerts/config")
 SECRETS_DIR = os.environ.get("ALERT_SECRETS_DIR", "/etc/alerts/secrets")
@@ -2129,7 +2362,8 @@ TEMPLATE_DIR = os.environ.get("ALERT_TEMPLATE_DIR", "/etc/alerts/templates")
 BACKUP_DIR = os.environ.get("ALERT_BACKUP_DIR", "/var/backups/alerts")
 MAINSCRIPT = os.environ.get("ALERT_MAIN", "/usr/local/sbin/syslog-alert-router")
 TLS_DIR = os.environ.get("ALERT_TLS_DIR", "/etc/alerts/tls")
-CERT_INBOX = os.environ.get("ALERT_CERT_INBOX", os.path.join(TLS_DIR, "incoming"))
+CERT_STATE = os.environ.get("ALERT_CERT_STATE", os.path.join(CONFIG_DIR, "cert.env"))
+FETCH_KEY = os.environ.get("ALERT_FETCH_KEY", os.path.join(SECRETS_DIR, "certfetch_ed25519"))
 
 WEBUI_YAML = os.path.join(CONFIG_DIR, "webui.yaml")
 ALERTS_YAML = os.path.join(CONFIG_DIR, "alerts.yaml")
@@ -2623,19 +2857,89 @@ def _write_tmp_pem(text):
     return path
 
 
+def _read_cert_state():
+    st = {}
+    try:
+        with open(CERT_STATE) as f:
+            for line in f:
+                line = line.strip()
+                if line.startswith("#") or "=" not in line:
+                    continue
+                k, _, v = line.partition("=")
+                st[k.strip()] = v.strip().strip("'")
+    except OSError:
+        pass
+    return st
+
+
 def act_cert_status(d):
     r = _main_cert(["status"], timeout=30)
-    r["inbox"] = CERT_INBOX
+    st = _read_cert_state()
+    r["mode"] = st.get("CERT_MODE", "selfsigned")
+    r["push_user"] = st.get("CERT_PUSH_USER", "ddcertpush")
+    r["push_from"] = st.get("CERT_PUSH_FROM", "")
+    r["fetch_source"] = st.get("CERT_FETCH_SOURCE", "")
     try:
-        r["staged"] = (os.path.exists(os.path.join(CERT_INBOX, "cert.pem"))
-                       or os.path.exists(os.path.join(CERT_INBOX, "fullchain.pem")))
+        import socket
+        r["host"] = socket.getfqdn() or socket.gethostname()
+    except Exception:
+        r["host"] = "this-host"
+    try:
+        if os.path.exists(FETCH_KEY + ".pub"):
+            r["fetch_pub"] = open(FETCH_KEY + ".pub").read().strip()
     except OSError:
-        r["staged"] = False
+        pass
     return r
 
 
-def act_cert_deploy(d):
-    return _main_cert(["deploy"], timeout=120)
+def act_cert_mode(d):
+    mode = (d.get("mode") or "").strip()
+    a = ["mode"] + ([mode] if mode else [])
+    for key, flag in (("cn", "--cn"), ("san", "--san"), ("days", "--days"),
+                      ("source", "--source"), ("fetch_cert", "--fetch-cert"),
+                      ("fetch_key", "--fetch-key-name"), ("user", "--user"), ("from", "--from")):
+        v = str(d.get(key, "")).strip()
+        if v:
+            a += [flag, v]
+    return _main_cert(a)
+
+
+def act_cert_fetch(d):
+    src = (d.get("source") or "").strip()
+    if src:
+        a = ["mode", "fetch", "--source", src]
+        for key, flag in (("fetch_cert", "--fetch-cert"), ("fetch_key", "--fetch-key-name")):
+            v = str(d.get(key, "")).strip()
+            if v:
+                a += [flag, v]
+        r = _main_cert(a)
+        if r.get("ok") is False:
+            return r
+    return _main_cert(["fetch"], timeout=60)
+
+
+def act_cert_fetch_key(d):
+    return _main_cert(["fetch-key"], timeout=30)
+
+
+def act_cert_push_setup(d):
+    pub = (d.get("pubkey") or "").strip()
+    if not pub.startswith(("ssh-ed25519", "ssh-rsa", "ecdsa-")):
+        return {"ok": False, "err": "paste the deployer's SSH public key (ssh-ed25519 AAAA... )"}
+    frm = (d.get("from") or "").strip()
+    r = _main_cert(["mode", "push"] + (["--from", frm] if frm else []))
+    if r.get("ok") is False:
+        return r
+    fd, p = tempfile.mkstemp(prefix="alert-pushkey-", suffix=".pub")
+    try:
+        with os.fdopen(fd, "w") as f:
+            f.write(pub + "\n")
+        return _main_cert(["push-setup", p], timeout=60)
+    finally:
+        try:
+            os.remove(p)
+        except OSError:
+            pass
 
 
 def act_cert_selfsigned(d):
@@ -2672,21 +2976,6 @@ def act_cert_import(d):
                 os.remove(p)
             except OSError:
                 pass
-
-
-def act_cert_pull(d):
-    cert = (d.get("cert") or "").strip()
-    key = (d.get("key") or "").strip()
-    chain = (d.get("chain") or "").strip()
-    cron = (d.get("cron") or "").strip()
-    if not cert or not key:
-        return {"ok": False, "err": "need a cert source and a key source (local path or user@host:path)"}
-    a = ["pull", "--cert", cert, "--key", key]
-    if chain:
-        a += ["--chain", chain]
-    if cron:
-        a += ["--cron", cron]
-    return _main_cert(a, timeout=120)
 
 
 def act_cert_acme(d):
@@ -2932,8 +3221,9 @@ API_POST = {
     "relay/password": act_relay_password, "ruletest": act_ruletest,
     "action": act_main, "test": act_test, "mailtest": act_mailtest,
     "cert/self-signed": act_cert_selfsigned, "cert/import": act_cert_import,
-    "cert/pull": act_cert_pull, "cert/acme": act_cert_acme,
-    "cert/deploy": act_cert_deploy,
+    "cert/acme": act_cert_acme, "cert/mode": act_cert_mode,
+    "cert/fetch": act_cert_fetch, "cert/fetch-key": act_cert_fetch_key,
+    "cert/push-setup": act_cert_push_setup,
 }
 
 
@@ -3360,26 +3650,29 @@ display:none;max-width:90%;box-shadow:0 4px 16px rgba(0,0,0,.3)}
      <label>Intermediate chain PEM (optional — only if not already in the certificate box)</label>
      <textarea id="ci-chain" rows="3" placeholder="(optional)" style="width:100%;font-family:monospace;font-size:12px"></textarea>
      <button class="act" onclick="certImport()">Validate &amp; install</button></div>
-   <div class="card"><b>Pull from a path or host</b>
-     <p class="mut" style="font-size:12px;margin:4px 0">Each source is a local path or
-       <code>user@host:path</code> (fetched over scp with BatchMode — set up key-based SSH first).</p>
-     <label>Certificate source</label><input id="cp-cert" placeholder="/certs/fullchain.pem or user@host:/certs/fullchain.pem">
-     <label>Key source</label><input id="cp-key" placeholder="/certs/privkey.pem or user@host:/certs/privkey.pem">
-     <div class="row"><div><label>Chain source (optional)</label><input id="cp-chain"></div>
-       <div><label>Refresh on cron (optional, e.g. 0 3 * * 0)</label><input id="cp-cron" placeholder="blank = one-time"></div></div>
-     <button class="act" onclick="certPull()">Pull &amp; install</button></div>
-   <div class="card"><b>Push deploy (from a remote cert manager)</b>
-     <p class="mut" style="font-size:12px;margin:4px 0">Let your central cert manager
-       (e.g. your acme.sh / wildcard host) <b>push</b> a new cert to this box and
-       trigger a reload. It drops the files in the inbox, then runs
-       <code>cert deploy</code> over SSH:</p>
-     <pre id="cert-pushcmd" style="font-size:12px">(loading inbox path…)</pre>
-     <p class="mut" style="font-size:12px;margin:4px 0">Accepts <code>cert.pem</code>+<code>key.pem</code>
-       or <code>fullchain.pem</code>+<code>privkey.pem</code> (plus optional <code>chain.pem</code>);
-       the inbox is cleared after a successful deploy. If a cert is already staged, you can
-       install it now:</p>
-     <button class="act" onclick="certDeploy()">Deploy staged cert now</button>
-     <span id="cert-staged" class="mut" style="margin-left:8px"></span></div>
+   <div class="card"><b>Fetch (pull) from a host</b>
+     <p class="mut" style="font-size:12px;margin:4px 0">This box pulls the pair over scp
+       using a dedicated ed25519 key with a pinned known-hosts file. First create the key
+       and authorize its public half on the source account; a daily timer re-fetches.</p>
+     <label>Source (<code>user@host:/path/to/dir</code> holding the cert &amp; key)</label>
+     <input id="cf-source" placeholder="certsync@vault:/certs/syslog">
+     <div class="row"><div><label>Cert filename</label><input id="cf-cert" placeholder="fullchain.pem"></div>
+       <div><label>Key filename</label><input id="cf-key" placeholder="privkey.pem"></div></div>
+     <button class="act" onclick="certFetch()">Set source, fetch &amp; install</button>
+     <button class="sec" onclick="certFetchKey()">Create / show fetch key</button>
+     <pre id="cert-fetchpub" style="font-size:12px;display:none"></pre></div>
+   <div class="card"><b>Push receiver (from a central cert manager)</b>
+     <p class="mut" style="font-size:12px;margin:4px 0">Wire-compatible with the
+       <code>--cert-receive</code> push protocol: your manager streams the cert+key over SSH to a
+       restricted user; no root, no scp. Paste the <b>deployer's public key</b> to set it up
+       (switches the mode to <code>push</code>):</p>
+     <label>Deployer SSH public key</label>
+     <input id="cps-pub" placeholder="ssh-ed25519 AAAA... deployer">
+     <label>Lock to deployer address/CIDR (optional)</label>
+     <input id="cps-from" placeholder="10.0.0.5 or 10.0.0.0/24">
+     <button class="act" onclick="certPushSetup()">Set up push receiver</button>
+     <p class="mut" style="font-size:12px;margin:6px 0 0">The manager then pushes with:</p>
+     <pre id="cert-pushcmd" style="font-size:12px">(set up the receiver to see the exact command)</pre></div>
    <div class="card"><b>Issue via ACME (acme.sh, DNS-01)</b>
      <p class="mut" style="font-size:12px;margin:4px 0">Requires acme.sh installed and the DNS
        provider's API env vars set for the service. acme.sh registers its own auto-renewal.</p>
@@ -3461,31 +3754,37 @@ async function doImport(){const inp=gE('bk-file');const f=inp&&inp.files&&inp.fi
  else toast(j.err||'import failed ('+r.status+')');}
 async function renderCert(){const el=gE('cert-status');if(!el)return;el.textContent='(loading…)';
  try{const r=await api('cert');el.textContent=((r.out||'')+(r.err||'')).trim()||'(no certificate info)';
-  const inbox=r.inbox||'/etc/alerts/tls/incoming';const pc=gE('cert-pushcmd');
-  if(pc)pc.textContent='scp fullchain.pem root@'+(location.hostname||'this-box')+':'+inbox+'/cert.pem\n'
-   +'scp privkey.pem   root@'+(location.hostname||'this-box')+':'+inbox+'/key.pem\n'
-   +'ssh root@'+(location.hostname||'this-box')+' syslog-alert-router cert deploy';
-  const sg=gE('cert-staged');if(sg)sg.textContent=r.staged?'a certificate is staged in the inbox':'(no cert staged)';}
+  const user=r.push_user||'ddcertpush';const host=r.host||location.hostname||'this-host';const pc=gE('cert-pushcmd');
+  if(pc)pc.textContent='cat fullchain.pem privkey.pem | ssh -i KEY '+user+'@'+host;
+  const fp=gE('cert-fetchpub');
+  if(fp){if(r.fetch_pub){fp.style.display='block';fp.textContent='fetch key public half (authorize on the source account):\n'+r.fetch_pub;}else{fp.style.display='none';}}}
  catch(e){el.textContent='(status unavailable)';}}
 async function certAct(path,body,label){const o=gE('cert-out');if(o)o.textContent='working… '+(label||'');
  let r;try{r=await api(path,body);}
  catch(e){if(o)o.textContent='request dropped (the GUI may be restarting to apply the new certificate) — reloading…';setTimeout(()=>location.reload(),4500);return;}
  const txt=((r.out||'')+(r.err||'')).trim();if(o)o.textContent=txt||(r.ok===false?(r.err||'failed'):'(ok)');
  if(r.ok===false){toast(r.err||'failed');return r;}
- toast('certificate installed — GUI reconnecting…',true);
+ toast('certificate updated — GUI reconnecting…',true);
  setTimeout(()=>location.reload(),4500);return r;}
 function certSelfSigned(){certAct('cert/self-signed',{cn:gV('cs-cn'),san:gV('cs-san'),days:gV('cs-days')},'generating self-signed…');}
 function certImport(){const cert=gV('ci-cert'),key=gV('ci-key');
  if(!/BEGIN CERTIFICATE/.test(cert)){toast('paste a certificate PEM');return;}
  if(!/BEGIN (RSA |EC |ENCRYPTED )?PRIVATE KEY/.test(key)){toast('paste a private key PEM');return;}
  certAct('cert/import',{cert,key,chain:gV('ci-chain')},'importing…');}
-function certPull(){const cert=gV('cp-cert'),key=gV('cp-key');
- if(!cert||!key){toast('cert source and key source are required');return;}
- certAct('cert/pull',{cert,key,chain:gV('cp-chain'),cron:gV('cp-cron')},'pulling…');}
+function certFetch(){const source=gV('cf-source');
+ if(!source){toast('a fetch source (user@host:/path) is required');return;}
+ certAct('cert/fetch',{source,fetch_cert:gV('cf-cert'),fetch_key:gV('cf-key')},'fetching…');}
+async function certFetchKey(){const o=gE('cert-out');if(o)o.textContent='creating/reading fetch key…';
+ let r;try{r=await api('cert/fetch-key',{});}catch(e){if(o)o.textContent='request failed';return;}
+ if(o)o.textContent=((r.out||'')+(r.err||'')).trim()||'(no output)';
+ if(r.ok===false){toast(r.err||'failed');return;}
+ renderCert();}
+function certPushSetup(){const pubkey=gV('cps-pub');
+ if(!/^(ssh-ed25519|ssh-rsa|ecdsa-)/.test(pubkey)){toast('paste the deployer SSH public key');return;}
+ certAct('cert/push-setup',{pubkey,from:gV('cps-from')},'setting up push receiver…');}
 function certAcme(){const domain=gV('ca-domain'),dns=gV('ca-dns');
  if(!domain||!dns){toast('domain and DNS provider are required');return;}
  certAct('cert/acme',{domain,dns},'issuing via ACME (this can take a minute)…');}
-function certDeploy(){certAct('cert/deploy',{},'deploying staged cert…');}
 function renderToolsRelays(){const sel=gE('mt-relay');if(!sel)return;
  const order=(CFG.relays||{}).order||[];const defs=(CFG.relays||{}).defs||{};
  const names=order.concat(Object.keys(defs).filter(n=>!order.includes(n)));
@@ -4257,6 +4556,9 @@ map_pkg() {  # logical name -> distro package name
     dnf:cron|yum:cron) echo "cronie";;
     *:python3)     echo "python3";;
     *:ca-certs)    echo "ca-certificates";;
+    apt:openssh)   echo "openssh-client";;
+    dnf:openssh|yum:openssh) echo "openssh-clients";;
+    *:openssh)     echo "openssh-client";;
     *)             echo "$1";;
   esac
 }
@@ -4279,6 +4581,7 @@ install_prereqs() {
   python3 -c 'import yaml' >/dev/null 2>&1        || want+=("yaml")
   command -v crontab   >/dev/null 2>&1            || want+=("cron")
   command -v openssl   >/dev/null 2>&1            || want+=("openssl")
+  command -v ssh-keygen >/dev/null 2>&1           || want+=("openssh")
   [ -f /etc/ssl/certs/ca-certificates.crt ]      || want+=("ca-certs")
   if [ ${#want[@]} -eq 0 ]; then
     info "All prerequisites present."
@@ -5596,19 +5899,21 @@ This script OWNS syslog-ng and Postfix on this box. syslog-ng listens on UDP/TCP
                             (default under $BACKUP_DIR); --password = AES-256 encrypt
   restore <file> [-y] [--password]   Restore config from a backup (.tar.gz or
                             encrypted .tar.gz.enc); regenerates afterwards
-  cert {status|self-signed|import|pull|deploy|acme}   Manage the TLS certificate
-                            used by the 6514 syslog listener AND the web GUI HTTPS:
-                              status                           show subject/SAN/expiry/key-match
+  cert {status|mode|self-signed|import|fetch|fetch-key|push-setup|refresh|acme}
+                            Manage the TLS cert for the 6514 listener AND web GUI.
+                            A persisted CERT_MODE drives it (self-signed by default):
+                              status                           mode + subject/SAN/expiry/key-match
+                              mode selfsigned|custom|fetch|push [opts]   switch mode
                               self-signed [--cn CN] [--san a,b] [--days N]
-                              import --cert F --key F [--chain F]
-                              pull --cert SRC --key SRC [--chain SRC] [--cron "SCHED"]
-                                                               SRC = local path or user@host:path
-                              deploy [--cert F --key F [--chain F]] [--inbox DIR]
-                                                               PUSH target: install a cert dropped
-                                                               in the inbox ($CERT_INBOX) by a
-                                                               remote manager, then reload
+                              import --cert F --key F [--chain F]         your own files (custom)
+                              fetch                            pull now from CERT_FETCH_SOURCE
+                              fetch-key                        make/show the ed25519 fetch key
+                              push-setup [PUBKEY|-]            create the restricted push user
+                              refresh                          reconcile + reload (timer/path unit)
                               acme --domain D --dns PROVIDER [--acme-sh PATH]
                                                                issue/renew via acme.sh DNS-01
+                            PUSH (wire-compatible with docker-dashboard): a manager runs
+                              cat fullchain.pem privkey.pem | ssh -i KEY ddcertpush@host
   uninstall [opts]          Remove all traces: code, GUI service, cron, syslog-ng
                             fragment + managed config, Postfix settings, config,
                             secrets, DB, logs. Options:
@@ -5655,6 +5960,7 @@ main() {
     backup)                cmd_backup "$@";;
     restore)               cmd_restore "$@";;
     cert|certs|tls)        cmd_cert "$@";;
+    --cert-receive)        cert_receive;;   # forced-command entry for pushed certs
     ensure-apprise)        need_root; ensure_apprise && info "Apprise is installed." || die "Apprise install failed; try: apt install python3-apprise";;
     uninstall)             cmd_uninstall "$@";;
     version|--version)     echo "$VERSION";;
