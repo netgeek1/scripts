@@ -89,7 +89,7 @@ screen (browse received syslog by host/date, live tail, search, + the alert log)
 a **Rule Test** screen (classify pasted or replayed lines against your rules),
 Tools (dry-run, test email, validate, regen, sweep, install), and a
 **Certificates** tab (view the TLS cert and install one via self-signed, pasted
-PEM, import, pull, or ACME). It runs as a systemd unit (`alert-webui.service`).
+PEM, import, fetch, push-receiver setup, or ACME). It runs as a systemd unit (`alert-webui.service`).
 
 > It edits privileged config and can reload syslog-ng, so don't expose it
 > unauthenticated on an untrusted network — use `basic` auth (and TLS) for anything
@@ -98,26 +98,32 @@ PEM, import, pull, or ACME). It runs as a systemd unit (`alert-webui.service`).
 ## 6. Certificates (TLS)
 
 One keypair at `/etc/alerts/tls/{cert,key}.pem` serves **both** the 6514 syslog
-listener and the web GUI HTTPS. A self-signed pair is made at install; manage it
-with `cert` (menu option `c`). Every change validates key↔cert, then reloads both.
+listener and the web GUI HTTPS. A persisted **mode** (selfsigned/custom/fetch/push)
+decides where it comes from; `ensure_cert` runs on install, a daily timer re-checks,
+and a path unit redeploys on change. Manage it with `cert` (menu `c`) or the GUI.
 
 ```bash
-sudo ./syslog-alert-router.sh cert status                              # subject/SAN/expiry/key-match
+sudo ./syslog-alert-router.sh cert status                              # mode + SAN/expiry/key-match
 sudo ./syslog-alert-router.sh cert self-signed --cn syslog.lan --san "10.0.0.9"
-sudo ./syslog-alert-router.sh cert import --cert c.pem --key k.pem --chain chain.pem
-sudo ./syslog-alert-router.sh cert pull --cert user@host:/certs/fullchain.pem \
-     --key user@host:/certs/privkey.pem --cron "0 3 * * 0"             # scp, optionally scheduled
-sudo ./syslog-alert-router.sh cert acme --domain syslog.example.net --dns dns_cf  # acme.sh DNS-01
+sudo ./syslog-alert-router.sh cert import --cert c.pem --key k.pem --chain chain.pem   # custom
+sudo ./syslog-alert-router.sh cert fetch-key                           # ed25519 pull key to authorize
+sudo ./syslog-alert-router.sh cert mode fetch --source certsync@vault:/certs; cert fetch
+sudo ./syslog-alert-router.sh cert acme --domain syslog.example.net --dns dns_cf       # acme.sh DNS-01
 ```
 
-**Push** (a central cert manager deploys to this box): drop the cert in the inbox
-and trigger a reload over SSH — the natural post-deploy hook for an acme.sh /
-wildcard host:
+**Push** (a central cert manager deploys to this box, wire-compatible with the
+docker-dashboard `--cert-receive` protocol). Set up the restricted receiver once with
+the deployer's **public** key:
 
 ```bash
-scp fullchain.pem root@syslogbox:/etc/alerts/tls/incoming/cert.pem
-scp privkey.pem   root@syslogbox:/etc/alerts/tls/incoming/key.pem
-ssh root@syslogbox syslog-alert-router cert deploy      # installs + reloads, clears the inbox
+sudo ./syslog-alert-router.sh cert push-setup deployer_key.pub   # creates ddcertpush, mode=push
+```
+
+Then the manager pushes with no root, no scp, no remote command:
+
+```bash
+cat fullchain.pem privkey.pem | ssh -i KEY ddcertpush@syslogbox
+# -> DD-CERT-RECEIVE OK changed sha256=... notafter=... live=yes
 ```
 
 Prefer not to use files? Menu option `c` → `t` (and the GUI **Certificates** tab)
@@ -139,8 +145,8 @@ so the page reconnects a few seconds after you apply it.
 | Force escalation/digest pass | `sweep` |
 | Manage the web GUI | `webui {enable\|disable\|password\|config\|status}` |
 | Back up / restore config (optionally AES-256 encrypted) | `backup [--password]` / `restore <file> [--password]` (or web GUI → Tools: create/download/delete/import/restore) |
-| Manage the TLS cert (6514 + web GUI) | `cert {status\|self-signed\|import\|pull\|deploy\|acme}` (or menu `c`) |
-| Receive a pushed cert from a central manager | `cert deploy` (drains `/etc/alerts/tls/incoming/`) |
+| Manage the TLS cert (6514 + web GUI) | `cert {status\|mode\|self-signed\|import\|fetch\|fetch-key\|push-setup\|acme}` (or menu `c`) |
+| Receive a pushed cert from a central manager | `cert push-setup KEY.pub`, then deployer runs `cat fullchain.pem privkey.pem \| ssh ddcertpush@host` |
 | State of everything | `status` |
 
 ## Notes
