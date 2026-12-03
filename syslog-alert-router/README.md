@@ -403,7 +403,10 @@ The four modes:
        --san "alerts.example.net,10.0.0.9" --days 3650
   ```
 - **custom** — install your own files (leaf, key, optional chain → fullchain), or
-  **paste** the PEM (menu option `t`, or the GUI textareas):
+  **paste** the PEM (menu option `t`, or the GUI textareas). On the CLI the paste is
+  hidden and auto-completing: the certificate chain ends 3 s after the paste (or on
+  `END` / Ctrl-D), and the **private key is typed hidden and ends automatically at its
+  `-----END …PRIVATE KEY-----` line** — no terminator to type:
   ```bash
   sudo ./syslog-alert-router.sh cert import --cert server.pem --key server.key --chain chain.pem
   ```
