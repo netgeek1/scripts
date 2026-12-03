@@ -4,6 +4,25 @@ All notable changes to `syslog-alert-router.sh` are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [3.26.0] - 2026-12-02
+### Changed
+- **Docker is now its own top-level menu section, and the menu adapts when
+  containerized.** On a host where the syslog container exists, the main menu becomes
+  Docker-centric (the bare-metal Setup/Operate actions, which manage a *local* install,
+  are hidden); otherwise a **Docker** section sits alongside Setup/Operate/Maintenance.
+- **The Docker submenu now has full app parity.** Besides container lifecycle
+  (rebuild/start/stop/restart/logs/shell/status/uninstall) it exposes every in-container
+  app action — Rules, Relays, Certificates, Web GUI, Mail relay, Log archive, Regenerate,
+  Validate, Test email, Dry-run, Sweep, Backup, Restore, and the app (dispatcher) log —
+  each run inside the container via `docker exec`.
+
+### Added
+- **`menu <section>` opens any submenu directly from the CLI**
+  (`rules|relays|cert|webui|mta|archive|backup|restore|dryrun|mailtest|docker|uninstall`),
+  so every menu is scriptable and reachable in the container as
+  `syslog-alert-router menu <section>`. The Docker submenu uses this (e.g.
+  `docker menu cert`), and `docker <app-cmd>` passthrough still works for everything.
+
 ## [3.25.2] - 2026-12-02
 ### Changed
 - **`docker uninstall` now removes Docker Engine too when the syslog container was the
