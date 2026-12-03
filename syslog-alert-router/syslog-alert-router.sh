@@ -31,7 +31,7 @@
 #   /etc/cron.d/alert-sweeper
 #
 set -euo pipefail
-VERSION="3.24.0"
+VERSION="3.25.0"
 
 ORIG_ARGV=("$@")
 SELF="$(readlink -f "$0" 2>/dev/null || echo "$0")"
@@ -77,10 +77,6 @@ CONTAINER_INTERVAL="${CONTAINER_INTERVAL:-300}"   # seconds between in-container
 # Host-side Docker manager (`docker` subcommand). The image COPYs THIS script in.
 DOCKER_IMAGE="${ALERT_IMAGE:-syslog-alert-router}"
 DOCKER_CTR="${ALERT_CONTAINER_NAME:-syslog-alert-router}"
-DOCKER_BUILD_DIR="${ALERT_BUILD_DIR:-/opt/syslog-alert-router}"
-DV_ETC="${ALERT_VOL_ETC:-alertrtr_etc}"; DV_DB="${ALERT_VOL_DB:-alertrtr_db}"
-DV_LOG="${ALERT_VOL_LOG:-alertrtr_log}"; DV_ARCHIVE="${ALERT_VOL_ARCHIVE:-alertrtr_archive}"
-DV_BACKUP="${ALERT_VOL_BACKUP:-alertrtr_backup}"
 MAILLOG="${MAILLOG:-/var/log/mail.log}"
 INSTALL_DEPS="${INSTALL_DEPS:-0}"
 RELAY="${RELAY:-}"            # relay NAME for 'mailtest --relay NAME'
@@ -534,6 +530,7 @@ cert_status() {
 
 # ---- systemd units -----------------------------------------------------------
 ensure_cert_units() {
+  in_container && return 0   # the in-container scheduler refreshes the cert, not systemd
   command -v systemctl >/dev/null 2>&1 || return 0
   atomic_write /etc/systemd/system/alert-cert-refresh.service 0644 <<EOF
 [Unit]
@@ -986,7 +983,7 @@ try:
 except ImportError:  # surfaced with a clear message by callers
     yaml = None
 
-__version__ = "3.24.0"
+__version__ = "3.25.0"
 
 CONFIG_DIR = os.environ.get("ALERT_CONFIG_DIR", "/etc/alerts/config")
 TEMPLATE_DIR = os.environ.get("ALERT_TEMPLATE_DIR", "/etc/alerts/templates")
@@ -2429,7 +2426,7 @@ try:
 except ImportError:
     yaml = None
 
-__version__ = "3.24.0"
+__version__ = "3.25.0"
 
 CONFIG_DIR = os.environ.get("ALERT_CONFIG_DIR", "/etc/alerts/config")
 SECRETS_DIR = os.environ.get("ALERT_SECRETS_DIR", "/etc/alerts/secrets")
@@ -5665,87 +5662,137 @@ cmd_container() {
   exec supervisord -n
 }
 
-# ---- host-side Docker manager ----------------------------------------------
-# One file: `docker install` builds an all-in-one image that COPYs THIS script in
-# and runs it (the `container` entrypoint) under supervisord on the host network.
-# Because the image contains the exact script you ran, there is nothing to keep in
-# sync -- no second artifact, no embedded copy.
+# ---- host-side Docker manager (standard: docker-ce + compose plugin) --------
+# One file: `docker install` builds an all-in-one image whose Dockerfile COPYs THIS
+# script in and runs it (the `container` entrypoint) under supervisord on the host
+# network, orchestrated by a generated docker-compose.yml. Because the image is built
+# from the very file you ran, there is no second artifact to keep in sync.
+DOCKER_DIR="${ALERT_BUILD_DIR:-/opt/syslog-alert-router}"
+DOCKER_PROJECT="${ALERT_PROJECT:-syslog-alert-router}"
+COMPOSE_FILE="$DOCKER_DIR/docker-compose.yml"
+
 _docker_up() { command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; }
-_docker_need_ctr() { docker inspect "$DOCKER_CTR" >/dev/null 2>&1 || die "No '$DOCKER_CTR' container yet -- run: $0 docker install"; }
+_compose() { docker compose -f "$COMPOSE_FILE" -p "$DOCKER_PROJECT" "$@"; }
+_docker_need() { [ -f "$COMPOSE_FILE" ] || die "not installed yet -- run: $0 docker install"; }
 _docker_running() { [ "$(docker inspect -f '{{.State.Running}}' "$DOCKER_CTR" 2>/dev/null)" = true ]; }
 
+# Install Docker Engine + compose plugin the standard way (docker-ce), add the
+# invoking user to the docker group.
 docker_install_engine() {
-  _docker_up && { info "Docker present: $(docker --version 2>/dev/null | sed 's/Docker version //')"; return 0; }
-  need_root
-  info "Installing Docker Engine..."
-  if command -v apt-get >/dev/null 2>&1; then
-    DEBIAN_FRONTEND=noninteractive apt-get update -qq || true
-    DEBIAN_FRONTEND=noninteractive apt-get install -y ca-certificates curl gnupg >/dev/null 2>&1 || true
-    if ! DEBIAN_FRONTEND=noninteractive apt-get install -y docker.io >/dev/null 2>&1; then
-      install -m 0755 -d /etc/apt/keyrings
-      curl -fsSL https://download.docker.com/linux/ubuntu/gpg | gpg --dearmor -o /etc/apt/keyrings/docker.gpg
-      chmod a+r /etc/apt/keyrings/docker.gpg
-      . /etc/os-release
-      echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.gpg] https://download.docker.com/linux/ubuntu ${VERSION_CODENAME} stable" >/etc/apt/sources.list.d/docker.list
-      DEBIAN_FRONTEND=noninteractive apt-get update -qq
-      DEBIAN_FRONTEND=noninteractive apt-get install -y docker-ce docker-ce-cli containerd.io >/dev/null
-    fi
-    command -v systemctl >/dev/null 2>&1 && systemctl enable --now docker >/dev/null 2>&1 || true
-  else die "Install Docker manually, then re-run."; fi
-  _docker_up || die "Docker still not reachable (is the daemon running?)."
-  info "Docker installed."
+  _docker_up && { info "Docker present: $(docker --version 2>/dev/null | sed 's/Docker version //')"; }
+  if ! command -v docker >/dev/null 2>&1; then
+    need_root
+    info "Installing Docker Engine + compose plugin..."
+    apt-get update
+    apt-get install -y ca-certificates curl gnupg lsb-release openssl
+    install -m 0755 -d /etc/apt/keyrings
+    curl -fsSL https://download.docker.com/linux/ubuntu/gpg | gpg --dearmor -o /etc/apt/keyrings/docker.gpg
+    chmod a+r /etc/apt/keyrings/docker.gpg
+    echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.gpg] https://download.docker.com/linux/ubuntu $(lsb_release -cs) stable" >/etc/apt/sources.list.d/docker.list
+    apt-get update
+    apt-get install -y docker-ce docker-ce-cli containerd.io docker-compose-plugin
+    systemctl enable --now docker >/dev/null 2>&1 || true
+    info "Docker installed."
+  fi
+  docker compose version >/dev/null 2>&1 || die "docker compose plugin not available."
+  local ru="${SUDO_USER:-}"
+  if [ -n "$ru" ] && [ "$ru" != root ]; then
+    getent group docker >/dev/null || groupadd docker || true
+    id "$ru" 2>/dev/null | grep -q '(docker)' || { usermod -aG docker "$ru" 2>/dev/null && warn "added $ru to the docker group (log out/in to use docker without sudo)"; }
+  fi
+  _docker_up || die "Docker daemon not reachable (is it running?)."
 }
 
-docker_build_image() {
-  docker_install_engine
+docker_write_context() {
   [ -f "$SELF" ] || die "cannot locate this script on disk to build from ($SELF)"
-  mkdir -p "$DOCKER_BUILD_DIR"
-  cp -f "$SELF" "$DOCKER_BUILD_DIR/syslog-alert-router"; chmod 0755 "$DOCKER_BUILD_DIR/syslog-alert-router"
-  atomic_write "$DOCKER_BUILD_DIR/Dockerfile" 0644 <<'DOCKERFILE'
+  mkdir -p "$DOCKER_DIR"
+  cp -f "$SELF" "$DOCKER_DIR/syslog-alert-router"; chmod 0755 "$DOCKER_DIR/syslog-alert-router"
+  atomic_write "$DOCKER_DIR/Dockerfile" 0644 <<'DOCKERFILE'
 FROM ubuntu:24.04
 ENV DEBIAN_FRONTEND=noninteractive ALERT_CONTAINER=1
-# Postfix must not prompt; the app configures main.cf at first run.
+# Postfix must not prompt; the app configures main.cf at first run. No cron/systemd:
+# the in-container scheduler replaces cron and supervisord is the init.
 RUN echo "postfix postfix/main_mailer_type select No configuration" | debconf-set-selections \
  && apt-get update \
  && apt-get install -y --no-install-recommends \
-      syslog-ng-core python3 python3-yaml openssl openssh-client sudo \
-      postfix supervisor tini ca-certificates tzdata procps iproute2 cron \
- && apt-get install -y --no-install-recommends python3-apprise || true \
+      syslog-ng-core python3 python3-yaml python3-pip openssl openssh-client sudo \
+      postfix supervisor ca-certificates tzdata procps iproute2 \
+ && pip3 install --no-cache-dir --break-system-packages apprise || true \
+ && apt-get purge -y python3-pip >/dev/null 2>&1 || true \
+ && apt-get autoremove -y >/dev/null 2>&1 || true \
  && rm -rf /var/lib/apt/lists/*
 COPY syslog-alert-router /usr/local/sbin/syslog-alert-router
 RUN chmod 0755 /usr/local/sbin/syslog-alert-router && mkdir -p /var/lib/syslog-ng /var/spool/postfix
-ENTRYPOINT ["/usr/bin/tini","--","/usr/local/sbin/syslog-alert-router","container"]
+ENTRYPOINT ["/usr/local/sbin/syslog-alert-router","container"]
 DOCKERFILE
-  info "Building $DOCKER_IMAGE:$VERSION (pulls Ubuntu packages; first build needs internet)"
-  docker build -t "$DOCKER_IMAGE:$VERSION" -t "$DOCKER_IMAGE:latest" "$DOCKER_BUILD_DIR" || die "docker build failed"
-  info "Built $DOCKER_IMAGE:$VERSION"
+
+  local tz="Etc/UTC"; [ -f /etc/timezone ] && tz="$(cat /etc/timezone 2>/dev/null || echo Etc/UTC)"
+  local archive_line archive_vol=""
+  if [ -n "${ALERT_ARCHIVE_HOSTDIR:-}" ]; then
+    mkdir -p "$ALERT_ARCHIVE_HOSTDIR"
+    archive_line="      - \"$ALERT_ARCHIVE_HOSTDIR:/logs\""
+  else
+    archive_line="      - \"alertrtr_archive:/logs\""
+    archive_vol=$'  alertrtr_archive: {}\n'
+  fi
+  atomic_write "$COMPOSE_FILE" 0644 <<EOF
+# Generated by syslog-alert-router.sh -- do not edit; change via '$0 docker ...'.
+name: $DOCKER_PROJECT
+services:
+  syslog-alert-router:
+    build: .
+    image: "$DOCKER_IMAGE:$VERSION"
+    pull_policy: never            # built locally from this script
+    container_name: "$DOCKER_CTR"
+    network_mode: host            # 514/udp+tcp, 6514, 25 bind directly; real sender IPs
+    restart: unless-stopped
+    init: true                    # reaps zombies (docker-init); supervisord supervises
+    cap_add: ["NET_BIND_SERVICE"]
+    environment:
+      ALERT_CONTAINER: "1"
+      TZ: "$tz"
+    volumes:
+      - "alertrtr_etc:/etc/alerts"
+      - "alertrtr_db:/var/lib/alerts"
+      - "alertrtr_log:/var/log/alerts"
+      - "alertrtr_backup:/var/backups/alerts"
+$archive_line
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "5" }
+volumes:
+  alertrtr_etc: {}
+  alertrtr_db: {}
+  alertrtr_log: {}
+  alertrtr_backup: {}
+$archive_vol
+EOF
+  info "Wrote $DOCKER_DIR/{Dockerfile,syslog-alert-router,docker-compose.yml}"
 }
 
-_docker_archive_mount() {
-  if [ -n "${ALERT_ARCHIVE_HOSTDIR:-}" ]; then mkdir -p "$ALERT_ARCHIVE_HOSTDIR"; printf '%s:/logs' "$ALERT_ARCHIVE_HOSTDIR"
-  else docker volume inspect "$DV_ARCHIVE" >/dev/null 2>&1 || docker volume create "$DV_ARCHIVE" >/dev/null; printf '%s:/logs' "$DV_ARCHIVE"; fi
-}
-
-docker_run_container() {
-  local v am; am="$(_docker_archive_mount)"
-  for v in "$DV_ETC" "$DV_DB" "$DV_LOG" "$DV_BACKUP"; do docker volume inspect "$v" >/dev/null 2>&1 || docker volume create "$v" >/dev/null; done
-  info "Starting container $DOCKER_CTR (host network)"
-  docker rm -f "$DOCKER_CTR" >/dev/null 2>&1 || true
-  docker run -d --name "$DOCKER_CTR" --network host --restart unless-stopped --cap-add NET_BIND_SERVICE \
-    -e ALERT_CONTAINER=1 \
-    -v "$DV_ETC:/etc/alerts" -v "$DV_DB:/var/lib/alerts" -v "$DV_LOG:/var/log/alerts" \
-    -v "$DV_BACKUP:/var/backups/alerts" -v "$am" \
-    "$DOCKER_IMAGE:$VERSION" >/dev/null || die "docker run failed"
-  info "Container started. Follow logs: $0 docker logs"
+# Wait for the first-run init (code+config+cert) to finish before reporting status.
+docker_wait_ready() {
+  local i=0
+  printf '  waiting for first-run init'
+  while [ "$i" -lt 60 ]; do
+    docker exec "$DOCKER_CTR" test -f /etc/alerts/.container-initialized >/dev/null 2>&1 && { echo " ok"; return 0; }
+    _docker_running || { echo; warn "container exited during init -- see: $0 docker logs"; return 1; }
+    printf '.'; sleep 2; i=$((i + 1))
+  done
+  echo; warn "init still not complete after 2 min -- check: $0 docker logs"; return 1
 }
 
 cmd_docker() {
   in_container && die "you're inside the container already; 'docker' is a host-side command."
   local sub="${1:-}"; [ $# -gt 0 ] && shift || true
   case "$sub" in
-    install)
-      docker_build_image; docker_run_container
-      _docker_running && docker exec "$DOCKER_CTR" syslog-alert-router status 2>/dev/null || true
+    install|upgrade|update)
+      docker_install_engine
+      docker_write_context
+      info "Building + starting (docker compose up -d --build; first build needs internet)"
+      _compose up -d --build || die "docker compose up failed"
+      docker_wait_ready || true
+      echo; _docker_running && docker exec "$DOCKER_CTR" syslog-alert-router status 2>/dev/null || true
       cat <<EOF
 
 Next (these open the app's own menus INSIDE the container):
@@ -5753,33 +5800,29 @@ Next (these open the app's own menus INSIDE the container):
 Point your gear at this host: syslog UDP/TCP 514, TLS 6514; mail -> :25.
 EOF
       ;;
-    upgrade|update) docker_build_image; docker_run_container; info "Upgraded to $VERSION and restarted.";;
-    start)   _docker_need_ctr; docker start "$DOCKER_CTR" >/dev/null && info "started";;
-    stop)    _docker_need_ctr; docker stop "$DOCKER_CTR" >/dev/null && info "stopped";;
-    restart) _docker_need_ctr; docker restart "$DOCKER_CTR" >/dev/null && info "restarted";;
-    logs)    _docker_need_ctr; docker logs -f --tail 200 "$DOCKER_CTR";;
-    shell|sh|bash) _docker_need_ctr; docker exec -it "$DOCKER_CTR" bash;;
+    start)   _docker_need; _compose start || _compose up -d; info "started";;
+    stop)    _docker_need; _compose stop; info "stopped";;
+    restart) _docker_need; _compose restart; info "restarted";;
+    logs)    _docker_need; _compose logs -f --tail 200;;
+    ps)      _docker_need; _compose ps;;
+    shell|sh|bash) _docker_need; docker exec -it "$DOCKER_CTR" bash;;
     status)
-      if docker inspect "$DOCKER_CTR" >/dev/null 2>&1; then
-        printf 'container: %s  image: %s  state: %s\n' "$DOCKER_CTR" \
-          "$(docker inspect -f '{{.Config.Image}}' "$DOCKER_CTR" 2>/dev/null)" \
-          "$(docker inspect -f '{{.State.Status}}' "$DOCKER_CTR" 2>/dev/null)"
+      if [ -f "$COMPOSE_FILE" ]; then
+        _compose ps 2>/dev/null || true
         _docker_running && docker exec "$DOCKER_CTR" syslog-alert-router status || true
       else info "not installed (run: $0 docker install)"; fi;;
     uninstall)
-      _docker_need_ctr
-      local purge=""; [ "${1:-}" = "--purge" ] && purge=1
-      docker rm -f "$DOCKER_CTR" >/dev/null 2>&1 || true
-      if [ -n "$purge" ]; then docker volume rm "$DV_ETC" "$DV_DB" "$DV_LOG" "$DV_BACKUP" "$DV_ARCHIVE" >/dev/null 2>&1 || true; info "container + data volumes removed"
-      else info "container removed; data volumes kept ($DV_ETC $DV_DB $DV_LOG $DV_ARCHIVE $DV_BACKUP)"; fi;;
+      _docker_need
+      if [ "${1:-}" = "--purge" ]; then _compose down -v || true; info "container + data volumes removed"
+      else _compose down || true; info "container removed; data volumes kept"; fi;;
     ""|help|-h|--help)
       cat <<EOF
-usage: $0 docker {install|upgrade|start|stop|restart|logs|shell|status|uninstall [--purge]}
+usage: $0 docker {install|upgrade|start|stop|restart|logs|ps|shell|status|uninstall [--purge]}
        $0 docker <app-cmd> [args]   run an app command inside the container (relays, rules, cert, webui, ...)
 EOF
       ;;
     *)  # pass any other verb straight through to the app inside the container
-      _docker_need_ctr; _docker_running || die "container '$DOCKER_CTR' is not running (start it first)."
+      _docker_need; _docker_running || die "container '$DOCKER_CTR' is not running (start it first)."
       docker exec -it "$DOCKER_CTR" syslog-alert-router "$sub" "$@";;
   esac
 }
