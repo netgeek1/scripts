@@ -4,6 +4,18 @@ All notable changes to `syslog-alert-router.sh` are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [3.26.3] - 2026-12-02
+### Fixed
+- **Enabling the web GUI inside a running container didn't start it.** supervisord's
+  program list was fixed at container boot from `webui.yaml`, so enabling the GUI later
+  updated the config but never added the `alert-webui` program. `webui_apply` now, in a
+  container, regenerates the supervisord config and runs `supervisorctl reread/update`
+  so the GUI is added and started (or removed and stopped) immediately — no restart
+  needed. (A `docker upgrade`/restart also picks it up from the persisted config.)
+- **Hardened postfix startup under supervisord** (it could get stuck STARTING): the
+  program now fixes queue permissions and clears a stale `master.pid` before
+  `exec postfix start-fg`, with a longer `startsecs`.
+
 ## [3.26.2] - 2026-12-02
 ### Added
 - **`docker status` now self-diagnoses the services.** Alongside the app status it
