@@ -31,7 +31,7 @@
 #   /etc/cron.d/alert-sweeper
 #
 set -euo pipefail
-VERSION="3.26.2"
+VERSION="3.26.3"
 
 ORIG_ARGV=("$@")
 SELF="$(readlink -f "$0" 2>/dev/null || echo "$0")"
@@ -983,7 +983,7 @@ try:
 except ImportError:  # surfaced with a clear message by callers
     yaml = None
 
-__version__ = "3.26.2"
+__version__ = "3.26.3"
 
 CONFIG_DIR = os.environ.get("ALERT_CONFIG_DIR", "/etc/alerts/config")
 TEMPLATE_DIR = os.environ.get("ALERT_TEMPLATE_DIR", "/etc/alerts/templates")
@@ -2426,7 +2426,7 @@ try:
 except ImportError:
     yaml = None
 
-__version__ = "3.26.2"
+__version__ = "3.26.3"
 
 CONFIG_DIR = os.environ.get("ALERT_CONFIG_DIR", "/etc/alerts/config")
 SECRETS_DIR = os.environ.get("ALERT_SECRETS_DIR", "/etc/alerts/secrets")
@@ -4992,13 +4992,20 @@ webui_apply() {
   local en auth; en="$(webui_get enabled)"; auth="$(webui_get auth)"
   case "$en" in 1|true|True|yes|on) en=1;; *) en=0;; esac
   if [ "$en" != 1 ]; then
-    command -v systemctl >/dev/null 2>&1 && systemctl disable --now alert-webui >/dev/null 2>&1 || true
+    if in_container; then _container_supervisor_sync   # regenerate without alert-webui -> supervisord stops it
+    else command -v systemctl >/dev/null 2>&1 && systemctl disable --now alert-webui >/dev/null 2>&1 || true; fi
     return 0
   fi
   if [ "$auth" = basic ] && [ ! -s "$WEBUI_PASS" ]; then
     warn "Web GUI auth=basic but no password set. Run: $0 webui password"; return 1
   fi
   write_webui_service
+  if in_container; then
+    _container_supervisor_sync   # add + start alert-webui under supervisord now
+    local sch2; [ "$(webui_get tls)" = "True" ] && sch2=https || sch2=http
+    info "Web GUI supervised; running at $sch2://$(webui_get bind):$(webui_get port)/"
+    return 0
+  fi
   if command -v systemctl >/dev/null 2>&1; then
     systemctl enable alert-webui >/dev/null 2>&1 || true
     if systemctl restart alert-webui >/dev/null 2>&1; then
@@ -5591,8 +5598,9 @@ stderr_logfile_maxbytes=0
 priority=10
 
 [program:postfix]
-command=/usr/sbin/postfix start-fg
+command=/bin/sh -c "postfix set-permissions >/dev/null 2>&1; rm -f /var/spool/postfix/pid/master.pid; exec /usr/sbin/postfix start-fg"
 autorestart=true
+startsecs=3
 startretries=10
 stdout_logfile=/dev/stdout
 stdout_logfile_maxbytes=0
@@ -5623,6 +5631,16 @@ stderr_logfile_maxbytes=0
 priority=40
 EOF
     info "web GUI enabled -> supervised as alert-webui"
+  fi
+}
+
+# Re-generate the supervisord config and make supervisord pick up added/removed
+# programs (e.g. the web GUI after it's enabled/disabled while the container runs).
+_container_supervisor_sync() {
+  write_supervisord_conf
+  if command -v supervisorctl >/dev/null 2>&1; then
+    supervisorctl reread >/dev/null 2>&1 || true
+    supervisorctl update >/dev/null 2>&1 || true
   fi
 }
 
