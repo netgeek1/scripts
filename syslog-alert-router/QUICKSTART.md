@@ -186,6 +186,11 @@ reconnects a few seconds after you apply it.
   dispatcher.
 - Push/webhook needs the `apprise` library — the installer pulls it in
   automatically when an apprise relay is configured.
+- Test before you rely on it: a relay **group** has a **test** button (GUI) / `t) test
+  group` (CLI) that fires the whole plan; the **Rule Test** page's **Live mode** (or
+  `alert-dispatcher.py --fire RULE --message "…" [--to you@example.com]`) sends a real
+  alert for a matched rule, with an optional override recipient so you can send it to
+  yourself.
 - `uninstall` removes all traces by default (code, GUI service, cron, fragment,
   config, secrets, DB, logs), restores your pre-install `syslog-ng.conf`, and
   reverts Postfix. Your received-log archive and OS packages are kept unless you
