@@ -196,6 +196,13 @@ The same thing is available in the web GUI's **Relay groups** editor (Relays tab
 `rules`/dry-run views show the fully resolved plan, e.g.
 `@ops-all{(email-primary → email-backup) + discord}` (`+` = at once, `→` = failover).
 
+Each group has a **test** button (GUI) / **t) test group** (CLI relay-groups menu) that
+sends a test message through the whole plan — a `mode: all` group fires every relay at
+once, a `failover` group walks the chain — so you can confirm fan-out before relying on
+it. (`mailtest --relay @name you@example.com` does the same from the shell.) To test a
+*rule* end to end — recipients, template, and relay plan — use **Live mode** on the Rule
+Test page, or `alert-dispatcher.py --fire RULE --message "…" [--to you@example.com]`.
+
 ### Mail relay configuration (option 8)
 
 Configures Postfix as a smarthost: it listens on **SMTP/25**, accepts mail only
@@ -385,7 +392,10 @@ editor for HTML and a preview), relays (incl. apprise, each with one-click **tes
 archive/retention settings,
 a **Logs** screen (browse received syslog by host/date, live tail, search, plus
 the alert log), a **Rule Test** screen (classify pasted or replayed log lines
-against your rules, non-destructively, and create a rule from any line), tools (dry-run, test email via a relay dropdown, validate,
+against your rules, non-destructively, create a rule from any line, and — with the
+opt-in **Live mode** checkbox — send a real alert for a chosen match through its relay
+plan, with an optional override recipient so you can send the test to yourself),
+tools (dry-run, test email via a relay dropdown, validate,
 regenerate, sweep, install, and config backup/restore), and a **Certificates** tab
 (view the current TLS cert and install a new one by self-signed regen, pasting
 PEM, importing, fetching (pull), push-receiver setup, or ACME — see Certificate management).
