@@ -4,6 +4,24 @@ All notable changes to `syslog-alert-router.sh` are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [3.27.0] - 2026-12-03
+### Changed
+- **Web GUI rule editor: Relay(s) is now a multi-select with a real failover chain.**
+  The free-text relay box is replaced by a Ctrl/Cmd-click list of your defined relays;
+  the click order becomes the per-rule failover order, and selecting none means "use the
+  default chain". Severity is now a dropdown (critical/high/medium/low/info) since the
+  engine assigns exactly one severity per rule.
+- **Evaluation order and the default Failover order are now click-to-order multi-selects.**
+  Evaluation order: Ctrl/Cmd-click rules in the order they should run (any not picked stay
+  at the end). The Relays tab's order control is relabeled **Default failover order** and
+  made explicit: it's the chain any rule uses when it sets no relay of its own — click
+  relays in priority order (first = tried first). This is the way to make the default a
+  multiple-relay chain.
+### Fixed
+- **Clearing a rule's relay override from the GUI now actually clears it.** The web backend
+  skipped empty values, so blanking the relay field left the old override in place; the
+  rule's relay is now always sent (empty = clear → fall back to the default chain).
+
 ## [3.26.5] - 2026-12-03
 ### Fixed
 - **postfix crash-looped in the container (`exit status 1` → BACKOFF) because two
