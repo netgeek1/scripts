@@ -31,7 +31,7 @@
 #   /etc/cron.d/alert-sweeper
 #
 set -euo pipefail
-VERSION="3.28.0"
+VERSION="3.29.0"
 
 ORIG_ARGV=("$@")
 SELF="$(readlink -f "$0" 2>/dev/null || echo "$0")"
@@ -983,7 +983,7 @@ try:
 except ImportError:  # surfaced with a clear message by callers
     yaml = None
 
-__version__ = "3.28.0"
+__version__ = "3.29.0"
 
 CONFIG_DIR = os.environ.get("ALERT_CONFIG_DIR", "/etc/alerts/config")
 TEMPLATE_DIR = os.environ.get("ALERT_TEMPLATE_DIR", "/etc/alerts/templates")
@@ -1655,7 +1655,42 @@ def main(argv=None):
     ap.add_argument("--classify", action="store_true",
                     help="read JSON [{host,program,message},...] from stdin; "
                          "print matches as JSON (no send, no dedup)")
+    ap.add_argument("--fire", metavar="RULE",
+                    help="actually deliver one alert for RULE through its real relay "
+                         "plan (bypasses dedup and digest). LIVE SEND.")
+    ap.add_argument("--message", default="", help="message body for --fire")
+    ap.add_argument("--to", default="",
+                    help="override recipient(s) for --fire (comma-separated); "
+                         "default = the rule's own recipient group(s)")
     args = ap.parse_args(argv)
+
+    if args.fire:
+        settings, alerts, groups = A.load_config()
+        order, relays = A.load_relays()
+        rgroups = A.load_relay_groups()
+        amap = {a.name: a for a in alerts}
+        al = amap.get(args.fire)
+        if not al:
+            print(json.dumps({"ok": False, "err": "no such rule: %s" % args.fire}))
+            return 2
+        ctx = build_ctx(al, time.strftime("%Y-%m-%dT%H:%M:%S"),
+                        args.host, args.program, args.message, 1)
+        subject = A.render(al.subject, ctx, escape=False)
+        text, html_body = render_bodies(al, ctx, 0)
+        if args.to.strip():
+            to = [t.strip() for t in args.to.split(",") if t.strip()]
+        else:
+            to = A.resolve_recipients(al.recipients, groups)
+        if not to:
+            print(json.dumps({"ok": False, "err": "rule has no recipients; set --to"}))
+            return 2
+        ok, used = A.send_mail(settings, to, subject, text, html_body,
+                               relays=relays, order=order, chain=al.relay_chain,
+                               log=None, severity=al.severity, relay_groups=rgroups)
+        print(json.dumps({"ok": bool(ok), "rule": al.name, "to": to,
+                          "plan": A.describe_plan(al.relay_chain or order, rgroups),
+                          "detail": used}))
+        return 0 if ok else 1
 
     if args.classify:
         settings, alerts, groups = A.load_config()
@@ -2675,7 +2710,7 @@ try:
 except ImportError:
     yaml = None
 
-__version__ = "3.28.0"
+__version__ = "3.29.0"
 
 CONFIG_DIR = os.environ.get("ALERT_CONFIG_DIR", "/etc/alerts/config")
 SECRETS_DIR = os.environ.get("ALERT_SECRETS_DIR", "/etc/alerts/secrets")
@@ -3348,6 +3383,31 @@ def act_mailtest(d):
     return run(a, timeout=90)
 
 
+def act_rule_fire(d):
+    """LIVE: deliver one real alert for a rule through its relay plan (bypasses
+    dedup/digest). Used by the Rule Test page's live-send buttons."""
+    name = d.get("name", "")
+    if not _NAME.match(name):
+        return {"ok": False, "err": "invalid rule name"}
+    a = [sys.executable, DISPATCH, "--fire", name,
+         "--host", d.get("host") or "test-host",
+         "--program", d.get("program") or "test",
+         "--message", d.get("message", "")]
+    if str(d.get("to", "")).strip():
+        a += ["--to", d["to"]]
+    r = run(a, timeout=90)
+    try:
+        info = json.loads((r.get("out") or "").strip() or "{}")
+        if isinstance(info, dict):
+            info.setdefault("ok", r.get("ok", False))
+            if not info.get("ok") and not info.get("err") and r.get("err"):
+                info["err"] = r["err"].strip()
+            return info
+    except Exception:
+        pass
+    return r
+
+
 _ARCHIVE_LINE = re.compile(r"^slogtime=\S+\s+host=(\S+)\s+(.*)$")
 
 
@@ -3563,6 +3623,7 @@ API_POST = {
     "relay/group-set": act_relay_group_set, "relay/group-del": act_relay_group_del,
     "relay/password": act_relay_password, "ruletest": act_ruletest,
     "action": act_main, "test": act_test, "mailtest": act_mailtest,
+    "rule/fire": act_rule_fire,
     "cert/self-signed": act_cert_selfsigned, "cert/import": act_cert_import,
     "cert/acme": act_cert_acme, "cert/mode": act_cert_mode,
     "cert/fetch": act_cert_fetch, "cert/fetch-key": act_cert_fetch_key,
@@ -3922,7 +3983,8 @@ display:none;max-width:90%;box-shadow:0 4px 16px rgba(0,0,0,.3)}
    <div class="card"><pre id="lg-out">(choose a source and View, or search)</pre></div></section>
  <section id="s-ruletest"><h2>Rule test <span class="mut" id="rt-mm"></span></h2>
    <p class="mut" style="font-size:12px;margin:0 0 8px">Run your rules against sample
-     or recorded log lines. Non-destructive: no email is sent and dedup state is untouched.</p>
+     or recorded log lines. By default this is non-destructive — no email is sent and dedup
+     state is untouched. Turn on <b>Live mode</b> below to send a real alert for a chosen match.</p>
    <div class="card">
      <label>Source</label>
      <select id="rt-src" onchange="rtSrcChange()">
@@ -3938,6 +4000,14 @@ display:none;max-width:90%;box-shadow:0 4px 16px rgba(0,0,0,.3)}
        <div class="row"><div><label>Host</label><select id="rt-ahost" onchange="rtAHostChange()"></select></div>
        <div><label>File</label><select id="rt-afile"></select></div></div>
        <p class="mut" style="font-size:12px;margin:4px 0">Replays up to 500 lines from the chosen file through the rule engine.</p>
+     </div>
+     <label style="display:flex;align-items:center;gap:6px;margin-top:10px">
+       <input type="checkbox" id="rt-live" style="width:auto" onchange="gE('rt-liveopts').style.display=this.checked?'block':'none';if(RTRESULTS.length)renderRuleTest(RTRESULTS)">
+       <b style="color:#c0392b">Live mode</b> — allow actually sending matched lines</label>
+     <div id="rt-liveopts" style="display:none;margin-top:4px">
+       <p class="mut" style="color:#c0392b;font-size:12px;margin:4px 0">⚠ Each matched line gets a <b>Send live</b> link that delivers a <b>real</b> alert through that rule's recipients and relay plan (fan-out groups included). Dedup and digest are bypassed, and you confirm each send.</p>
+       <label>Override recipient(s) — optional, comma-separated (blank = the rule's own group(s))</label>
+       <input id="rt-to" placeholder="you@example.com — send the test to yourself instead of real recipients">
      </div>
      <button class="act" style="margin-top:8px" onclick="rtRun()">Test rules</button>
    </div>
@@ -4133,12 +4203,10 @@ function certAcme(){const domain=gV('ca-domain'),dns=gV('ca-dns');
  if(!domain||!dns){toast('domain and DNS provider are required');return;}
  certAct('cert/acme',{domain,dns},'issuing via ACME (this can take a minute)…');}
 function renderToolsRelays(){const sel=gE('mt-relay');if(!sel)return;
- const order=(CFG.relays||{}).order||[];const defs=(CFG.relays||{}).defs||{};
- const names=order.concat(Object.keys(defs).filter(n=>!order.includes(n)));
  const cur=sel.value;
- sel.innerHTML='<option value="">(default chain)</option>'
-  +names.map(n=>`<option value="${esc(n)}">${esc(n)} (${esc((defs[n]||{}).transport||'smtp')})</option>`).join("");
- if(cur&&names.includes(cur))sel.value=cur;}
+ sel.innerHTML='<option value="">(default chain)</option>'+relayOpts();
+ const have=[...sel.options].some(o=>o.value===cur);
+ if(cur&&have)sel.value=cur;}
 function renderRules(){const a=CFG.alerts||{},mm=(CFG.settings||{}).match_mode||"first";
  $("#mm").textContent="(match_mode: "+mm+")  ";
  let h=`<table><tr><th>Order</th><th>Name</th><th>sev</th><th>→ recipients</th><th>relay</th><th>flags</th><th></th></tr>`;
@@ -4283,7 +4351,8 @@ function renderRelayGroups(){const grps=((CFG.relays||{}).groups)||{};const keys
  if(!keys.length)h+='<tr><td colspan=4 class=mut>No groups yet — build one below to send an alert to several relays at once.</td></tr>';
  keys.forEach(n=>{const g=grps[n]||{};h+=`<tr><td><b>@${esc(n)}</b></td><td>${esc(g.mode||'all')}</td>
    <td class=mut>${esc(fmtMembers(g.members))}</td>
-   <td><button class=sec onclick='rgEdit(${JSON.stringify(n)})'>edit</button>
+   <td><button class=sec onclick='rgTest(${JSON.stringify(n)})'>test</button>
+   <button class=sec onclick='rgEdit(${JSON.stringify(n)})'>edit</button>
    <button class="sec danger" onclick='rgDel(${JSON.stringify(n)})'>del</button></td></tr>`;});
  h+='</table>';
  h+=`<div class=row style=margin-top:8px>
@@ -4320,6 +4389,12 @@ async function rgSave(){const name=gV('rg-name');if(!name){toast('group name req
  if(r.ok!==false){await act('action',{cmd:'regen'});loadAll();}}
 async function rgDel(n){if(!confirm('Delete group @'+n+'?'))return;
  await act('relay/group-del',{name:n});await act('action',{cmd:'regen'});loadAll();}
+async function rgTest(n){const to=prompt('Send a test through group @'+n+' to which email address?\\n(SMTP legs use it; apprise/push legs ignore it)','alert-test@local');
+ if(to===null)return;
+ toast('testing @'+n+'… (fan-out groups hit every relay)',true);
+ const r=await api('mailtest',{to:to||'alert-test@local',relay:'@'+n});
+ const msg=((r.out||'')+(r.err||'')).trim()||(r.ok?'sent':'failed');
+ toast(msg,r.ok);}
 function renderRelayForm(){RL_EDITING="";$("#relayform").innerHTML=`
   <div class=row><div><label>Name (short label, not the URL)</label><input id=rl-name placeholder="e.g. discord-alerts"></div>
    <div><label>Transport</label><select id=rl-tr onchange=relayFields()>
@@ -4690,19 +4765,32 @@ async function rtRun(){const src=gV('rt-src');let body;
  const r=await api('ruletest',body);
  if(r.ok===false){gE('rt-results').innerHTML='<div class=card>'+esc(r.err||'failed')+'</div>';return;}
  gE('rt-mm').textContent='(match_mode: '+esc(r.mode||'?')+')';
- const rows=(r.results||[]);RTRESULTS=rows;
+ RTRESULTS=(r.results||[]);renderRuleTest(RTRESULTS);}
+function renderRuleTest(rows){const live=gC('rt-live');
  let h=`<p class=mut style="font-size:12px">${rows.length} line(s) tested, `
-  +`${rows.filter(x=>x.matches.length).length} matched. Use <b>+ rule</b> to create a rule from a line.</p>`
+  +`${rows.filter(x=>x.matches.length).length} matched. Use <b>+ rule</b> to create a rule from a line`
+  +(live?`, or <b style="color:#c0392b">send live</b> on a match to deliver it for real`:'')+`.</p>`
   +`<table><tr><th>Line</th><th>Host</th><th>Matches</th><th></th></tr>`;
  rows.forEach((x,i)=>{
-  const mz=x.matches.length?x.matches.map(m=>
-    `<span class=pill>${esc(m.name)} <span class=mut>${esc(m.severity)}→${esc([].concat(m.recipients).join(","))}</span>${m.stop?" ·stop":""}${m.digest?" ·digest":""}</span>`).join(" ")
+  const mz=x.matches.length?x.matches.map((m,j)=>
+    `<span class=pill>${esc(m.name)} <span class=mut>${esc(m.severity)}→${esc([].concat(m.recipients).join(","))}</span>${m.stop?" ·stop":""}${m.digest?" ·digest":""}`
+    +(live?` <a href="#" onclick="rtFire(${i},${j});return false" style="color:#c0392b;font-weight:600">send live</a>`:"")
+    +`</span>`).join(" ")
     :'<span class=mut>— no match</span>';
   h+=`<tr><td style="font-family:monospace;font-size:12px">${esc((x.message||"").slice(0,160))}</td>`
    +`<td>${esc(x.host||"")}</td><td>${mz}</td>`
    +`<td><button class=sec onclick="rtMakeRule(${i})">+ rule</button></td></tr>`;});
  h+="</table>";
  gE('rt-results').innerHTML='<div class=card>'+h+'</div>';}
+async function rtFire(i,j){const x=RTRESULTS[i];if(!x)return;const m=(x.matches||[])[j];if(!m)return;
+ const to=gV('rt-to').trim();
+ const who=to?('OVERRIDE → '+to):("the rule's recipients: "+([].concat(m.recipients).join(', ')||'(none set!)'));
+ if(!confirm("LIVE SEND — this delivers a REAL alert.\n\nRule: "+m.name+"\nLine: "+((x.message||'').slice(0,200))
+   +"\nTo: "+who+"\n\nIt goes through the rule's relay plan (fan-out groups hit every relay); dedup/digest are bypassed. Continue?"))return;
+ toast('sending '+m.name+'…',true);
+ const r=await act('rule/fire',{name:m.name,host:x.host||'',program:x.program||'',message:x.message||'',to:to});
+ if(r&&r.ok!==false)toast('sent '+m.name+(r.detail?(' — '+r.detail):''),true);
+ else toast('send failed: '+((r&&(r.err||r.detail))||'error'),false);}
 // Pre-fill the rule editor from a tested line (user edits the regex to generalize).
 function rtMakeRule(i){const x=RTRESULTS[i];if(!x)return;
  // regex-escape the message so it's a valid literal starting point to generalize
@@ -5522,14 +5610,17 @@ sys.path.insert(0, os.environ.get("ALERT_LIB_DIR", "/usr/local/lib/alerts"))
 import alertlib as A
 settings, _, _ = A.load_config()
 order, relays = A.load_relays()
+rgroups = A.load_relay_groups() if hasattr(A, "load_relay_groups") else {}
 name = os.environ.get("RELAY_NAME") or ""
 chain = [name] if name else None
+label = name or "default chain"
 ok, used = A.send_mail(settings, [sys.argv[1]],
                        "[TEST] syslog-alert-router mail path",
-                       "If you can read this, the alert mail path works (relay: %s).\n" % (name or "default chain"),
+                       "If you can read this, the alert mail path works (relay: %s).\n" % label,
                        "<p>If you can read this, the alert mail path works.</p>",
-                       relays=relays, order=order, chain=chain, log=None)
-print("OK: delivered via relay '%s'" % used if ok else "FAIL: %s" % used)
+                       relays=relays, order=order, chain=chain, log=None,
+                       relay_groups=rgroups)
+print("OK: delivered via %s" % used if ok else "FAIL: %s" % used)
 sys.exit(0 if ok else 1)
 PY
 }
@@ -5687,10 +5778,11 @@ _menu_relay_groups() {
     echo; echo "---------------- Relay Groups -----------------"
     python3 "$ALERTRELAYS" group-list
     echo "-----------------------------------------------"
-    echo "  a) add / edit group    d) delete group    q) back"
+    echo "  a) add / edit group    t) test group    d) delete group    q) back"
     printf 'choose> '; read -r gc
     case "$gc" in
       a|A) _menu_group_set || true;;
+      t|T) _menu_group_test || true;;
       d|D) _menu_group_del || true;;
       q|Q|"") break;;
       *) echo "unknown option";;
@@ -5716,6 +5808,17 @@ _menu_group_set() {
   else
     warn "Group not saved (see error above)."
   fi
+  return 0
+}
+
+_menu_group_test() {
+  local name addr
+  printf 'group to test (name, no @)> '; read -r name
+  [ -n "$name" ] || { echo "cancelled"; return 0; }
+  printf 'send test to which email address? (apprise/push legs ignore it) [alert-test@local]> '; read -r addr
+  [ -n "$addr" ] || addr="alert-test@local"
+  info "Testing @$name (fan-out groups hit every relay)..."
+  RELAY="@$name" cmd_mailtest "$addr" || warn "group test reported a failure"
   return 0
 }
 
