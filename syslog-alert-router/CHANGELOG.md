@@ -4,6 +4,28 @@ All notable changes to `syslog-alert-router.sh` are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [3.28.0] - 2026-12-04
+### Added
+- **Relay groups: send one alert to several relays at once (fan-out), not just
+  failover.** A group (`relays.groups` in `relays.yaml`) has a mode and a set of slots:
+  - `mode: all` — fan out: deliver to **every** slot at once (e.g. email *and* Discord).
+  - `mode: failover` — try slots in order, stop at the first success (the old behavior).
+  Each slot can itself be a short failover chain, so you can express "Discord **and**
+  (primary-SMTP, falling back to backup-SMTP)" as one group. Groups can reference other
+  groups. Reference a group from a rule's relay(s) or from the default order with the
+  token `@groupname`.
+- **Web GUI relay-group editor** (Relays tab): name, mode, and a list of slot rows (each
+  a Ctrl/Cmd-click relay picker — multiple relays in a row = a failover chain within that
+  slot). Groups appear as `@name` options in the rule **Relay(s)** picker and the
+  **Default failover order**, and the dry-run/Rule-test shows the fully resolved plan,
+  e.g. `@ops-all{(email-primary → email-backup) + discord}`.
+- **CLI:** `alert-relays.py group-list | group-set --name N --mode all|failover --members "a|b, c, @g" | group-del N`; `relays`/`check` now list and validate groups (undefined-member and reference-cycle warnings), and `set-order` accepts `@group` tokens.
+### Changed
+- The delivery engine is now a recursive plan executor. The top-level relay list (a
+  rule's `relays` or the global `order`) remains a **failover** chain for backward
+  compatibility — fan-out is opt-in via an `all` group. Cycles and runaway nesting are
+  guarded; the Postfix smarthost picker resolves `@group` tokens to the first SMTP relay.
+
 ## [3.27.0] - 2026-12-03
 ### Changed
 - **Web GUI rule editor: Relay(s) is now a multi-select with a real failover chain.**
