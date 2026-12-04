@@ -31,7 +31,7 @@
 #   /etc/cron.d/alert-sweeper
 #
 set -euo pipefail
-VERSION="3.27.0"
+VERSION="3.28.0"
 
 ORIG_ARGV=("$@")
 SELF="$(readlink -f "$0" 2>/dev/null || echo "$0")"
@@ -983,7 +983,7 @@ try:
 except ImportError:  # surfaced with a clear message by callers
     yaml = None
 
-__version__ = "3.27.0"
+__version__ = "3.28.0"
 
 CONFIG_DIR = os.environ.get("ALERT_CONFIG_DIR", "/etc/alerts/config")
 TEMPLATE_DIR = os.environ.get("ALERT_TEMPLATE_DIR", "/etc/alerts/templates")
@@ -1198,6 +1198,20 @@ def load_relays():
     return list(r.get("order") or []), dict(r.get("defs") or {})
 
 
+def load_relay_groups():
+    """Return relay groups: {name: {'mode': 'all'|'failover', 'members': [...]}}.
+
+    A member is a relay name, another '@group' reference, or a list of relay
+    names forming a nested failover slot. Empty dict if none are defined.
+    """
+    if not os.path.exists(RELAYS_YAML):
+        return {}
+    if yaml is None:
+        raise RuntimeError("PyYAML not installed (apt install python3-yaml)")
+    doc = yaml.safe_load(open(RELAYS_YAML, encoding="utf-8")) or {}
+    return dict((doc.get("relays") or {}).get("groups") or {})
+
+
 def _read_secret(relay, log=None):
     """Fetch a relay password without ever logging it. secret_cmd > secret_file."""
     cmd = relay.get("secret_cmd")
@@ -1310,49 +1324,137 @@ def _send_apprise(relay, settings, subject, text_body, severity, log):
                            "service over the network")
 
 
-def send_mail(settings, to_list, subject, text_body, html_body=None,
-              relays=None, order=None, chain=None, log=None, severity="info"):
-    """Build the message once and try each relay in the chain until one accepts.
+def _send_one(name, relays, settings, subject, text_body, html_body, to_clean,
+              severity, log):
+    """Deliver to a single named relay. Returns (ok, detail)."""
+    r = relays.get(name)
+    if not r:
+        return False, "%s:undefined" % name
+    tx = str(r.get("transport", "smtp")).lower()
+    try:
+        if tx == "apprise":
+            # Push/webhook target: no email envelope, no recipient list.
+            _send_apprise(r, settings, subject, text_body, severity, log)
+            return True, name
+        # Build per relay so the relay's 'from' drives both the From: header
+        # and the envelope sender (relays may use different identities).
+        from_addr = r.get("from") or settings["from"]
+        msg = build_message(settings, to_clean, subject, text_body, html_body, from_addr)
+        if tx == "sendmail":
+            _send_sendmail(r, settings, msg, to_clean, log)
+        else:
+            _send_smtp(r, settings, msg, to_clean, log)
+        return True, name
+    except Exception as e:
+        em = str(e) or type(e).__name__
+        if log:
+            log.warning("relay %s failed: %s", name, e)  # never includes the secret
+        return False, "%s: %s" % (name, em[:200])
 
-    chain (per-alert override) > order (global). With neither, fall back to the
-    local sendmail binary so the no-relay case keeps working.
+
+def _run_plan(tokens, mode, relays, relay_groups, leaf, _seen=None, _depth=0):
+    """Execute a delivery plan recursively.
+
+    tokens      -- list of relay names, '@group' references, or nested lists
+                   (a nested list is an implicit failover slot).
+    mode        -- 'failover' (try in order, stop at the first success) or
+                   'all' (fan out to every token; success if >=1 delivers).
+    leaf(name)  -- callable that actually sends to one relay -> (ok, detail).
+
+    Returns (ok, detail_string). Cycles and runaway nesting are guarded.
+    """
+    if _seen is None:
+        _seen = set()
+    if _depth > 12:
+        return False, "relay nesting too deep"
+    any_ok = False
+    details = []
+    for tok in tokens:
+        if isinstance(tok, (list, tuple)):
+            ok, d = _run_plan(list(tok), "failover", relays, relay_groups,
+                              leaf, _seen, _depth + 1)
+        elif isinstance(tok, str) and tok.startswith("@"):
+            gname = tok[1:]
+            g = relay_groups.get(gname)
+            if gname in _seen:
+                ok, d = False, "%s:cycle" % tok
+            elif not isinstance(g, dict):
+                ok, d = False, "%s:undefined-group" % tok
+            else:
+                gmode = "failover" if str(g.get("mode", "all")).lower() == "failover" else "all"
+                ok, d = _run_plan(list(g.get("members") or []), gmode, relays,
+                                  relay_groups, leaf, _seen | {gname}, _depth + 1)
+                d = "@%s(%s)[%s]" % (gname, gmode, d)
+        else:
+            ok, d = leaf(str(tok))
+        details.append(d)
+        if ok:
+            any_ok = True
+            if mode == "failover":
+                return True, d
+    if mode == "failover":
+        return False, "failover exhausted: " + "; ".join(details)
+    return any_ok, "all: " + "; ".join(details)
+
+
+def send_mail(settings, to_list, subject, text_body, html_body=None,
+              relays=None, order=None, chain=None, log=None, severity="info",
+              relay_groups=None):
+    """Deliver an alert along a relay plan.
+
+    The top-level token list (chain > order) is a FAILOVER chain for backward
+    compatibility: tokens are tried in order and the first success stops it. A
+    token may be an '@group' reference; a group with mode 'all' fans the alert
+    out to every member at once (nested failover slots allowed), while mode
+    'failover' tries its members in order. With no relays at all, fall back to
+    the local sendmail binary so the no-relay case keeps working.
     """
     to_clean = [t for t in to_list if t]
     if not to_clean:
         return False, "no recipients"
     relays = dict(relays or {})
-    names = list(chain) if chain else list(order or [])
-    if not names:
-        names = ["__local__"]
+    relay_groups = dict(relay_groups or {})
+    tokens = list(chain) if chain else list(order or [])
+    if not tokens:
+        tokens = ["__local__"]
         relays["__local__"] = {"transport": "sendmail", "sendmail": settings["sendmail"]}
-    errors = []
-    for name in names:
-        r = relays.get(name)
-        if not r:
-            errors.append("%s:undefined" % name)
-            continue
-        tx = str(r.get("transport", "smtp")).lower()
-        try:
-            if tx == "apprise":
-                # Push/webhook target: no email envelope, no recipient list.
-                _send_apprise(r, settings, subject, text_body, severity, log)
-                return True, name
-            # Build per relay so the relay's 'from' drives both the From: header
-            # and the envelope sender (relays may use different identities).
-            from_addr = r.get("from") or settings["from"]
-            msg = build_message(settings, to_clean, subject, text_body, html_body, from_addr)
-            if tx == "sendmail":
-                _send_sendmail(r, settings, msg, to_clean, log)
+
+    def leaf(name):
+        return _send_one(name, relays, settings, subject, text_body, html_body,
+                         to_clean, severity, log)
+
+    return _run_plan(tokens, "failover", relays, relay_groups, leaf)
+
+
+def describe_plan(tokens, relay_groups=None, _seen=None, _depth=0):
+    """Human-readable expansion of a relay plan, for dry-run/diagnostics."""
+    relay_groups = dict(relay_groups or {})
+    if _seen is None:
+        _seen = set()
+    if _depth > 12:
+        return "…"
+    parts = []
+    for tok in (tokens or []):
+        if isinstance(tok, (list, tuple)):
+            parts.append("(" + " → ".join(str(x) for x in tok) + ")")
+        elif isinstance(tok, str) and tok.startswith("@"):
+            gname = tok[1:]
+            g = relay_groups.get(gname)
+            if gname in _seen or not isinstance(g, dict):
+                parts.append(tok)
             else:
-                _send_smtp(r, settings, msg, to_clean, log)
-            return True, name
-        except Exception as e:
-            msg = str(e) or type(e).__name__
-            errors.append("%s: %s" % (name, msg[:200]))
-            if log:
-                log.warning("relay %s failed: %s", name, e)  # never includes the secret
-            continue
-    return False, "all relays failed (%s)" % "; ".join(errors)
+                gmode = "all" if str(g.get("mode", "all")).lower() != "failover" else "failover"
+                sep = " + " if gmode == "all" else " → "
+                segs = []
+                for m in (g.get("members") or []):
+                    if isinstance(m, (list, tuple)):
+                        segs.append("(" + " → ".join(str(x) for x in m) + ")")
+                    else:
+                        segs.append(str(m))
+                parts.append("@%s{%s}" % (gname, sep.join(segs)))
+        else:
+            parts.append(str(tok))
+    return " → ".join(parts) if parts else "(local sendmail)"
 __ALERTLIB_PY__
   backup "$DISPATCH"
   atomic_write "$DISPATCH" 0755 <<'__DISPATCHER_PY__'
@@ -1434,13 +1536,13 @@ def render_bodies(al, ctx, suppressed):
     return text, html_body
 
 
-def deliver(settings, groups, al, ctx, suppressed, log, relays, order):
+def deliver(settings, groups, al, ctx, suppressed, log, relays, order, rgroups=None):
     subject = A.render(al.subject, ctx, escape=False)
     text, html_body = render_bodies(al, ctx, suppressed)
     to = A.resolve_recipients(al.recipients, groups)
     ok, used = A.send_mail(settings, to, subject, text, html_body,
                            relays=relays, order=order, chain=al.relay_chain, log=log,
-                           severity=al.severity)
+                           severity=al.severity, relay_groups=rgroups)
     if ok:
         log.info("sent [%s] via %s -> %s : %s", al.name, used, ",".join(to), ctx["message"][:160])
     else:
@@ -1448,7 +1550,7 @@ def deliver(settings, groups, al, ctx, suppressed, log, relays, order):
     return ok
 
 
-def process_one(con, settings, groups, al, log, t, host, program, message, relays, order):
+def process_one(con, settings, groups, al, log, t, host, program, message, relays, order, rgroups=None):
     now = int(time.time())
     sig = al.signature(host, message)
     cur = con.cursor()
@@ -1491,15 +1593,15 @@ def process_one(con, settings, groups, al, log, t, host, program, message, relay
 
     suppressed = count - 1  # occurrences accumulated since the last email
     ctx = build_ctx(al, t, host, program, message, count)
-    deliver(settings, groups, al, ctx, suppressed, log, relays, order)
+    deliver(settings, groups, al, ctx, suppressed, log, relays, order, rgroups)
     cur.execute("UPDATE dedup SET last_sent=?, count=0 WHERE signature=?", (now, sig))
     con.commit()
 
 
-def handle(con, settings, groups, alerts, log, t, host, program, message, relays, order):
+def handle(con, settings, groups, alerts, log, t, host, program, message, relays, order, rgroups=None):
     mode = str(settings.get("match_mode", "first")).lower()
     for al in matches(alerts, host, program, message, mode):
-        process_one(con, settings, groups, al, log, t, host, program, message, relays, order)
+        process_one(con, settings, groups, al, log, t, host, program, message, relays, order, rgroups)
 
 
 def parse_line(raw):
@@ -1512,9 +1614,10 @@ def parse_line(raw):
 def daemon(log):
     settings, alerts, groups = A.load_config()
     order, relays = A.load_relays()
+    rgroups = A.load_relay_groups()
     con = A.db_connect()
-    log.info("dispatcher start: %d alerts, %d relay(s) [%s]",
-             len(alerts), len(relays), ",".join(order) or "local-sendmail")
+    log.info("dispatcher start: %d alerts, %d relay(s), %d group(s) [%s]",
+             len(alerts), len(relays), len(rgroups), ",".join(order) or "local-sendmail")
     cfgs = (A.ALERTS_YAML, A.RECIPIENTS_YAML, A.RELAYS_YAML)
     mtime = max((os.path.getmtime(p) for p in cfgs if os.path.exists(p)), default=0.0)
     last_stat = 0.0
@@ -1529,13 +1632,15 @@ def daemon(log):
                     try:
                         settings, alerts, groups = A.load_config()
                         order, relays = A.load_relays()
-                        log.info("reloaded config: %d alerts, %d relay(s)", len(alerts), len(relays))
+                        rgroups = A.load_relay_groups()
+                        log.info("reloaded config: %d alerts, %d relay(s), %d group(s)",
+                                 len(alerts), len(relays), len(rgroups))
                     except Exception as e:
                         log.error("config reload failed, keeping previous: %s", e)
             if not raw.strip():
                 continue
             t, host, program, message = parse_line(raw)
-            handle(con, settings, groups, alerts, log, t, host, program, message, relays, order)
+            handle(con, settings, groups, alerts, log, t, host, program, message, relays, order, rgroups)
         except Exception:
             log.exception("error processing line")
     log.info("stdin closed; exiting")
@@ -1555,6 +1660,7 @@ def main(argv=None):
     if args.classify:
         settings, alerts, groups = A.load_config()
         order, relays = A.load_relays()
+        rgroups = A.load_relay_groups()
         mode = str(settings.get("match_mode", "first")).lower()
         try:
             items = json.loads(sys.stdin.read() or "[]")
@@ -1572,7 +1678,7 @@ def main(argv=None):
                 rules.append({
                     "name": al.name, "severity": al.severity,
                     "recipients": A.resolve_recipients(al.recipients, groups),
-                    "relay": (al.relay_chain or order or ["(default chain)"]),
+                    "relay": A.describe_plan(al.relay_chain or order, rgroups),
                     "digest": bool(al.digest), "stop": bool(al.stop),
                     "subject": A.render(al.subject, ctx, escape=False),
                 })
@@ -1616,6 +1722,7 @@ def main(argv=None):
     if args.test is not None:
         settings, alerts, groups = A.load_config()
         order, relays = A.load_relays()
+        rgroups = A.load_relay_groups()
         mode = str(settings.get("match_mode", "first")).lower()
         ms = matches(alerts, args.host, args.program, args.test, mode)
         if not ms:
@@ -1630,11 +1737,11 @@ def main(argv=None):
             subject = A.hdr_safe(A.render(al.subject, ctx), settings["subject_max"])
             text, html_body = render_bodies(al, ctx, 0)
             to = A.resolve_recipients(al.recipients, groups)
-            chain = al.relay_chain or order or ["local-sendmail"]
+            plan = A.describe_plan(al.relay_chain or order, rgroups)
             print("MATCH alert : %s (severity=%s, digest=%s%s)"
                   % (al.name, al.severity, al.digest, ", stop" if al.stop else ""))
             print("To          : %s" % ", ".join(to))
-            print("Relay chain : %s" % " -> ".join(chain))
+            print("Relay plan  : %s" % plan)
             print("Subject     : %s" % subject)
             print("--- text ---\n%s------------" % text)
             if html_body:
@@ -1682,7 +1789,7 @@ import alertlib as A  # noqa: E402
 LOG_FILE = os.environ.get("ALERT_SWEEP_LOG", "/var/log/alerts/sweeper.log")
 
 
-def do_escalations(con, settings, groups, amap, log, now, relays, order):
+def do_escalations(con, settings, groups, amap, log, now, relays, order, rgroups=None):
     cur = con.cursor()
     for r in cur.execute("SELECT * FROM dedup WHERE escalated=0").fetchall():
         al = amap.get(r["alert"])
@@ -1712,7 +1819,8 @@ def do_escalations(con, settings, groups, amap, log, now, relays, order):
                             A.render(base_html, ctx, escape=True)))
         to = A.resolve_recipients(al.escalation_group, groups)
         ok, used = A.send_mail(settings, to, subject, text, html_body,
-                               relays=relays, order=order, chain=al.relay_chain, log=log)
+                               relays=relays, order=order, chain=al.relay_chain, log=log,
+                               relay_groups=rgroups)
         if ok:
             cur.execute("UPDATE dedup SET escalated=1 WHERE signature=?", (r["signature"],))
             log.info("escalated [%s] %s via %s -> %s", al.name, r["host"], used, ",".join(to))
@@ -1745,7 +1853,7 @@ def build_digest(grp, items, now):
     return "\n".join(tlines) + "\n", "\n".join(hparts)
 
 
-def flush_digest(con, settings, groups, log, now, relays, order):
+def flush_digest(con, settings, groups, log, now, relays, order, rgroups=None):
     cur = con.cursor()
     row = cur.execute("SELECT v FROM meta WHERE k='last_digest'").fetchone()
     last_ts = int(row["v"]) if row else 0
@@ -1761,7 +1869,8 @@ def flush_digest(con, settings, groups, log, now, relays, order):
             subject = "[DIGEST] %s: %d event(s)" % (grp, len(lst))
             to = A.resolve_recipients(grp, groups)
             ok, used = A.send_mail(settings, to, subject, text, html_body,
-                                   relays=relays, order=order, log=log)
+                                   relays=relays, order=order, log=log,
+                                   relay_groups=rgroups)
             if ok:
                 log.info("digest grp=%s items=%d via %s -> %s", grp, len(lst), used, ",".join(to))
             else:
@@ -1790,9 +1899,10 @@ def main(argv=None):
     now = int(time.time())
     amap = {a.name: a for a in alerts}
     order, relays = A.load_relays()
+    rgroups = A.load_relay_groups()
     try:
-        do_escalations(con, settings, groups, amap, log, now, relays, order)
-        flush_digest(con, settings, groups, log, now, relays, order)
+        do_escalations(con, settings, groups, amap, log, now, relays, order, rgroups)
+        flush_digest(con, settings, groups, log, now, relays, order, rgroups)
         prune(con, settings, log, now)
     finally:
         con.close()
@@ -1825,6 +1935,15 @@ Subcommands:
     del  NAME
     set-order N1,N2,...
     check
+    group-list
+    group-set --name N --mode all|failover --members "r1|r2, r3, @other"
+    group-del NAME
+
+Relay groups let a rule (or the default order) fan out to several relays at
+once (mode 'all') or try them in order (mode 'failover'). A member may be a
+single relay, a nested failover slot written 'a|b', or a reference to another
+group written '@name'. Reference a group from a rule/default as the token
+'@groupname'.
 """
 import os
 import re
@@ -1883,6 +2002,11 @@ def cmd_list(a):
                      bool(r.get("auth")),
                      "  secret=" + (r.get("secret_file") or r.get("secret_cmd") or "?")
                      if r.get("auth") else ""))
+    groups = doc["relays"].get("groups") or {}
+    if groups:
+        print("Relay groups:")
+        for n, g in groups.items():
+            print("  %-14s mode=%-8s %s" % (n, g.get("mode", "all"), _fmt_members(g.get("members"))))
     return 0
 
 
@@ -2014,9 +2138,16 @@ def cmd_del(a):
 def cmd_set_order(a):
     doc = _load()
     names = [s.strip() for s in a.order.split(",") if s.strip()]
-    unknown = [n for n in names if n not in doc["relays"]["defs"]]
+    groups = doc["relays"].get("groups") or {}
+    unknown = []
+    for n in names:
+        if n.startswith("@"):
+            if n[1:] not in groups:
+                unknown.append(n)
+        elif n not in doc["relays"]["defs"]:
+            unknown.append(n)
     if unknown:
-        print("unknown relay(s): %s" % ", ".join(unknown), file=sys.stderr)
+        print("unknown relay(s)/group(s): %s" % ", ".join(unknown), file=sys.stderr)
         return 2
     doc["relays"]["order"] = names
     _save(doc)
@@ -2024,16 +2155,125 @@ def cmd_set_order(a):
     return 0
 
 
+# --------------------------------------------------------------------------- #
+# relay groups: fan-out ('all') and/or failover sets, referenced as @name
+# --------------------------------------------------------------------------- #
+def _parse_members(spec):
+    """'a|b, c, @grp' -> [['a','b'], 'c', '@grp'] (a single-item slot collapses)."""
+    members = []
+    for part in (spec or "").split(","):
+        part = part.strip()
+        if not part:
+            continue
+        if "|" in part:
+            chain = [p.strip() for p in part.split("|") if p.strip()]
+            if chain:
+                members.append(chain if len(chain) > 1 else chain[0])
+        else:
+            members.append(part)
+    return members
+
+
+def cmd_group_set(a):
+    if not NAME_RE.match(a.name):
+        print("invalid group name (use letters/digits/_/-)", file=sys.stderr)
+        return 2
+    doc = _load()
+    defs = doc["relays"]["defs"]
+    members = _parse_members(a.members)
+    if not members:
+        print("--members required (comma list; a|b = failover slot; @name = nested group)",
+              file=sys.stderr)
+        return 2
+    bad = []
+    for m in members:
+        for n in (m if isinstance(m, list) else [m]):
+            if n.startswith("@"):
+                if n[1:] == a.name:
+                    print("a group cannot reference itself", file=sys.stderr)
+                    return 2
+                if not NAME_RE.match(n[1:]):
+                    bad.append(n)
+            elif n not in defs:
+                bad.append(n)
+    if bad:
+        print("unknown relay(s): %s (define the relay first)" % ", ".join(bad), file=sys.stderr)
+        return 2
+    mode = "failover" if a.mode == "failover" else "all"
+    doc["relays"].setdefault("groups", {})[a.name] = {"mode": mode, "members": members}
+    _save(doc)
+    print("saved group %s (mode=%s, %d member(s))" % (a.name, mode, len(members)))
+    return 0
+
+
+def cmd_group_del(a):
+    doc = _load()
+    groups = doc["relays"].setdefault("groups", {})
+    if a.name in groups:
+        del groups[a.name]
+    _save(doc)
+    print("removed group %s" % a.name)
+    return 0
+
+
+def _fmt_members(members):
+    out = []
+    for m in (members or []):
+        out.append("(" + "|".join(m) + ")" if isinstance(m, list) else str(m))
+    return ", ".join(out)
+
+
+def cmd_group_list(a):
+    doc = _load()
+    groups = doc["relays"].get("groups") or {}
+    if not groups:
+        print("(no relay groups defined)")
+        return 0
+    for n, g in groups.items():
+        print("  %-14s mode=%-8s %s" % (n, g.get("mode", "all"), _fmt_members(g.get("members"))))
+    return 0
+
+
 def cmd_check(a):
     try:
         order, defs = A.load_relays()
+        groups = A.load_relay_groups()
     except Exception as e:
         print("INVALID: %s" % e, file=sys.stderr)
         return 2
     for n in order:
-        if n not in defs:
+        if n.startswith("@"):
+            if n[1:] not in groups:
+                print("WARN: order references undefined group %r" % n, file=sys.stderr)
+        elif n not in defs:
             print("WARN: order references undefined relay %r" % n, file=sys.stderr)
-    print("OK: %d relay(s), order=%s" % (len(defs), ",".join(order) or "(none)"))
+
+    def _cycle(name, stack):
+        if name in stack:
+            return True
+        g = groups.get(name)
+        if not isinstance(g, dict):
+            return False
+        for m in (g.get("members") or []):
+            for r in (m if isinstance(m, list) else [m]):
+                if isinstance(r, str) and r.startswith("@") and _cycle(r[1:], stack | {name}):
+                    return True
+        return False
+
+    for gname, g in groups.items():
+        for m in (g.get("members") or []):
+            for r in (m if isinstance(m, list) else [m]):
+                if isinstance(r, str) and r.startswith("@"):
+                    if r[1:] not in groups:
+                        print("WARN: group %r references undefined group %r" % (gname, r),
+                              file=sys.stderr)
+                elif r not in defs:
+                    print("WARN: group %r references undefined relay %r" % (gname, r),
+                          file=sys.stderr)
+        if _cycle(gname, set()):
+            print("WARN: group %r has a reference cycle" % gname, file=sys.stderr)
+    tail = (", %d group(s)" % len(groups)) if groups else ""
+    print("OK: %d relay(s), order=%s%s" % (len(defs), ",".join(order) or "(none)", tail))
     return 0
 
 
@@ -2071,10 +2311,19 @@ def main(argv=None):
     sp = sub.add_parser("del"); sp.add_argument("name")
     sp = sub.add_parser("set-order"); sp.add_argument("order")
     sub.add_parser("check")
+    sub.add_parser("group-list")
+    sp = sub.add_parser("group-set")
+    sp.add_argument("--name", required=True)
+    sp.add_argument("--mode", choices=["all", "failover"], default="all")
+    sp.add_argument("--members", required=True,
+                    help="comma list of relays; 'a|b' = failover slot; '@name' = nested group")
+    sp = sub.add_parser("group-del"); sp.add_argument("name")
     a = p.parse_args(argv)
     return {
         "list": cmd_list, "show": cmd_show, "add": cmd_add, "edit": cmd_edit,
         "del": cmd_del, "set-order": cmd_set_order, "check": cmd_check,
+        "group-list": cmd_group_list, "group-set": cmd_group_set,
+        "group-del": cmd_group_del,
     }[a.cmd](a)
 
 
@@ -2426,7 +2675,7 @@ try:
 except ImportError:
     yaml = None
 
-__version__ = "3.27.0"
+__version__ = "3.28.0"
 
 CONFIG_DIR = os.environ.get("ALERT_CONFIG_DIR", "/etc/alerts/config")
 SECRETS_DIR = os.environ.get("ALERT_SECRETS_DIR", "/etc/alerts/secrets")
@@ -2846,6 +3095,22 @@ def act_relay_del(d):
 
 def act_relay_order(d):
     return run([sys.executable, ALERTRELAYS, "set-order", d.get("order", "")])
+
+
+def act_relay_group_set(d):
+    name = d.get("name", "")
+    if not _NAME.match(name):
+        return {"ok": False, "err": "invalid group name"}
+    mode = "failover" if str(d.get("mode", "all")).lower() == "failover" else "all"
+    members = str(d.get("members", "")).strip()
+    if not members:
+        return {"ok": False, "err": "a group needs at least one relay"}
+    return run([sys.executable, ALERTRELAYS, "group-set", "--name", name,
+                "--mode", mode, "--members", members])
+
+
+def act_relay_group_del(d):
+    return run([sys.executable, ALERTRELAYS, "group-del", d.get("name", "")])
 
 
 def act_relay_password(d):
@@ -3295,6 +3560,7 @@ API_POST = {
     "group/set": act_group_set, "group/del": act_group_del,
     "relay/add": act_relay_add, "relay/edit": act_relay_edit,
     "relay/del": act_relay_del, "relay/order": act_relay_order,
+    "relay/group-set": act_relay_group_set, "relay/group-del": act_relay_group_del,
     "relay/password": act_relay_password, "ruletest": act_ruletest,
     "action": act_main, "test": act_test, "mailtest": act_mailtest,
     "cert/self-signed": act_cert_selfsigned, "cert/import": act_cert_import,
@@ -3627,7 +3893,10 @@ display:none;max-width:90%;box-shadow:0 4px 16px rgba(0,0,0,.3)}
      </div>
    </div></section>
  <section id="s-relays"><h2>Relays</h2><div id="relays"></div>
-   <div class="card"><b>Add relay</b><div id="relayform"></div></div></section>
+   <div class="card"><b>Add relay</b><div id="relayform"></div></div>
+   <div class="card"><b>Relay groups — send to several relays at once</b>
+     <p class=mut style="font-size:12px;margin:4px 0 8px">A group delivers to a set of relays in one of two ways: <b>all</b> fans the alert out to every slot at once (e.g. email <i>and</i> Discord); <b>failover</b> tries slots in order and stops at the first success. A slot can itself hold several relays for a failover chain within it. Reference a group from a rule or the default order as <code>@name</code>.</p>
+     <div id="relaygroups"></div></div></section>
  <section id="s-archive"><h2>Archive &amp; settings</h2><div id="archive"></div></section>
  <section id="s-logs"><h2>Received logs</h2>
    <div class="card">
@@ -3764,6 +4033,7 @@ const TABS=[["status","Status"],["rules","Rules"],["recipients","Recipients"],
 ["templates","Templates"],["relays","Relays"],["archive","Archive"],["logs","Logs"],
 ["ruletest","Rule Test"],["tools","Tools"],["cert","Certificates"]];
 let CFG={}, LOGIDX=null, LIVETIMER=null, RTRESULTS=[], TEMPLATES=[], TPLVARS=[], RL_EDITING="";
+let RG_EDIT="", RG_SEQ=0;
 const $=s=>document.querySelector(s), esc=s=>(s==null?"":String(s))
  .replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
 // Explicit element access (hyphenated ids are NOT valid JS identifiers / globals).
@@ -3795,7 +4065,7 @@ async function loadAll(){
  $("#status").textContent=st.status||"";$("#recent").textContent=(st.recent||[]).join("\n")||"(none)";
  CFG=await api("config");
  try{const t=await api('templates');TEMPLATES=(t&&t.templates)||[];TPLVARS=(t&&t.vars)||[];}catch(e){TEMPLATES=[];}
- renderRules();renderGroups();renderRelays();renderArchive();renderRuleForm();renderRelayForm();renderToolsRelays();renderBackups();renderTemplates();}
+ renderRules();renderGroups();renderRelays();renderRelayGroups();renderArchive();renderRuleForm();renderRelayForm();renderToolsRelays();renderBackups();renderTemplates();}
 async function renderBackups(){const el=gE('backups');if(!el)return;
  let r;try{r=await api('backups');}catch(e){el.textContent="(backup list unavailable)";return;}
  const b=(r&&r.backups)||[];
@@ -3916,11 +4186,24 @@ function setOrderedMulti(id,vals){const el=gE(id);if(!el)return;
  const ordered=arr.filter(v=>have.has(v));const set=new Set(ordered);
  [...el.options].forEach(o=>{o.selected=set.has(o.value);});
  el._order=ordered.slice();}
-/* Build <option> list of relay names in current failover order. */
-function relayOpts(){const r=CFG.relays||{order:[],defs:{}};const ord=r.order||[],defs=r.defs||{};
+/* <option> list of defined relays (in failover order) plus any relay groups,
+   so a rule or the default chain can target a single relay OR a @group. */
+function relayOpts(){const r=CFG.relays||{order:[],defs:{}};const defs=r.defs||{},grps=r.groups||{};
+ const ord=(r.order||[]).filter(n=>!String(n).startsWith('@'));
  const names=ord.concat(Object.keys(defs).filter(n=>!ord.includes(n)));
- return names.map(n=>`<option value="${esc(n)}">${esc(n)} (${esc((defs[n]||{}).transport||'smtp')})</option>`).join("")
-  ||'<option disabled>(no relays defined yet)</option>';}
+ let h=names.map(n=>`<option value="${esc(n)}">${esc(n)} (${esc((defs[n]||{}).transport||'smtp')})</option>`).join("");
+ const gnames=Object.keys(grps);
+ if(gnames.length)h+='<optgroup label="groups (fan-out / failover)">'
+   +gnames.map(n=>`<option value="@${esc(n)}">@${esc(n)} (${esc((grps[n]||{}).mode||'all')})</option>`).join("")+'</optgroup>';
+ return h||'<option disabled>(no relays defined yet)</option>';}
+/* Options for a group's slot picker: relays + other groups (never the group
+   being edited, to keep it from referencing itself). */
+function relayGroupOpts(){const r=CFG.relays||{order:[],defs:{}};const defs=r.defs||{},grps=r.groups||{};
+ let h=Object.keys(defs).map(n=>`<option value="${esc(n)}">${esc(n)} (${esc((defs[n]||{}).transport||'smtp')})</option>`).join("");
+ const gnames=Object.keys(grps).filter(n=>n!==RG_EDIT);
+ if(gnames.length)h+='<optgroup label="nested groups">'
+   +gnames.map(n=>`<option value="@${esc(n)}">@${esc(n)}</option>`).join("")+'</optgroup>';
+ return h||'<option disabled>(no relays defined yet)</option>';}
 function renderRuleForm(){
  const groups=Object.keys(CFG.groups||{});
  const relays=Object.keys((CFG.relays||{}).defs||{}).join(", ");
@@ -3994,6 +4277,49 @@ function renderRelays(){const r=CFG.relays||{order:[],defs:{}};let h=`<p class=m
  if(hasApprise)h+="<p class=mut style='font-size:12px;margin-top:8px'>Push/webhook (apprise) relays need the Apprise library on this box. "
   +"<button class=sec onclick=\"installApprise()\">Install Apprise library</button></p>";
  $("#relays").innerHTML=h;setOrderedMulti('rord',r.order||[]);}
+function fmtMembers(ms){return (ms||[]).map(m=>Array.isArray(m)?'('+m.join(' → ')+')':m).join(', ')||'(empty)';}
+function renderRelayGroups(){const grps=((CFG.relays||{}).groups)||{};const keys=Object.keys(grps);
+ let h='<table><tr><th>Group</th><th>mode</th><th>delivers to</th><th></th></tr>';
+ if(!keys.length)h+='<tr><td colspan=4 class=mut>No groups yet — build one below to send an alert to several relays at once.</td></tr>';
+ keys.forEach(n=>{const g=grps[n]||{};h+=`<tr><td><b>@${esc(n)}</b></td><td>${esc(g.mode||'all')}</td>
+   <td class=mut>${esc(fmtMembers(g.members))}</td>
+   <td><button class=sec onclick='rgEdit(${JSON.stringify(n)})'>edit</button>
+   <button class="sec danger" onclick='rgDel(${JSON.stringify(n)})'>del</button></td></tr>`;});
+ h+='</table>';
+ h+=`<div class=row style=margin-top:8px>
+   <div><label>Group name</label><input id=rg-name placeholder="e.g. ops-all"></div>
+   <div><label>Mode</label><select id=rg-mode>
+     <option value=all>all — send to every slot at once (fan-out)</option>
+     <option value=failover>failover — try slots in order, stop at first success</option>
+   </select></div></div>
+   <label>Slots — each slot is one delivery. Ctrl/Cmd-click several relays in a slot to make that slot a failover chain.</label>
+   <div id=rg-slots></div>
+   <div style="display:flex;gap:8px;margin-top:6px;flex-wrap:wrap">
+     <button class=sec onclick="rgAddSlot()">+ Add relay slot</button>
+     <button class=act onclick="rgSave()">Save group</button>
+     <button class=sec id=rg-cancel style=display:none onclick="rgReset()">Cancel edit</button></div>`;
+ $("#relaygroups").innerHTML=h;RG_EDIT="";}
+function rgAddSlot(values){const id='rg-slot-'+(++RG_SEQ);
+ const wrap=document.createElement('div');wrap.className='rg-slotrow';
+ wrap.style.cssText='display:flex;gap:6px;align-items:flex-start;margin:4px 0';
+ wrap.innerHTML='<select id='+id+' class="omulti rg-slot" multiple size=3 style=flex:1>'+relayGroupOpts()+'</select>'
+  +'<button class=sec onclick="this.parentNode.remove()" title="remove this slot">✕</button>';
+ gE('rg-slots').appendChild(wrap);setOrderedMulti(id,values||[]);return id;}
+function rgReset(){RG_EDIT="";renderRelayGroups();}
+function rgEdit(n){const g=((CFG.relays||{}).groups||{})[n];if(!g)return;show('relays');
+ RG_EDIT=n;gE('rg-slots').innerHTML='';
+ sV('rg-name',n);sV('rg-mode',g.mode||'all');
+ const ms=g.members||[];if(ms.length)ms.forEach(m=>rgAddSlot(Array.isArray(m)?m:[m]));else rgAddSlot();
+ gE('rg-cancel').style.display='';window.scrollTo(0,document.body.scrollHeight);}
+async function rgSave(){const name=gV('rg-name');if(!name){toast('group name required');return;}
+ const slots=[...document.querySelectorAll('#rg-slots .rg-slot')];
+ const members=slots.map(s=>getOrderedMulti(s.id)).filter(v=>v);
+ if(!members.length){toast('add at least one relay slot');return;}
+ const spec=members.map(v=>v.split(',').join('|')).join(',');
+ const r=await act('relay/group-set',{name,mode:gV('rg-mode'),members:spec});
+ if(r.ok!==false){await act('action',{cmd:'regen'});loadAll();}}
+async function rgDel(n){if(!confirm('Delete group @'+n+'?'))return;
+ await act('relay/group-del',{name:n});await act('action',{cmd:'regen'});loadAll();}
 function renderRelayForm(){RL_EDITING="";$("#relayform").innerHTML=`
   <div class=row><div><label>Name (short label, not the URL)</label><input id=rl-name placeholder="e.g. discord-alerts"></div>
    <div><label>Transport</label><select id=rl-tr onchange=relayFields()>
@@ -4792,10 +5118,26 @@ import alertlib as A
 sasl = os.environ.get("SASL", "")
 try:
     order, relays = A.load_relays()
+    groups = A.load_relay_groups() if hasattr(A, "load_relay_groups") else {}
 except Exception:
     sys.exit(0)
+def _flatten(tokens, seen=None, depth=0):
+    seen = seen or set(); out = []
+    if depth > 12:
+        return out
+    for tok in (tokens or []):
+        if isinstance(tok, (list, tuple)):
+            out.extend(_flatten(list(tok), seen, depth + 1))
+        elif isinstance(tok, str) and tok.startswith("@"):
+            g = tok[1:]
+            gd = groups.get(g)
+            if g not in seen and isinstance(gd, dict):
+                out.extend(_flatten(gd.get("members") or [], seen | {g}, depth + 1))
+        else:
+            out.append(tok)
+    return out
 chosen = None
-for name in (order or list(relays)):
+for name in (_flatten(order) or list(relays)):
     r = relays.get(name) or {}
     if str(r.get("transport", "smtp")).lower() == "smtp" and r.get("host"):
         chosen = r; break
@@ -5316,6 +5658,7 @@ cmd_relays() {
     echo "  a) add relay      e) edit relay"
     echo "  o) set order      p) set password"
     echo "  t) test relay     d) delete relay"
+    echo "  g) relay groups (fan-out / failover)"
     echo "  q) quit"
     printf 'choose> '; read -r choice
     case "$choice" in
@@ -5325,6 +5668,7 @@ cmd_relays() {
       p|P) _menu_set_password || true;;
       d|D) _menu_del_relay || true;;
       t|T) _menu_test_relay || true;;
+      g|G) _menu_relay_groups || true;;
       q|Q|"") break;;
       *) echo "unknown option";;
     esac
@@ -5335,6 +5679,59 @@ cmd_relays() {
     configure_postfix || true
   fi
   info "Done. The dispatcher picks up relay changes within ~2s (no reload needed)."
+}
+
+# ---- relay groups (send to several relays at once, or failover) ------------
+_menu_relay_groups() {
+  while true; do
+    echo; echo "---------------- Relay Groups -----------------"
+    python3 "$ALERTRELAYS" group-list
+    echo "-----------------------------------------------"
+    echo "  a) add / edit group    d) delete group    q) back"
+    printf 'choose> '; read -r gc
+    case "$gc" in
+      a|A) _menu_group_set || true;;
+      d|D) _menu_group_del || true;;
+      q|Q|"") break;;
+      *) echo "unknown option";;
+    esac
+  done
+  return 0
+}
+
+_menu_group_set() {
+  local name mode members
+  printf 'group name (e.g. ops-all)> '; read -r name
+  [ -n "$name" ] || { echo "cancelled"; return 0; }
+  case "$name" in *[!A-Za-z0-9_-]*) echo "invalid name: letters/digits/_/- only"; return 0;; esac
+  printf 'mode [all=send to every slot at once | failover=stop at first success] (blank=all)> '; read -r mode
+  case "$mode" in failover) mode=failover;; *) mode=all;; esac
+  _hint "available relays" "$(_relays_csv)"
+  echo "    members: comma-separated slots; 'a|b' = failover within a slot; '@name' = nest a group"
+  echo "    e.g.  email-primary|email-backup, discord"
+  printf 'members> '; read -r members
+  [ -n "$members" ] || { echo "cancelled (no members)"; return 0; }
+  if python3 "$ALERTRELAYS" group-set --name "$name" --mode "$mode" --members "$members"; then
+    info "Saved group @$name."
+  else
+    warn "Group not saved (see error above)."
+  fi
+  return 0
+}
+
+_menu_group_del() {
+  local name
+  _hint "groups" "$(RELAYS_YAML="$RELAYS_YAML" python3 - <<'PY' 2>/dev/null
+import os, yaml
+p = os.environ["RELAYS_YAML"]
+d = yaml.safe_load(open(p, encoding="utf-8")) if os.path.exists(p) else {}
+print(", ".join(((d or {}).get("relays") or {}).get("groups", {}).keys()))
+PY
+)"
+  printf 'group to delete> '; read -r name
+  [ -n "$name" ] || { echo "cancelled"; return 0; }
+  python3 "$ALERTRELAYS" group-del "$name" || warn "delete failed"
+  return 0
 }
 
 # ---- interactive alert-rule manager ----------------------------------------
