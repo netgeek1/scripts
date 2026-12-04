@@ -164,11 +164,37 @@ Failover order: local, default
 |---|---|
 | **a) add relay** | Adds a relay: `smtp` (host, port, security none/starttls/tls, optional auth + user), `sendmail`, or `apprise` (push/webhook — ntfy, Discord, Slack, Teams, generic webhooks). For auth/tokens it prompts and stores the secret in a 0600 file. |
 | **e) edit relay** | Shows the current definition and changes only the fields you supply (blank = keep) — so you can change a port or security mode without re-entering host, user, auth, or secret. |
-| **o) set order** | Sets the failover order (comma-separated names). The first SMTP relay in the order is the default relay and Postfix's smarthost. |
+| **o) set order** | Sets the default delivery order (comma-separated names; a `@group` token is allowed). This is the chain any rule uses when it sets no relay of its own. The first SMTP relay reached (resolving groups) is Postfix's smarthost. |
 | **p) set password** | Stores/updates a relay's password in `/etc/alerts/secrets/<name>.pw` (mode 0600). |
 | **t) test relay** | Sends a test message through one specific relay (via smtplib, directly — not through Postfix) and prints the result on screen. |
 | **d) delete relay** | Removes a relay by name. |
 | **q) quit** | Leaves the submenu; re-syncs Postfix's smarthost with the (possibly changed) default relay. |
+
+#### Failover vs. fan-out: relay groups
+
+A plain relay chain — a rule's `relays:` list or the global order — is a **failover**
+chain: each relay is tried in turn and the **first success stops delivery**. Use this
+when you want "primary SMTP, fall back to a backup."
+
+To send one alert to **several relays at once** (e.g. email *and* a Discord push), define
+a **relay group** and reference it as `@name`:
+
+```
+alert-relays.py group-set --name ops-all --mode all --members "email-primary|email-backup, discord"
+alert-relays.py set-order "@ops-all"          # make it the default
+alert-rules.py  alert-set --name disk --regex 'disk full' --relay '@ops-all'   # or per-rule
+```
+
+- **`mode: all`** — fan out: deliver to every member (slot) at once.
+- **`mode: failover`** — try members in order, stop at the first success.
+- A member written `a|b` is a **slot with its own failover chain** (try `a`, then `b`),
+  so `--members "email-primary|email-backup, discord"` under `mode: all` means *"send to
+  Discord **and** to email (primary, falling back to backup)."*
+- A member written `@other` nests another group.
+
+The same thing is available in the web GUI's **Relay groups** editor (Relays tab), and the
+`rules`/dry-run views show the fully resolved plan, e.g.
+`@ops-all{(email-primary → email-backup) + discord}` (`+` = at once, `→` = failover).
 
 ### Mail relay configuration (option 8)
 
@@ -261,8 +287,8 @@ groups:
 ### `relays.yaml`
 
 Managed through the relay submenu (option 3). Holds relay definitions under
-`relays.defs` and the failover `relays.order`; credentials are referenced by file
-(`secret_file`), never stored inline.
+`relays.defs`, the default `relays.order`, and optional fan-out/failover
+`relays.groups`; credentials are referenced by file (`secret_file`), never stored inline.
 
 Each relay has a `transport`:
 
@@ -301,9 +327,27 @@ relays:
       urls: ['json://automation.lan:8080/hooks/syslog']   # no secret needed
 ```
 
-Because relays run as a **failover chain**, you can send the same alert to several
-channels by listing them (`relays: [email, ntfy]` on a rule, or in the global
-`order`). Alert **severity** maps to the push priority/type: `critical` → failure,
+A plain relay list — `relays: [email, ntfy]` on a rule, or the global `order` — is a
+**failover chain**: it tries each in turn and **stops at the first success** (so that
+example sends via `email`, and only falls back to `ntfy` if `email` errors). To send the
+same alert to several channels **at once**, use a relay **group** with `mode: all` and
+reference it as `@name` (see *Failover vs. fan-out: relay groups* above):
+
+```yaml
+relays:
+  order: ['@ops-all']             # the default: fan out to the group
+  defs:
+    dreamhost: { transport: smtp, host: smtp.dreamhost.com, port: 587, security: starttls }
+    ntfy:      { transport: apprise, urls: ['ntfys://{secret}@ntfy.example/alerts'], secret_file: /etc/alerts/secrets/ntfy.pw }
+  groups:
+    ops-all:
+      mode: all                   # deliver to every slot at once
+      members:
+        - [dreamhost]             # a slot; several names here = failover within the slot
+        - ['@push']               # a slot nesting another group
+```
+
+Alert **severity** maps to the push priority/type: `critical` → failure,
 `high`/`medium` → warning, else info. The router still owns all the
 regex/host/program/dedup/digest/escalation logic — apprise is purely the delivery
 leg.
