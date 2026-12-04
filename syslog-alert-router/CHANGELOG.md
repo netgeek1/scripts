@@ -4,6 +4,22 @@ All notable changes to `syslog-alert-router.sh` are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [3.29.0] - 2026-12-04
+### Added
+- **Test a relay group.** Relay groups now have a **test** button (web GUI Relays tab)
+  and a **t) test group** option in the CLI relay-groups menu. It sends a test message
+  through the group's real delivery plan, so a fan-out (`all`) group lights up every
+  relay at once and a `failover` group walks the chain. (`mailtest --relay @name` on the
+  CLI does the same; the smarthost/test path now resolves `@group` tokens.)
+- **Live rule testing on the Rule Test page.** A **Live mode** checkbox (with a warning)
+  adds a **send live** link to every matched line. Clicking it asks for confirmation and
+  then delivers a *real* alert for that rule through its recipients and relay plan
+  (fan-out groups included); dedup and digest are bypassed. An optional **override
+  recipient** field lets you send the test to yourself instead of the rule's real groups.
+  The page stays non-destructive until you opt in.
+- **CLI:** `alert-dispatcher.py --fire RULE --host H --program P --message M [--to ADDR]`
+  delivers one real alert for a rule (what the GUI's live send calls).
+
 ## [3.28.0] - 2026-12-04
 ### Added
 - **Relay groups: send one alert to several relays at once (fan-out), not just
