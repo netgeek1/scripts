@@ -31,7 +31,7 @@
 #   /etc/cron.d/alert-sweeper
 #
 set -euo pipefail
-VERSION="3.26.5"
+VERSION="3.27.0"
 
 ORIG_ARGV=("$@")
 SELF="$(readlink -f "$0" 2>/dev/null || echo "$0")"
@@ -983,7 +983,7 @@ try:
 except ImportError:  # surfaced with a clear message by callers
     yaml = None
 
-__version__ = "3.26.5"
+__version__ = "3.27.0"
 
 CONFIG_DIR = os.environ.get("ALERT_CONFIG_DIR", "/etc/alerts/config")
 TEMPLATE_DIR = os.environ.get("ALERT_TEMPLATE_DIR", "/etc/alerts/templates")
@@ -2426,7 +2426,7 @@ try:
 except ImportError:
     yaml = None
 
-__version__ = "3.26.5"
+__version__ = "3.27.0"
 
 CONFIG_DIR = os.environ.get("ALERT_CONFIG_DIR", "/etc/alerts/config")
 SECRETS_DIR = os.environ.get("ALERT_SECRETS_DIR", "/etc/alerts/secrets")
@@ -2759,11 +2759,17 @@ def act_rule_set(d):
                       ("recipients", "--recipients"), ("template", "--template"),
                       ("program", "--program"), ("program_exclude", "--program-exclude"),
                       ("host", "--host"), ("host_exclude", "--host-exclude"),
-                      ("relay", "--relay"), ("dedup_window", "--dedup-window"),
+                      ("dedup_window", "--dedup-window"),
                       ("escalation_after", "--escalation-after"),
                       ("escalation_group", "--escalation-group")):
         if key in d:
             a = _flag(a, flag, d[key])
+    # Relay is special: always pass --relay when present (even empty) so that
+    # clearing the selection in the UI clears the rule's relay override and the
+    # rule falls back to the default failover chain. _flag would drop an empty
+    # value and the override would silently persist.
+    if "relay" in d:
+        a += ["--relay", str(d.get("relay") or "")]
     for key, flag in (("digest", "--digest"), ("stop", "--stop")):
         if key in d:
             a += [flag, "true" if d[key] else "false"]
@@ -3881,15 +3887,40 @@ function renderRules(){const a=CFG.alerts||{},mm=(CFG.settings||{}).match_mode||
  h+=`<div style="margin:8px 0"><label>Match mode</label>
   <select id=mmsel onchange="act('rule/match-mode',{value:this.value}).then(loadAll)">
   <option ${mm=='first'?'selected':''}>first</option><option ${mm=='all'?'selected':''}>all</option></select>
-  <label>Evaluation order (comma-separated, blank-omitted kept at end)</label>
-  <input id=ord placeholder="${esc(Object.keys(a).join(', '))}">
-  <button class=sec onclick="act('rule/order',{order:$('#ord').value}).then(loadAll)">Reorder</button></div>`;
+  <label>Evaluation order — Ctrl/Cmd-click rules in the order they should run (any not picked stay at the end)</label>
+  <select id=ord multiple class=omulti size=4>${Object.keys(a).map(n=>`<option value="${esc(n)}">${esc(n)}</option>`).join('')}</select>
+  <button class=sec onclick="act('rule/order',{order:getOrderedMulti('ord')}).then(loadAll)">Reorder</button></div>`;
  $("#rules").innerHTML=h;}
 function setMulti(id,values){const el=gE(id);if(!el)return;
  const set=new Set([].concat(values==null?[]:values).map(String));
  [...el.options].forEach(o=>{o.selected=set.has(o.value);});}
 function getMulti(id){const el=gE(id);if(!el)return "";
  return [...el.selectedOptions].map(o=>o.value).join(",");}
+/* Ordered multi-select: like a plain multi-select but remembers the order in
+   which options were Ctrl/Cmd-clicked, so it works for relay failover chains
+   and for evaluation/failover ordering. Any <select multiple class=omulti>
+   is tracked automatically via the delegated change listener below. */
+document.addEventListener("change",function(e){const el=e.target;
+ if(el&&el.tagName==="SELECT"&&el.multiple&&el.classList.contains("omulti")){
+  const sel=new Set([...el.selectedOptions].map(o=>o.value));
+  el._order=(el._order||[]).filter(v=>sel.has(v));
+  [...el.selectedOptions].forEach(o=>{if(!el._order.includes(o.value))el._order.push(o.value);});}},true);
+function getOrderedMulti(id){const el=gE(id);if(!el)return "";
+ const sel=new Set([...el.selectedOptions].map(o=>o.value));
+ let ord=(el._order||[]).filter(v=>sel.has(v));
+ [...el.selectedOptions].forEach(o=>{if(!ord.includes(o.value))ord.push(o.value);});
+ return ord.join(",");}
+function setOrderedMulti(id,vals){const el=gE(id);if(!el)return;
+ const arr=[].concat(vals==null?[]:vals).map(String);
+ const have=new Set([...el.options].map(o=>o.value));
+ const ordered=arr.filter(v=>have.has(v));const set=new Set(ordered);
+ [...el.options].forEach(o=>{o.selected=set.has(o.value);});
+ el._order=ordered.slice();}
+/* Build <option> list of relay names in current failover order. */
+function relayOpts(){const r=CFG.relays||{order:[],defs:{}};const ord=r.order||[],defs=r.defs||{};
+ const names=ord.concat(Object.keys(defs).filter(n=>!ord.includes(n)));
+ return names.map(n=>`<option value="${esc(n)}">${esc(n)} (${esc((defs[n]||{}).transport||'smtp')})</option>`).join("")
+  ||'<option disabled>(no relays defined yet)</option>';}
 function renderRuleForm(){
  const groups=Object.keys(CFG.groups||{});
  const relays=Object.keys((CFG.relays||{}).defs||{}).join(", ");
@@ -3898,12 +3929,15 @@ function renderRuleForm(){
    +TEMPLATES.map(t=>`<option value="${esc(t.name)}">${esc(t.name)}</option>`).join("");
  $("#ruleform").innerHTML=`
   <div class=row><div><label>Name</label><input id=r-name></div>
-   <div><label>Severity</label><input id=r-sev placeholder="critical/high/medium/low/info"></div></div>
+   <div><label>Severity</label><select id=r-sev>
+     <option value="">(default: info)</option><option>critical</option><option>high</option>
+     <option>medium</option><option>low</option><option>info</option></select></div></div>
   <label>Match regex</label><input id=r-regex>
   <div class=row>
    <div><label>Recipient group(s) — Ctrl/Cmd-click for multiple</label>
      <select id=r-rcp multiple size=3>${gopts}</select></div>
-   <div><label>Relay(s) [${esc(relays)}, blank=default]</label><input id=r-relay></div></div>
+   <div><label>Relay(s) — Ctrl/Cmd-click; order = failover; none selected = default chain</label>
+     <select id=r-relay multiple class=omulti size=4>${relayOpts()}</select></div></div>
   <div class=row><div><label>Program =~ (regex, blank=any)</label><input id=r-prog></div>
    <div><label>Program != (regex)</label><input id=r-progx></div></div>
   <div class=row><div><label>Host =~ (regex)</label><input id=r-host></div>
@@ -3917,7 +3951,7 @@ function renderRuleForm(){
   <button class=act style=margin-top:8px onclick=ruleSave()>Save rule</button>`;}
 function editRule(n){const x=(CFG.alerts||{})[n]||{};show('rules');
  sV('r-name',n);sV('r-regex',x.regex);sV('r-sev',x.severity);
- setMulti('r-rcp',x.recipients);sV('r-relay',x.relay||(x.relays?x.relays.join(","):""));
+ setMulti('r-rcp',x.recipients);setOrderedMulti('r-relay',x.relays||(x.relay?[x.relay]:[]));
  sV('r-prog',x.program);sV('r-progx',x.program_exclude);
  sV('r-host',x.host);sV('r-hostx',x.host_exclude);sV('r-tpl',x.template||'');
  sV('r-esc',x.escalation_after);sV('r-escg',x.escalation_group);
@@ -3925,7 +3959,7 @@ function editRule(n){const x=(CFG.alerts||{})[n]||{};show('rules');
  window.scrollTo(0,document.body.scrollHeight);}
 async function ruleSave(){if(!gV('r-name')){toast("name required");return;}
  const d={name:gV('r-name'),regex:gV('r-regex'),severity:gV('r-sev'),
- recipients:getMulti('r-rcp'),relay:gV('r-relay'),program:gV('r-prog'),program_exclude:gV('r-progx'),
+ recipients:getMulti('r-rcp'),relay:getOrderedMulti('r-relay'),program:gV('r-prog'),program_exclude:gV('r-progx'),
  host:gV('r-host'),host_exclude:gV('r-hostx'),template:gV('r-tpl'),
  escalation_after:gV('r-esc'),escalation_group:gV('r-escg'),
  digest:gC('r-digest'),stop:gC('r-stop')};
@@ -3953,12 +3987,13 @@ function renderRelays(){const r=CFG.relays||{order:[],defs:{}};let h=`<p class=m
    <button class=sec onclick='editRelay(${JSON.stringify(n)})'>edit</button>
    <button class=sec onclick='relayPass(${JSON.stringify(n)})'>secret</button>
    <button class="sec danger" onclick='delRelay(${JSON.stringify(n)})'>del</button></td></tr>`;});
- h+="</table><label>Failover order</label><input id=rord placeholder='"+esc((r.order||[]).join(", "))+"'>"
-  +"<button class=sec onclick=\"act('relay/order',{order:$('#rord').value}).then(loadAll)\">Set order</button>";
+ h+="</table><label>Default failover order — the chain any rule uses when it sets no relay of its own. Ctrl/Cmd-click relays in priority order (first = tried first).</label>"
+  +"<select id=rord multiple class=omulti size=4>"+relayOpts()+"</select>"
+  +"<button class=sec onclick=\"act('relay/order',{order:getOrderedMulti('rord')}).then(loadAll)\">Set default order</button>";
  const hasApprise=Object.values(r.defs||{}).some(x=>(x.transport||'')==='apprise');
  if(hasApprise)h+="<p class=mut style='font-size:12px;margin-top:8px'>Push/webhook (apprise) relays need the Apprise library on this box. "
   +"<button class=sec onclick=\"installApprise()\">Install Apprise library</button></p>";
- $("#relays").innerHTML=h;}
+ $("#relays").innerHTML=h;setOrderedMulti('rord',r.order||[]);}
 function renderRelayForm(){RL_EDITING="";$("#relayform").innerHTML=`
   <div class=row><div><label>Name (short label, not the URL)</label><input id=rl-name placeholder="e.g. discord-alerts"></div>
    <div><label>Transport</label><select id=rl-tr onchange=relayFields()>
