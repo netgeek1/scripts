@@ -72,9 +72,18 @@ Test either path:
 sudo ./syslog-alert-router.sh rules      # add/edit alerts; recipients, relay(s), filters per rule
 ```
 
-Per rule you set recipient group(s), relay/failover chain (`relays: [email, ntfy]`
-to hit both), and optional filters: `host`/`host_exclude` and
-`program`/`program_exclude` (regex include/exclude on the sending host/program).
+Per rule you set recipient group(s), a relay/failover chain (`relays: [email, ntfy]`
+tries `email` first and only falls back to `ntfy` if it fails), and optional filters:
+`host`/`host_exclude` and `program`/`program_exclude` (regex include/exclude on the
+sending host/program). To deliver to several channels **at once**, make a relay group
+and point the rule (or the default order) at it as `@name`:
+
+```bash
+# email AND discord, where email itself fails over primary -> backup
+sudo ./syslog-alert-router.sh relays        # or the GUI Relays tab -> Relay groups
+#   group-set --name ops-all --mode all --members "email-primary|email-backup, discord"
+#   set-order "@ops-all"                     # make it the default for all rules
+```
 
 ## 4. Point your gear at the box
 
