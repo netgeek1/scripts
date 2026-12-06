@@ -25,7 +25,7 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 
-SCRIPT="${SCRIPT:-audiobook_tagger.py}"
+SCRIPT="${SCRIPT:-audiobook-tagger.py}"
 NAME="${NAME:-audiobook-tagger}"
 VENV="${VENV:-.build-venv}"
 
@@ -38,6 +38,11 @@ for arg in "$@"; do
     esac
 done
 
+# Before 2.0.0 the script was saved as audiobook_tagger.py - still accept that.
+if [[ ! -f "$SCRIPT" && "$SCRIPT" == "audiobook-tagger.py" && -f "audiobook_tagger.py" ]]; then
+    echo "note: using audiobook_tagger.py - rename it to audiobook-tagger.py (the name since 2.0.0)." >&2
+    SCRIPT="audiobook_tagger.py"
+fi
 if [[ ! -f "$SCRIPT" ]]; then
     echo "error: source script '$SCRIPT' not found next to this build script." >&2
     exit 1
