@@ -418,7 +418,8 @@ In OPNsense that's **Services → ISC DHCPv4 → [LAN] → Network booting**. To
 
 The web UI of [audiobook-tagger](../audiobook-tagger/) (`audiobook-tagger.py serve`): scan a library, preview, write
 tags from Audible, work through a **review queue** of books it isn't sure about, organize/rename, and roll back any
-run. Turn it on in **Apps → T**; it asks for the settings below and for its libraries.
+run. Its Libraries page is a folder browser: drill down Author / Series / Book, see each file's current tags, and run,
+inspect or look up any folder or book on its own. Turn it on in **Apps → T**; it asks for the settings below and for its libraries.
 
 - **Address:** `https://audiobooks.<domain>`. One password, generated into the vault on the first apply
   (`--show-secret AUDIOBOOKS_WEB_PASSWORD`). Without a domain or without the proxy it gets the direct port
@@ -437,8 +438,9 @@ run. Turn it on in **Apps → T**; it asks for the settings below and for its li
   web UI says so too.
 
 **The image is built here.** There is no published image: apply downloads `audiobook-tagger.py` from
-`netgeek1/scripts` at a pinned commit and builds `python:3.12-slim` + mutagen, certifi, rapidfuzz, PyYAML and
-Pillow around it. The image tag is a hash of the Dockerfile and the script, so:
+`netgeek1/scripts` at a pinned commit and builds `python:3.12-slim` + ffmpeg, mutagen, certifi, rapidfuzz, PyYAML
+and Pillow around it. ffmpeg is there for audiobook-tagger 2.1.0's **convert** (`.mp4` audiobooks to `.m4b`, since
+Plex treats `.mp4` as video). The image tag is a hash of the Dockerfile and the script, so:
 
 - a new pin (`AUDIOBOOKS_REF`) or a changed local copy builds a new image on the next apply, and the old one is
   removed;
@@ -447,7 +449,7 @@ Pillow around it. The image tag is a hash of the Dockerfile and the script, so:
 
 | Setting | Default | What it does |
 |---|---|---|
-| `AUDIOBOOKS_REF` | empty | Commit (or tag) of `netgeek1/scripts` to build from; empty = the one built into the script (`AUDIOBOOKS_REF_DEFAULT`) |
+| `AUDIOBOOKS_REF` | empty | Commit (or tag) of `netgeek1/scripts` to build from; empty = the one built into the script (`AUDIOBOOKS_REF_DEFAULT`, currently audiobook-tagger 2.0.0) |
 | `AUDIOBOOKS_SOURCE` | empty | Build from a local `audiobook-tagger.py` instead (absolute path). It must be 2.0.0 or later (it needs `serve`) |
 | `AUDIOBOOKS_SUBDOMAIN` | `audiobooks` | Proxy name |
 | `AUDIOBOOKS_WEB_PORT` | empty | Direct port on the host. Needed without a proxy name; then it defaults to `8585` |
