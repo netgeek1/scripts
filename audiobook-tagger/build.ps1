@@ -23,7 +23,7 @@
 
 [CmdletBinding()]
 param(
-    [string]$Script  = "audiobook_tagger.py",   # source to bundle
+    [string]$Script  = "audiobook-tagger.py",   # source to bundle
     [string]$Name    = "audiobook-tagger",      # output exe name (no extension)
     [switch]$Console = $true,                   # keep the console window (CLI tool)
     [switch]$Clean                              # remove build/ dist/ *.spec first
@@ -46,6 +46,11 @@ function Find-Python {
     throw "No Python found. Install Python 3.9+ from https://python.org and re-run."
 }
 
+# Before 2.0.0 the script was saved as audiobook_tagger.py - still accept that.
+if (-not (Test-Path $Script) -and $Script -eq "audiobook-tagger.py" -and (Test-Path "audiobook_tagger.py")) {
+    Write-Host "Note: using audiobook_tagger.py - rename it to audiobook-tagger.py (the name since 2.0.0)." -ForegroundColor Yellow
+    $Script = "audiobook_tagger.py"
+}
 if (-not (Test-Path $Script)) {
     throw "Source script '$Script' not found next to this build script."
 }
