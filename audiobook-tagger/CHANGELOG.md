@@ -6,6 +6,41 @@ All notable changes to audiobook-tagger. Format loosely follows
 
 ---
 
+## [2.2.0] - 2026-12-06
+
+### Added
+- **`convert` offers to download ffmpeg when it is missing.** In 2.1.0 a
+  missing ffmpeg only produced "needs ffmpeg ... install it" on each skipped
+  file, and nothing helped you get it. Reproduced with ffmpeg off `PATH`: the
+  `.mp4` with a video track was skipped, nothing more.
+  - Now, when files need it (video track or non-AAC audio), an interactive run
+    asks first. It shows the size, the source URL and where the copy goes.
+  - It downloads the static build for this system from BtbN/FFmpeg-Builds:
+    Windows x64 (`.zip`), Linux x64 or arm64 (`.tar.xz`).
+  - The archive is checked against the SHA-256 in that release's
+    `checksums.sha256` before anything is unpacked. Only the `ffmpeg` binary is
+    extracted, into `tools/ffmpeg/` next to the script (or under
+    `ABT_CONFIG_DIR`), and it has to run before it is used. Nothing is
+    installed system-wide.
+  - Answering no, `-y`, or an OS with no static build (macOS) downloads
+    nothing. Those files are skipped and the right install command is printed.
+    A dry run says the real run will offer it.
+- **`get-ffmpeg`** command: the download alone. **`convert --get-ffmpeg`**
+  downloads without asking.
+- **Web UI:** when ffmpeg is missing, the folder's Convert controls show a note
+  with a **Download ffmpeg** button, which runs `get-ffmpeg` as a job. It
+  shows the install command instead where there is no static build.
+  `/api/status` reports `ffmpeg`.
+- `ffmpeg_binary` looks in the config key, then `PATH`, then the downloaded
+  copy.
+- Tested on Linux x64 against the real release: answer no (nothing saved),
+  `-y` (nothing saved, command printed), a tampered checksum (refused, nothing
+  saved), answer yes (downloaded, verified, saved, then used to remux), found
+  again on the next run without `PATH`. The Windows archive was checked for
+  its hash and the `bin/ffmpeg.exe` path inside; it was not run here.
+
+---
+
 ## [2.1.0] - 2026-12-06
 
 ### Added
