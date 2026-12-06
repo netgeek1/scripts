@@ -1,10 +1,13 @@
 # audiobook-tagger
 
 Scan, identify, tag, verify and report on an audiobook library, writing
-Plex- and Audiobookshelf-friendly tags across MP3, M4B/M4A, FLAC and OGG.
+Plex- and Audiobookshelf-friendly tags across MP3, M4B/M4A/MP4, FLAC and OGG.
 
 Metadata comes from Audible's public catalog by default — no account, no API
 key. Every write is snapshotted first, so any run can be undone.
+
+Use it from the command line, the text menu, or (new in 2.0.0) a small web UI
+with a review queue — `audiobook-tagger.py serve`. See [Web UI](#web-ui-serve).
 
 ---
 
@@ -62,10 +65,10 @@ regardless of PATH.
 
 ## Quick start
 
-Run it with no arguments for the menu (or `py audiobook_tagger.py menu`):
+Run it with no arguments for the menu (or `py audiobook-tagger.py menu`):
 
 ```
-py audiobook_tagger.py
+py audiobook-tagger.py
 ```
 
 ```
@@ -91,11 +94,13 @@ py audiobook_tagger.py
   11. Rename        - rename track files consistently
   12. Rollback      - restore tags from a snapshot
   13. Find library JSON files on disk
+  14. Inspect  - dump raw tag frames for a file or folder
+  15. Search   - query Audible directly and see what comes back
 
   SETTINGS
    L. Library path        T. Tag options        M. Matching and prompts
    P. Providers           N. Network and output C. Config file
-   Q. Quit
+   B. Build .exe/binary   Q. Quit
 ```
 
 Every command and every flag is reachable from here — nothing is
@@ -111,6 +116,12 @@ command-line only. The settings screens cover:
   workers, Audible region, report formats.
 - **C — Config file**: choose one, clear the override, write a fresh default,
   or print the current settings as config keys to paste in.
+- **B — Build .exe/binary**: the same as the `build` command (see
+  [Running without a Python install](#running-without-a-python-install-single-exe)).
+
+Actions **14** and **15** are the `inspect` and `search` commands: dump the raw
+tag frames of a file or folder, and show what each Audible search strategy
+returns for a title.
 
 Each action prints the exact command line it is about to run, so the menu
 doubles as a way to learn the CLI.
@@ -126,7 +137,7 @@ reachable, read the dry-run report, then commit.
 ## Command line
 
 ```
-py audiobook_tagger.py [global options] <command> [library] [command options]
+py audiobook-tagger.py [global options] <command> [library] [command options]
 ```
 
 | Command | Does |
@@ -143,24 +154,37 @@ py audiobook_tagger.py [global options] <command> [library] [command options]
 | `rollback` | Restore tags from a backup snapshot. |
 | `menu` | Interactive menu; also the default with no arguments. |
 | `inspect` | Dump every raw tag frame in a file or folder, plus how the tool reads them. |
+| `search` | Query Audible directly and show what each search strategy returns. Writes nothing. |
+| `fields` | List the field names (for `--overwrite-fields`) and the tags each one writes. |
+| `build` | Bundle the tool into one self-contained executable (needs Python + PyInstaller to build). |
+| `serve` | Run the web UI: libraries, review queue, jobs, organize/rename, rollback, settings. See [Web UI](#web-ui-serve). |
 
 Global options: `-c CONFIG`, `-v`, `-q`, `-j WORKERS`, `-p/--providers LIST`,
 `-y/--yes`, `--no-network`, `--debug-data`, and `-o/--option KEY=VALUE` to
 override any config key without editing the file:
 
 ```
-py audiobook_tagger.py -o ask_below=95 -o audible_region=uk tag D:\Audiobooks
+py audiobook-tagger.py -o ask_below=95 -o audible_region=uk tag D:\Audiobooks
 ```
 
 `tag` options: `--plex`, `--force`, `--renumber`, `--only-missing`,
 `--ask-asin`, `--manual`, `--dry-run`, `--replace-cover`, `--keep-cover`,
 `--remove-cover`, `--write-cover-file`, `--no-backup`, `--report FORMATS`.
 
+`search` options: `TITLE` (required), `--author NAME`, `--raw` (dump the first
+raw result). `inspect` options: `TARGET`, `--limit N`, `--parsed-only`.
+
+```
+py audiobook-tagger.py search "Project Hail Mary" --author "Andy Weir"
+py audiobook-tagger.py fields
+py audiobook-tagger.py build
+```
+
 Typical run:
 
 ```
-py audiobook_tagger.py -c config.yaml tag --plex --force --renumber --dry-run
-py audiobook_tagger.py -c config.yaml tag --plex --force --renumber
+py audiobook-tagger.py -c config.yaml tag --plex --force --renumber --dry-run
+py audiobook-tagger.py -c config.yaml tag --plex --force --renumber
 ```
 
 ### Series sorting in Plex
@@ -222,10 +246,10 @@ warns when both are set. In the menu that means turning **T → 2** (force) off
 before **T → 11** (field list) does anything.
 
 ```
-py audiobook_tagger.py tag D:\Audiobooks --plex --overwrite-fields title,comment
+py audiobook-tagger.py tag D:\Audiobooks --plex --overwrite-fields title,comment
 ```
 
-Run `py audiobook_tagger.py fields` for the full field-to-tag mapping. Two
+Run `py audiobook-tagger.py fields` for the full field-to-tag mapping. Two
 that catch people out:
 
 - **`author` is the Artist tag (TPE1); `albumartist` is Album Artist (TPE2).**
@@ -315,7 +339,13 @@ destination, plus any conflicts, in-place, and held items — then asks to
 proceed (`[y/N]` with no conflicts, or the clean/abort choice with conflicts).
 A dry run shows the same plan and changes nothing. A non-interactive run (`-y`)
 proceeds without confirming when there are no conflicts, and aborts when there
-are. Conflicts usually mean two books were grouped together or resolved to
+are. `--on-conflict clean` or `--on-conflict abort` answers the conflict
+question up front (the web UI uses this after showing you the preview):
+
+```
+py audiobook-tagger.py -y organize D:\Audiobooks --on-conflict clean
+```
+ Conflicts usually mean two books were grouped together or resolved to
 the same title — give each its own subfolder, or tag them so their albums
 differ.
 
@@ -337,6 +367,13 @@ Writing a tag rewrites the file, which normally resets its modified date and
 loses the library's chronology. `preserve_mtime` (on by default) captures each
 file's access and modified times before the write and restores them after. On
 Windows the NTFS creation time is restored too, via `SetFileTime`.
+
+**Creation time cannot be kept on Linux, including SMB/CIFS shares.** Setting a
+file's creation time needs `SetFileTime`, which exists only on Windows. When the
+tool runs on Linux (for example in the Docker container, writing to a Windows
+share over SMB), a rewritten file gets a new creation time from the server;
+modified and access times are still restored. The web UI says so on the
+Libraries, Rollback and Settings pages.
 
 Turn it off with `--no-preserve-mtime`, or menu **T → 13**, if you would rather
 see which files a run actually touched.
@@ -368,6 +405,67 @@ touched.
 
 ---
 
+## Web UI (serve)
+
+```
+ABT_WEB_PASSWORD='choose-one' py audiobook-tagger.py serve --library D:\Audiobooks
+```
+
+Then open `http://host:8585/`. Standard library only (`http.server`); the page,
+styles and script are inside the `.py`, so there is still one file to ship and
+mutagen is still the only hard dependency. The CLI and menu are unchanged.
+
+| Option / variable | Meaning |
+|---|---|
+| `--port` / `ABT_PORT` | Listen port, default **8585**. |
+| `--host` / `ABT_HOST` | Listen address, default `0.0.0.0`. |
+| `ABT_WEB_PASSWORD` | Single-user password. Required unless `--host 127.0.0.1`. |
+| `--library PATH` (repeatable) / `ABT_LIBRARY_ROOTS` | Library roots offered in the UI (`:`-separated on Linux). Falls back to `library` in the config, then `/library`. |
+| `ABT_CONFIG_DIR` | Where config, logs, backups, reports and the review queue live. |
+
+Pages:
+
+- **Libraries** — pick a root (or one folder inside it), set tag options, then
+  **Scan**, **Verify**, **Preview tag** or **Write tags**.
+- **Books** — the results of any finished run, filterable by status and text.
+- **Review** — the review queue (below).
+- **Jobs** — every run with its live log. **Cancel** stops after the current
+  book exactly like Ctrl-C: the snapshot is flushed, so the run can be rolled
+  back.
+- **Organize / Rename** — preview shows the full plan; write with
+  *abort on any conflict* or *clean ones only*.
+- **Rollback** — the snapshot list; preview, then restore.
+- **Settings** — every config key, saved to the same file the CLI reads.
+
+**Review queue.** A Write run writes every *certain* match (100%, not tied, not
+one of several books sharing a folder) and defers every book the CLI would have
+prompted for with `--ask-asin` — UNCERTAIN MATCH, MULTIPLE MATCHES, CONFIRM
+BOOK and NO MATCH — with its Audible candidates. For each one you can pick a
+candidate, search Audible with your own text, paste an ASIN or audible.com URL,
+accept the best guess, or skip it (nothing is written). **Write N decided
+book(s)** then tags just those books, with the options of the run that queued
+them. The queue is a JSON file under `ABT_CONFIG_DIR/web/`, so it survives a
+restart. *Send every book to review* is the web equivalent of `--manual`.
+
+**Dry-run guard.** Write buttons stay locked until a preview ran with the same
+library, the same options and the same settings. Changing any of them (including
+anything on the Settings page) locks Write again. Rollback works the same way per
+snapshot.
+
+**Security.** One password, compared in constant time; a failed login waits a
+second. The session cookie is `HttpOnly` and `SameSite=Strict` (and `Secure`
+behind an HTTPS proxy that sends `X-Forwarded-Proto`), and every API write must
+carry an `X-ABT` header a cross-site form cannot set. Library paths sent by the
+browser must be inside a configured root, and only whitelisted options ever reach
+the command line. Put it behind your reverse proxy for TLS.
+
+**Docker.** docker-dashboard's *Audiobooks* app builds an image from this file
+(python:3.12-slim + mutagen, certifi, rapidfuzz, PyYAML, Pillow), runs `serve`
+as your UID/GID with `ABT_CONFIG_DIR=/config`, and mounts your shares under
+`/library`.
+
+---
+
 ## Configuration
 
 If no config file is found, one is written next to the script as
@@ -376,6 +474,12 @@ paths pre-filled. Edit `library` and re-run.
 
 Discovery order: `-c` if given, then `audiobook-tagger.{yaml,yml,json}` in the
 working directory, then the same names next to the script.
+
+**`ABT_CONFIG_DIR`.** When this environment variable is set, the config is read
+from and written to that folder only, and the relative `log_dir`, `backup_dir`
+and `report_dir` (plus the web UI's queue and job history, under `web/`) live
+there too. The Docker image sets `ABT_CONFIG_DIR=/config`, so one mounted folder
+holds all state. Absolute paths in the config are left as they are.
 
 The menu persists its settings. Changing anything marks the session dirty,
 quitting offers to save, and **C → 1** saves on demand. Saving re-renders the
@@ -405,7 +509,7 @@ Available providers: `audible`, `openaudible`, `existing`, `openlibrary`,
 Override without editing the file:
 
 ```
-py audiobook_tagger.py -p audible,existing,folder tag D:\Audiobooks
+py audiobook-tagger.py -p audible,existing,folder tag D:\Audiobooks
 ```
 
 ---
@@ -465,7 +569,7 @@ series prefix is then stripped from the title that gets written
 Use the `search` command to see exactly what Audible returns for a phrase:
 
 ```
-py audiobook_tagger.py search "The Last Hope" --author "Erin Hunter"
+py audiobook-tagger.py search "The Last Hope" --author "Erin Hunter"
 ```
 
 It prints each strategy, the parameters sent, how many results came back, and
@@ -512,10 +616,10 @@ everything already changed. `snapshot.json` is written at the end as a
 convenience; rollback reads whichever exists.
 
 ```
-py audiobook_tagger.py rollback --list       # what is available
-py audiobook_tagger.py rollback              # most recent snapshot
-py audiobook_tagger.py rollback 20260720-180720
-py audiobook_tagger.py rollback -n           # preview
+py audiobook-tagger.py rollback --list       # what is available
+py audiobook-tagger.py rollback              # most recent snapshot
+py audiobook-tagger.py rollback 20260720-180720
+py audiobook-tagger.py rollback -n           # preview
 ```
 
 `--list` marks any snapshot whose run did not finish:
@@ -580,7 +684,7 @@ first half in a Track column. Run `inspect` to see the real pair, e.g.
 `track total missing (n of 0)` and `--renumber` fixes it.
 
 **Tags don't look right**
-`py audiobook_tagger.py inspect "D:\Audiobooks\Author\Book"` prints every raw
+`py audiobook-tagger.py inspect "D:\Audiobooks\Author\Book"` prints every raw
 frame in every file plus the parsed interpretation, so you can see exactly what
 is on disk rather than trusting a tag editor's column layout.
 
