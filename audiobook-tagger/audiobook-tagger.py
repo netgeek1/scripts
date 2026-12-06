@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-audiobook-tagger 2.0.0
+audiobook-tagger 2.1.0
 
 Scan, identify, tag, verify and report on an audiobook library, writing
 Plex- / Audiobookshelf-friendly tags across MP3, M4B/M4A/MP4, FLAC and OGG.
@@ -31,6 +31,7 @@ import logging
 import os
 import re
 import shutil
+import struct
 import sys
 import threading
 import time
@@ -42,7 +43,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
-__version__ = "2.0.0"
+__version__ = "2.1.0"
 PROGRAM = "audiobook-tagger"
 
 # --------------------------------------------------------------------------
@@ -249,6 +250,9 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     "overwrite_fields": "",
     "cover_mode": "auto",
     "report_formats": "html,csv,json",
+    # convert (.mp4 -> .m4b)
+    "ffmpeg": "",                # path to ffmpeg; empty = find it on PATH
+    "convert_bitrate": "",       # AAC bitrate when re-encoding; empty = match the source (48k-128k)
 }
 
 
@@ -3265,6 +3269,28 @@ class Backup:
             except OSError as exc:
                 log.warning("backup append failed for %s: %s", path, exc)
 
+    def convert_slot(self, src: Path) -> Path:
+        """Where a converted file's original .mp4 is kept inside this snapshot."""
+        tag = hashlib.sha1(str(src).encode("utf-8")).hexdigest()[:10]
+        return self.dir / "originals" / f"{tag}-{src.name}"
+
+    def add_convert(self, src: Path, dst: Path, mode: str, kept: Optional[Path]) -> None:
+        """Record a .mp4 -> .m4b conversion. Called before the file changes."""
+        if not self.enabled:
+            return
+        entry: Dict[str, Any] = {"file": str(dst), "convert": {
+            "from": str(src), "mode": mode,
+            "kept": str(kept.relative_to(self.dir)) if kept is not None else None}}
+        with self._lock:
+            self._open()
+            self.entries.append(entry)
+            try:
+                self._stream.write(json.dumps(entry, ensure_ascii=False) + "\n")
+                self._stream.flush()
+                os.fsync(self._stream.fileno())
+            except OSError as exc:
+                log.warning("backup append failed for %s: %s", src, exc)
+
     def flush(self) -> Optional[Path]:
         if not self.enabled or not self.entries:
             return None
@@ -3368,6 +3394,8 @@ def do_rollback(cfg: Dict[str, Any], snapshot: Optional[str], dry_run: bool) -> 
     log.info("rolling back %d file(s) from %s", len(entries), snap)
     failed = 0
     for entry in entries:
+        if "convert" in entry:
+            continue                    # file conversions are undone below
         path = Path(entry["file"])
         if not path.is_file():
             log.warning("missing, skipped: %s", path)
@@ -3395,7 +3423,311 @@ def do_rollback(cfg: Dict[str, Any], snapshot: Optional[str], dry_run: bool) -> 
         except TagError as exc:
             log.error("rollback failed: %s", exc)
             failed += 1
+    # .mp4 -> .m4b conversions, newest first (after any tag restores above)
+    for entry in reversed([e for e in entries if "convert" in e]):
+        try:
+            if not undo_convert(entry, snap.parent, dry_run):
+                failed += 1
+        except OSError as exc:
+            log.error("rollback failed: %s", exc)
+            failed += 1
     return failed
+
+
+# ==========================================================================
+# convert: .mp4 audiobooks -> .m4b
+# ==========================================================================
+#
+# Plex (and some players) decide by extension: a .mp4 is a video, even when it
+# holds nothing but an AAC audiobook. .m4b is the same MP4 container marked as
+# an audiobook. Three cases, decided from the file's own track table:
+#
+#   rename    audio-only, AAC/ALAC  -> rename to .m4b (no bytes change)
+#   remux     has a video track     -> ffmpeg copies the audio without the
+#                                      video (lossless), tags/cover carried over
+#   reencode  audio not AAC/ALAC    -> ffmpeg re-encodes to AAC
+#
+# The snapshot records every conversion BEFORE it happens; for remux/reencode
+# the original .mp4 is moved into the snapshot folder, so rollback can put it
+# back. With --no-backup the original is deleted once the .m4b is verified.
+
+CONVERT_SOURCE_EXTS = (".mp4",)
+MP4_AUDIO_OK = ("mp4a", "alac")            # codecs an .m4b may carry as-is
+_MP4_MAX_MOOV = 256 * 1024 * 1024
+
+
+def _mp4_atoms(data: bytes, start: int, end: int):
+    pos = start
+    while pos + 8 <= end:
+        size, kind = struct.unpack(">I4s", data[pos:pos + 8])
+        hdr = 8
+        if size == 1:
+            if pos + 16 > end:
+                return
+            size = struct.unpack(">Q", data[pos + 8:pos + 16])[0]
+            hdr = 16
+        elif size == 0:
+            size = end - pos
+        if size < hdr or pos + size > end:
+            return
+        yield kind, pos + hdr, pos + size
+        pos += size
+
+
+def mp4_tracks(path: Path) -> List[Tuple[str, str]]:
+    """(handler, codec) for each track of an MP4 file, read from its 'moov'
+    atom with no third-party code. handler is 'soun', 'vide', 'text', ...
+    An embedded cover stored as a 'covr' tag is not a track."""
+    moov = None
+    with open(path, "rb") as fh:
+        fsize = os.fstat(fh.fileno()).st_size
+        pos = 0
+        while pos + 8 <= fsize:
+            fh.seek(pos)
+            head = fh.read(16)
+            if len(head) < 8:
+                break
+            size, kind = struct.unpack(">I4s", head[:8])
+            hdr = 8
+            if size == 1 and len(head) >= 16:
+                size = struct.unpack(">Q", head[8:16])[0]
+                hdr = 16
+            elif size == 0:
+                size = fsize - pos
+            if size < hdr:
+                break
+            if kind == b"moov":
+                if size > _MP4_MAX_MOOV:
+                    raise ValueError("moov atom too large")
+                fh.seek(pos + hdr)
+                moov = fh.read(size - hdr)
+                break
+            pos += size
+    if moov is None:
+        raise ValueError("not an MP4 file (no moov atom)")
+    tracks: List[Tuple[str, str]] = []
+    for kind, s, e in _mp4_atoms(moov, 0, len(moov)):
+        if kind != b"trak":
+            continue
+        handler = codec = ""
+        for k2, s2, e2 in _mp4_atoms(moov, s, e):
+            if k2 != b"mdia":
+                continue
+            for k3, s3, e3 in _mp4_atoms(moov, s2, e2):
+                if k3 == b"hdlr" and e3 - s3 >= 12:
+                    handler = moov[s3 + 8:s3 + 12].decode("latin-1")
+                elif k3 == b"minf":
+                    for k4, s4, e4 in _mp4_atoms(moov, s3, e3):
+                        if k4 != b"stbl":
+                            continue
+                        for k5, s5, e5 in _mp4_atoms(moov, s4, e4):
+                            if k5 == b"stsd" and e5 - s5 >= 16:
+                                codec = moov[s5 + 12:s5 + 16].decode("latin-1").strip()
+        tracks.append((handler, codec))
+    return tracks
+
+
+def ffmpeg_binary(cfg: Dict[str, Any]) -> Optional[str]:
+    configured = str(cfg.get("ffmpeg") or "").strip()
+    if configured:
+        return configured if Path(configured).is_file() else shutil.which(configured)
+    return shutil.which("ffmpeg")
+
+
+def plan_convert(path: Path, have_ffmpeg: bool) -> Dict[str, Any]:
+    """What converting one .mp4 would do. mode: rename | remux | reencode | skip."""
+    dst = path.with_suffix(".m4b")
+    item: Dict[str, Any] = {"src": path, "dst": dst, "mode": "skip", "reason": "",
+                            "codec": ""}
+    if dst.exists():
+        item["reason"] = f"{dst.name} already exists - not overwritten"
+        return item
+    try:
+        tracks = mp4_tracks(path)
+    except (OSError, ValueError, struct.error) as exc:
+        item["reason"] = f"unreadable: {exc}"
+        return item
+    audio = [c for h, c in tracks if h == "soun"]
+    video = [c for h, c in tracks if h == "vide"]
+    if not audio:
+        item["reason"] = "no audio track - a real video, left alone"
+        return item
+    item["codec"] = audio[0]
+    if any(c not in MP4_AUDIO_OK for c in audio):
+        item["mode"] = "reencode"
+        item["reason"] = f"audio is {audio[0] or '?'}, not AAC/ALAC"
+    elif video:
+        item["mode"] = "remux"
+        item["reason"] = f"has a video track ({video[0] or '?'}) - dropped, audio copied"
+    else:
+        item["mode"] = "rename"
+        item["reason"] = "audio only - same file, new extension"
+    if item["mode"] != "rename" and not have_ffmpeg:
+        item["reason"] = f"needs ffmpeg ({item['reason']}) - install it or set 'ffmpeg'"
+        item["mode"] = "skip"
+    return item
+
+
+def _mp4_length(path: Path) -> float:
+    try:
+        return float(MP4(path).info.length or 0.0)
+    except Exception:  # noqa: BLE001
+        return 0.0
+
+
+def _convert_bitrate(cfg: Dict[str, Any], src: Path) -> str:
+    want = str(cfg.get("convert_bitrate") or "").strip()
+    if want:
+        return want
+    try:
+        rate = int(getattr(mutagen.File(src).info, "bitrate", 0) or 0) // 1000
+    except Exception:  # noqa: BLE001
+        rate = 0
+    return f"{max(48, min(128, rate or 64))}k"
+
+
+def _ffmpeg_to_m4b(ffmpeg: str, item: Dict[str, Any], part: Path, cfg: Dict[str, Any]) -> None:
+    src = item["src"]
+    audio = ["-c", "copy"] if item["mode"] == "remux" else \
+        ["-c:a", "aac", "-b:a", _convert_bitrate(cfg, src)]
+    cmd = [ffmpeg, "-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-i", str(src),
+           "-map", "0:a", *audio, "-map_metadata", "0", "-map_chapters", "0",
+           "-f", "ipod", str(part)]
+    proc = _subprocess.run(cmd, stdout=_subprocess.PIPE, stderr=_subprocess.PIPE,
+                           text=True, errors="replace")
+    if proc.returncode != 0:
+        raise TagError(f"ffmpeg failed: {(proc.stderr or '').strip()[-400:]}")
+    # carry every MP4 tag over (ffmpeg drops the cover with the video streams)
+    s_mp4, d_mp4 = MP4(src), MP4(part)
+    if s_mp4.tags:
+        if d_mp4.tags is None:
+            d_mp4.add_tags()
+        for key, value in s_mp4.tags.items():
+            d_mp4.tags[key] = value
+    if (d_mp4.tags is None or "covr" not in d_mp4.tags) and \
+            any(h == "vide" for h, _ in mp4_tracks(src)):
+        # the cover may only exist as a one-frame video track: keep that frame
+        frame = part.with_name(part.name + ".jpg")
+        try:
+            got = _subprocess.run([ffmpeg, "-hide_banner", "-loglevel", "error", "-nostdin",
+                                   "-y", "-i", str(src), "-map", "0:v:0", "-frames:v", "1",
+                                   "-f", "image2", str(frame)],
+                                  stdout=_subprocess.PIPE, stderr=_subprocess.PIPE)
+            if got.returncode == 0 and frame.is_file() and frame.stat().st_size:
+                if d_mp4.tags is None:
+                    d_mp4.add_tags()
+                d_mp4.tags["covr"] = [MP4Cover(frame.read_bytes(), MP4Cover.FORMAT_JPEG)]
+        finally:
+            frame.unlink(missing_ok=True)
+    d_mp4.save()
+    # verify: audio present, no video, same length
+    tracks = mp4_tracks(part)
+    if not any(h == "soun" for h, _ in tracks) or any(h == "vide" for h, _ in tracks):
+        raise TagError("converted file has the wrong tracks")
+    a, b = _mp4_length(src), _mp4_length(part)
+    if a and abs(a - b) > max(2.0, a * 0.01):
+        raise TagError(f"converted length {b:.0f}s differs from the original {a:.0f}s")
+
+
+def do_convert(files: Sequence[Path], cfg: Dict[str, Any], dry_run: bool,
+               backup: "Backup") -> Tuple[int, int, int]:
+    """Convert .mp4 audiobook files to .m4b. Returns (converted, skipped, failed)."""
+    ffmpeg = ffmpeg_binary(cfg)
+    items = [plan_convert(f, ffmpeg is not None)
+             for f in sorted(set(files), key=natural_key)
+             if f.suffix.lower() in CONVERT_SOURCE_EXTS]
+    if not items:
+        log.info("convert: no .mp4 files here")
+        return 0, 0, 0
+    verb = {"rename": "rename", "remux": "remux", "reencode": "re-encode"}
+    for it in items:
+        if it["mode"] == "skip":
+            log.warning("convert: skip %s: %s", it["src"], it["reason"])
+        else:
+            log.info("convert: %s%s %s -> %s  (%s)", "[dry-run] " if dry_run else "",
+                     verb[it["mode"]], it["src"], it["dst"].name, it["reason"])
+    todo = [it for it in items if it["mode"] != "skip"]
+    skipped = len(items) - len(todo)
+    if dry_run or not todo:
+        log.info("convert: %d to convert, %d skipped%s", len(todo), skipped,
+                 " (dry run - nothing changed)" if dry_run else "")
+        return 0, skipped, 0
+    done = failed = 0
+    keep = bool(cfg.get("preserve_mtime", True))
+    for it in todo:
+        if CANCEL.is_set():
+            raise Interrupted([])
+        src, dst = it["src"], it["dst"]
+        try:
+            st = src.stat()
+            if dst.exists():
+                raise TagError(f"{dst.name} appeared meanwhile")
+            if it["mode"] == "rename":
+                backup.add_convert(src, dst, "rename", None)
+                os.replace(src, dst)
+            else:
+                kept = None
+                if backup.enabled:
+                    base = Path(cfg["backup_dir"])
+                    base.mkdir(parents=True, exist_ok=True)
+                    if shutil.disk_usage(str(base)).free < st.st_size + 50 * 1024 * 1024:
+                        raise TagError("not enough space in the backup folder to keep the original")
+                    kept = backup.convert_slot(src)
+                part = dst.with_name(dst.name + ".part")
+                try:
+                    _ffmpeg_to_m4b(ffmpeg or "ffmpeg", it, part, cfg)
+                    backup.add_convert(src, dst, it["mode"], kept)
+                    if kept is not None:
+                        kept.parent.mkdir(parents=True, exist_ok=True)
+                        shutil.move(str(src), str(kept))
+                    else:
+                        src.unlink()
+                    os.replace(part, dst)
+                finally:
+                    if part.exists():
+                        part.unlink()
+            if keep:
+                os.utime(dst, (st.st_atime, st.st_mtime))
+            done += 1
+            log.info("convert: %s -> %s", src.name, dst.name)
+        except KeyboardInterrupt:
+            raise Interrupted([])
+        except Exception as exc:  # noqa: BLE001  (one bad file never stops the rest)
+            failed += 1
+            log.error("convert: %s: %s", src, exc)
+    log.info("convert: %d converted, %d skipped, %d failed", done, skipped, failed)
+    return done, skipped, failed
+
+
+def undo_convert(entry: Dict[str, Any], snap_dir: Path, dry_run: bool) -> bool:
+    """Reverse one recorded conversion. True when it is (or already was) undone."""
+    conv = entry["convert"]
+    src, dst = Path(conv["from"]), Path(entry["file"])
+    kept = Path(snap_dir / conv["kept"]) if conv.get("kept") else None
+    if src.exists():
+        log.info("convert undo: %s is already back", src)
+        return True
+    if conv.get("mode") == "rename":
+        if not dst.exists():
+            log.warning("convert undo: neither %s nor %s exists", src, dst)
+            return False
+        if dry_run:
+            log.info("[dry-run] would rename %s back to %s", dst.name, src.name)
+            return True
+        os.replace(dst, src)
+        log.info("restored %s (renamed back)", src)
+        return True
+    if kept is None or not kept.is_file():
+        log.warning("convert undo: the original of %s was not kept (--no-backup?)", dst)
+        return False
+    if dry_run:
+        log.info("[dry-run] would put back %s and remove %s", src, dst.name)
+        return True
+    shutil.move(str(kept), str(src))
+    if dst.exists():
+        dst.unlink()
+    log.info("restored %s (original .mp4 put back)", src)
+    return True
 
 
 # ==========================================================================
@@ -5420,9 +5752,17 @@ def build_parser() -> argparse.ArgumentParser:
                     help="search the disk for OpenAudible library JSON files and "
                          "report which fields each one actually contains")
 
+    sp = common(sub.add_parser("convert", help="turn .mp4 audiobooks into .m4b so Plex "
+                                              "treats them as audio (rename, or ffmpeg)"))
+    sp.add_argument("--no-backup", action="store_true",
+                    help="delete each original .mp4 once its .m4b is verified (no undo)")
+
     for name, text in (("organize", "move folders into Author/Series/Book layout"),
                        ("rename", "rename track files consistently")):
         sp = common(sub.add_parser(name, help=text))
+        if name == "organize":
+            sp.add_argument("--convert", action="store_true",
+                            help="first convert .mp4 audiobooks to .m4b (see 'convert')")
         sp.add_argument("--on-conflict", choices=("ask", "clean", "abort"), default="ask",
                         help="when two items would land on the same destination: "
                              "ask (default; -y aborts), clean = do only the "
@@ -5459,7 +5799,8 @@ MENU: Dict[str, Any] = {
     "write_cover_file": False,
     "write_opf": False,          # Audiobookshelf: metadata.opf sidecar
     "write_desc_txt": False,     # Audiobookshelf: desc.txt (description)
-    "write_reader_txt": False,   # Audiobookshelf: reader.txt (narrator) "no_backup": False, "cover_mode": "auto",
+    "write_reader_txt": False,   # Audiobookshelf: reader.txt (narrator)
+    "no_backup": False, "cover_mode": "auto",
     # matching and prompting
     "ask_asin": True, "manual": False, "yes": False,
     "ask_below": 100, "match_threshold": 82, "title_only_threshold": 90,
@@ -5699,12 +6040,6 @@ def menu_tag_options() -> None:
                 MENU["dirty"] = True
         elif choice == "13":
             _toggle("preserve_mtime")
-        elif choice == "15":
-            term = _ask("  Title or phrase: ").strip('"')
-            if term:
-                who = _ask("  Author (Enter to skip): ").strip('"')
-                args = g + ["search", term] + (["--author", who] if who else [])
-                _run(args)
         elif choice == "14":
             val = _ask("  movement / txxx / both: ", MENU["series_frames"])
             if val in ("movement", "txxx", "both"):
@@ -6024,6 +6359,7 @@ def run_menu() -> int:
         print("  13. Find library JSON files on disk")
         print("  14. Inspect  - dump raw tag frames for a file or folder")
         print("  15. Search   - query Audible directly and see what comes back")
+        print("  16. Convert  - .mp4 to .m4b (Plex treats .mp4 as video)")
         print("")
         print("  SETTINGS")
         print("   L. Library path        T. Tag options        M. Matching and prompts")
@@ -6067,7 +6403,7 @@ def run_menu() -> int:
         if choice == "c":
             menu_config(); continue
 
-        if choice in ("1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11") and not ready:
+        if choice in ("1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "16") and not ready:
             print("  Set a library path first (L).")
             continue
 
@@ -6115,6 +6451,10 @@ def run_menu() -> int:
             preview = _ask("  Preview only? (y/N) ", "n").lower() == "y"
             args = g + ["rollback"] + ([snap] if snap else []) + (["-n"] if preview else [])
             _run(args)
+        elif choice == "16":
+            preview = _ask("  Dry run first? (Y/n) ", "y").lower() != "n"
+            _run(g + ["convert", lib] + (["--dry-run"] if preview else [])
+                 + (["--no-backup"] if MENU["no_backup"] else []))
         elif choice == "15":
             term = _ask("  Title or phrase: ").strip('"')
             if term:
@@ -6164,6 +6504,8 @@ WEB_DEFAULT_PORT = 8585
 WEB_SESSION_HOURS = 12
 WEB_JOB_HISTORY = 30
 WEB_LOG_LINES = 5000
+WEB_BROWSE_TAGGED = 300        # files per folder whose tags the browser reads
+WEB_INSPECT_FILES = 50         # files per 'inspect' from the browser
 
 # Tag options the page may send, mapped to the CLI flag each one adds. Nothing
 # else from the browser ever reaches an argv.
@@ -6175,7 +6517,7 @@ WEB_TAG_FLAGS = {
 }
 WEB_COVER_FLAGS = {"auto": None, "replace": "--replace-cover", "keep": "--keep-cover",
                    "remove": "--remove-cover"}
-WEB_GUARDED = ("tag", "organize", "rename", "rollback")
+WEB_GUARDED = ("tag", "organize", "rename", "convert", "rollback")
 
 
 def _web_now() -> str:
@@ -6237,8 +6579,13 @@ class _StdoutRouter:
         self.app = app
         self.real = real
         self.buf = ""
+        self.captures: Dict[int, List[str]] = {}   # thread id -> captured text
 
     def write(self, text: str) -> int:
+        cap = self.captures.get(threading.get_ident())
+        if cap is not None:
+            cap.append(text)
+            return len(text)
         job = self.app.job
         if job is None or threading.current_thread() is not job.thread:
             return self.real.write(text)
@@ -6392,7 +6739,16 @@ class WebApp:
         return hashlib.sha256(data.encode("utf-8")).hexdigest()
 
     # ---------------------------------------------------------------- paths
-    def check_library(self, value: str) -> Path:
+    def root_of(self, path: Path) -> Optional[Path]:
+        for root in self.roots:
+            try:
+                path.relative_to(root.resolve())
+                return root
+            except (ValueError, OSError):
+                continue
+        return None
+
+    def check_library(self, value: str, allow_file: bool = False) -> Path:
         """A library must be one of the roots, or a folder inside one."""
         if not value:
             raise ValueError("no library given")
@@ -6406,7 +6762,7 @@ class WebApp:
                 rp.relative_to(root.resolve())
             except ValueError:
                 continue
-            if not rp.is_dir():
+            if not rp.is_dir() and not (allow_file and rp.is_file()):
                 raise ValueError(f"{value} is not a folder")
             return rp
         raise ValueError(f"{value} is not inside a library root")
@@ -6425,6 +6781,133 @@ class WebApp:
                     info["error"] = str(exc)
             out.append(info)
         return out
+
+    # ---------------------------------------------------------------- browser
+    def browse(self, value: str) -> Dict[str, Any]:
+        """One folder: breadcrumbs, subfolders, audio files with their tags,
+        and the books a tag run would see here."""
+        if not value and self.roots:
+            value = str(self.roots[0])
+        folder = self.check_library(value)
+        root = self.root_of(folder) or folder
+        root_r = root.resolve()
+        crumbs = [{"name": root.name or str(root), "path": str(root_r)}]
+        cur = root_r
+        for part in folder.relative_to(root_r).parts:
+            cur = cur / part
+            crumbs.append({"name": part, "path": str(cur)})
+        folders: List[Dict[str, Any]] = []
+        audio: List[Path] = []
+        others = 0
+        try:
+            entries = sorted(os.scandir(folder), key=lambda e: natural_key(Path(e.name)))
+        except OSError as exc:
+            raise ValueError(f"cannot read {folder}: {exc}")
+        for e in entries:
+            if e.name.startswith("."):
+                continue
+            try:
+                if e.is_dir():
+                    folders.append({"name": e.name, "path": str(folder / e.name)})
+                elif Path(e.name).suffix.lower() in AUDIO_EXTS:
+                    audio.append(folder / e.name)
+                else:
+                    others += 1
+            except OSError:
+                continue
+        files: List[Dict[str, Any]] = []
+        for i, f in enumerate(audio):
+            row: Dict[str, Any] = {"name": f.name, "path": str(f)}
+            try:
+                row["size"] = f.stat().st_size
+            except OSError:
+                pass
+            if i < WEB_BROWSE_TAGGED:
+                try:
+                    m = read_tags(f)
+                    row.update(title=m.title or "", album=m.album or "",
+                               author=m.author or "", narrator=m.narrator or "",
+                               asin=m.asin or "", series=m.series or "",
+                               series_index=m.series_index or "")
+                except Exception as exc:  # noqa: BLE001
+                    row["error"] = str(exc)
+                try:
+                    info = getattr(mutagen.File(f), "info", None)
+                    row["seconds"] = round(float(getattr(info, "length", 0) or 0))
+                except Exception:  # noqa: BLE001
+                    pass
+            files.append(row)
+        books: List[Dict[str, Any]] = []
+        # scan_library recurses, so only group where that stays cheap: a book
+        # folder (perhaps with a few CD1/CD2 subfolders), never a whole library
+        if audio and len(folders) <= 10:
+            try:
+                for b in scan_library(folder, self.effective_config()):
+                    if b.path.resolve() != folder:
+                        continue        # books in subfolders show up there
+                    names = [x.name for x in sorted(b.files, key=natural_key)]
+                    # the first file's tags, as listed above (scan_library has
+                    # not read them yet at this point)
+                    tags = next((r for r in files if r["name"] == names[0]), {})
+                    books.append({"key": book_key(b), "first": names[0], "files": len(names),
+                                  "title": tags.get("album") or tags.get("title") or b.name,
+                                  "author": tags.get("author") or "",
+                                  "asin": tags.get("asin") or ""})
+            except Exception as exc:  # noqa: BLE001
+                log.warning("web: could not group %s into books: %s", folder, exc)
+        queued = {q["key"] for q in self.queue}
+        for b in books:
+            b["queued"] = b["key"] in queued
+        mp4 = sum(1 for f in audio if f.suffix.lower() in CONVERT_SOURCE_EXTS)
+        return {"path": str(folder), "root": str(root_r), "crumbs": crumbs, "mp4": mp4,
+                "folders": folders, "files": files, "other_files": others,
+                "books": books, "tagged_limit": WEB_BROWSE_TAGGED}
+
+    def inspect(self, value: str) -> str:
+        """The CLI's 'inspect' output for a file or folder."""
+        target = self.check_library(value, allow_file=True)
+        router = sys.stdout if isinstance(sys.stdout, _StdoutRouter) else None
+        lines: List[str] = []
+        if router is None:
+            import contextlib
+            import io
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                do_inspect(target, limit=WEB_INSPECT_FILES)
+            return buf.getvalue()
+        router.captures[threading.get_ident()] = lines
+        try:
+            do_inspect(target, limit=WEB_INSPECT_FILES)
+        finally:
+            router.captures.pop(threading.get_ident(), None)
+        return "".join(lines)
+
+    def start_pick(self, folder: Path, key: str, asin: str, opts: Dict[str, Any]) -> WebJob:
+        """Write one chosen ASIN to one book found while browsing."""
+        asin = find_asin(asin) or asin.strip().upper()
+        if not re.fullmatch(r"[A-Z0-9]{10}", asin):
+            raise ValueError("not an ASIN")
+        if self.root_of(Path(key)) is None:
+            raise ValueError("that book is not inside a library root")
+        flags = [f for f in self.tag_flags(opts) if f != "--manual"]
+
+        def choose(book, final, audible, hint):
+            return asin if book_key(book) == key else "DEFER"
+
+        def after(job: WebJob) -> None:
+            row = next((r for r in job.rows if r.get("key") == key), None)
+            if row and row.get("status") in ("updated", "ok"):
+                with self.lock:
+                    before = len(self.queue)
+                    self.queue = [q for q in self.queue if q["key"] != key]
+                    if len(self.queue) != before:
+                        self._save_queue()
+                        job.add("INFO    removed from the review queue")
+
+        argv = self.base_argv() + ["-y", "tag", str(folder), "--manual"] + flags
+        return self.start("pick", str(folder), False,
+                          f"Write {asin} to {Path(key).name}",
+                          [{"argv": argv, "only": {key}, "chooser": choose}], after=after)
 
     # ---------------------------------------------------------------- guard
     def guard_key(self, kind: str, library: str, flags: Sequence[str]) -> str:
@@ -6617,23 +7100,31 @@ class WebApp:
         return job
 
     def start_simple(self, kind: str, library: Path, dry_run: bool,
-                     on_conflict: str = "abort") -> WebJob:
+                     on_conflict: str = "abort", convert: bool = False) -> WebJob:
         lib = str(library)
         flags: List[str] = []
-        if kind in ("organize", "rename"):
-            flags = ["--on-conflict", on_conflict if on_conflict in ("clean", "abort") else "abort"]
-            if not dry_run and not self.guard_ok(kind, lib, []):
+        guard: Optional[Tuple[str, List[str]]] = None
+        if kind in ("organize", "rename", "convert"):
+            if kind == "organize" and convert:
+                flags.append("--convert")
+            guard = (kind, list(flags))      # the preview must match these
+            if not dry_run and not self.guard_ok(kind, lib, flags):
                 raise PermissionError("run a preview first")
+            if kind != "convert":
+                flags += ["--on-conflict", on_conflict if on_conflict in ("clean", "abort")
+                          else "abort"]
         argv = self.base_argv() + ["-y", kind, lib] + flags + (["-n"] if dry_run else [])
         if kind in ("verify", "report", "match"):
             argv = self.base_argv() + [kind, lib, "--report", "none"]
             dry_run = True
-        label = {"report": "Scan", "verify": "Verify", "match": "Match preview"}.get(
-            kind, ("Preview " if dry_run else "") + kind)
+        label = {"report": "Scan", "verify": "Verify", "match": "Match preview",
+                 "convert": ".mp4 -> .m4b"}.get(kind, kind)
+        label = ("Preview " if dry_run and kind not in ("verify", "report", "match") else "") + label
+        if kind == "organize" and convert:
+            label += " + convert .mp4"
         if kind in ("organize", "rename") and not dry_run:
-            label += f" (on conflict: {flags[1]})"
-        return self.start(kind, lib, dry_run, label, [{"argv": argv}],
-                          guard=(kind, []) if kind in ("organize", "rename") else None)
+            label += f" (on conflict: {flags[-1]})"
+        return self.start(kind, lib, dry_run, label, [{"argv": argv}], guard=guard)
 
     def start_rollback(self, name: str, dry_run: bool) -> WebJob:
         names = {s["name"] for s in self.snapshots()}
@@ -6841,7 +7332,8 @@ def _web_handler_class(app: WebApp):
                     lib = str(app.check_library(q.get("library", "")))
                     kind = q.get("kind", "tag")
                     opts = json.loads(q.get("opts") or "{}")
-                    flags = app.tag_flags(opts) if kind == "tag" else []
+                    flags = app.tag_flags(opts) if kind == "tag" else \
+                        (["--convert"] if kind == "organize" and q.get("convert") == "1" else [])
                     return self._json({"ok": app.guard_ok(kind, lib, flags)})
                 if path == "/api/jobs":
                     live = {j.id: j.brief() for j in app.jobs}
@@ -6872,6 +7364,10 @@ def _web_handler_class(app: WebApp):
                                        "review": job.review if job.status != "running" else None})
                 if path == "/api/queue":
                     return self._json({"queue": app.queue})
+                if path == "/api/browse":
+                    return self._json(app.browse(q.get("path", "")))
+                if path == "/api/inspect":
+                    return self._json({"text": app.inspect(q.get("path", ""))})
                 if path == "/api/search":
                     return self._json({"results": app.search(q.get("q", ""), q.get("author", ""))})
                 if path == "/api/asin":
@@ -6925,13 +7421,18 @@ def _web_handler_class(app: WebApp):
                     dry = bool(data.get("dry_run"))
                     if kind == "rollback":
                         job = app.start_rollback(str(data.get("snapshot") or ""), dry)
+                    elif kind == "pick":
+                        lib = app.check_library(str(data.get("library") or ""))
+                        job = app.start_pick(lib, str(data.get("key") or ""),
+                                             str(data.get("asin") or ""), data.get("opts") or {})
                     else:
                         lib = app.check_library(str(data.get("library") or ""))
                         if kind == "tag":
                             job = app.start_tag(lib, data.get("opts") or {}, dry)
-                        elif kind in ("organize", "rename", "verify", "report", "match"):
+                        elif kind in ("organize", "rename", "convert", "verify", "report", "match"):
                             job = app.start_simple(kind, lib, dry,
-                                                   str(data.get("on_conflict") or "abort"))
+                                                   str(data.get("on_conflict") or "abort"),
+                                                   convert=bool(data.get("convert")))
                         else:
                             return self._error(400, f"unknown job kind {kind!r}")
                     return self._json({"job": job.brief()})
@@ -7096,6 +7597,10 @@ cursor:pointer;align-items:flex-start}.cand:hover{border-color:var(--acc)}
 .toast{position:fixed;bottom:16px;right:16px;background:var(--ink);color:var(--bg);padding:8px 14px;
 border-radius:8px;opacity:0;transition:opacity .2s;max-width:80vw}.toast.on{opacity:.95}
 .tblwrap{overflow-x:auto}
+.flist{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:4px}
+.flist a{display:block;padding:6px 9px;border:1px solid var(--line);border-radius:6px;text-decoration:none;color:var(--ink);
+overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.flist a:hover{border-color:var(--acc)}
+.crumbs{font-size:14px;word-break:break-word}.bookrow{padding:8px 0;border-top:1px solid var(--line)}.bookrow:first-of-type{border-top:0}
 """
 
 WEB_LOGIN_HTML = r"""<!doctype html><html lang="en"><head><meta charset="utf-8">
@@ -7148,33 +7653,73 @@ location.hash="#jobs/"+d.job.id}catch(e){toast(e.message)}}
 function ctimeNote(){return S.status&&!S.status.ctime_supported?
 '<p class="note small">'+esc(S.status.ctime_note)+'</p>':""}
 
-/* ---------------- libraries */
+/* ---------------- libraries: folder browser */
 const OPTS=[["plex","Plex mapping"],["abs","Audiobookshelf sidecars"],["force","Overwrite all fields"],
 ["only_missing","Only books missing tags"],["renumber","Renumber tracks"],["chapter_titles","Chapter titles from filenames"],
 ["write_cover_file","Save cover.jpg"],["manual","Send every book to review"],["no_backup","No backup (cannot roll back)"]];
+function savePath(){try{localStorage.setItem("abt.path",S.path||"")}catch(e){}}
+function loadPath(){try{return localStorage.getItem("abt.path")||""}catch(e){return ""}}
+function target(){return S.path||S.lib}
+function crumbsHtml(c){return c.map((x,i)=>i===c.length-1?'<b>'+esc(x.name)+'</b>':
+'<a href="#" data-go="'+esc(x.path)+'">'+esc(x.name)+'</a>').join(' <span class="muted">/</span> ')}
+function fmtDur(s){if(!s)return "";const h=Math.floor(s/3600),m=Math.floor(s%3600/60),x=s%60;
+return (h?h+":"+String(m).padStart(2,"0"):m)+":"+String(x).padStart(2,"0")}
+function fmtSize(b){return b==null?"":(b>=1073741824?(b/1073741824).toFixed(1)+" GB":(b/1048576).toFixed(1)+" MB")}
+function go(p){S.path=p;S.insp=null;S.find={};savePath();pgLibraries()}
 async function pgLibraries(){const d=await api("/api/libraries");S.libs=d.roots;
-if(!S.lib&&S.libs.length)S.lib=S.libs[0].path;
-let h='<h2>Libraries</h2>';
-if(!S.libs.length)h+='<div class="card">No library folders are configured. Mount one at /library, '+
-'set ABT_LIBRARY_ROOTS, or set <code>library</code> in Settings.</div>';
-h+='<div class="card"><h3>Library</h3><div class="row"><select id="lib">'+
-S.libs.map(r=>'<option value="'+esc(r.path)+'"'+(r.path===S.lib?" selected":"")+'>'+esc(r.path)+
-(r.exists?"":" (missing)")+(r.exists&&!r.writable?" (read-only)":"")+'</option>').join("")+
-'</select><select id="sub"><option value="">(whole library)</option></select></div>'+
-'<p class="small muted">Shares and folders are managed in docker-dashboard; every mounted folder appears here.</p></div>';
+if(!S.libs.length){$("#main").innerHTML='<h2>Libraries</h2><div class="card">No library folders are configured. Mount one at /library, '+
+'set ABT_LIBRARY_ROOTS, or set <code>library</code> in Settings.</div>';return}
+if(S.path==null||S.path==="")S.path=loadPath();
+let b;try{b=await api("/api/browse?path="+encodeURIComponent(S.path||""))}
+catch(e){toast("Folder not found - back to the library");S.path="";b=await api("/api/browse?path=")}
+S.path=b.path;S.lib=b.root;S.browse=b;S.find=S.find||{};savePath();
+let h='<h2>Libraries</h2><div class="card"><div class="row"><select id="lib">'+
+S.libs.map(r=>'<option value="'+esc(r.path)+'"'+(b.root.indexOf(r.path)===0||r.path===b.root?" selected":"")+'>'+esc(r.path)+
+(r.exists?"":" (missing)")+(r.exists&&!r.writable?" (read-only)":"")+'</option>').join("")+'</select>'+
+'<span class="spacer"></span><button id="b-insp">Inspect this folder</button></div>'+
+'<div class="crumbs" style="margin-top:10px">'+crumbsHtml(b.crumbs)+'</div>'+
+'<p class="small muted">Shares and folders are managed in docker-dashboard; every mounted folder is a library here.</p></div>';
+h+='<div class="card" id="inspcard" style="display:none"><div class="row"><h3 id="insph">Inspect</h3><span class="spacer"></span><button id="inspx">Close</button></div><pre class="log" id="insp"></pre></div>';
+if(b.folders.length)h+='<div class="card"><div class="row"><h3>Folders ('+b.folders.length+')</h3><span class="spacer"></span>'+
+(b.folders.length>12?'<input type="text" id="ff" placeholder="filter folders">':"")+'</div><div class="flist" id="flist">'+
+b.folders.map(f=>'<a href="#" data-go="'+esc(f.path)+'" data-n="'+esc(f.name.toLowerCase())+'">&#128193; '+esc(f.name)+'</a>').join("")+'</div></div>';
+if(b.books.length){h+='<div class="card"><h3>Book'+(b.books.length>1?'s':'')+' in this folder</h3>';
+b.books.forEach((k,i)=>{h+='<div class="bookrow"><div class="row"><div><b>'+esc(k.title)+'</b> <span class="muted">'+esc(k.author)+'</span>'+
+(k.asin?' <span class="mono small">'+esc(k.asin)+'</span>':' <span class="st review">no ASIN</span>')+
+(k.queued?' <a class="st review" href="#review">in review</a>':'')+'<div class="small muted">'+k.files+' file(s), from '+esc(k.first)+'</div></div><span class="spacer"></span>'+
+'<button data-find="'+i+'">Find on Audible</button><button data-inspk="'+i+'">Inspect</button></div><div id="find-'+i+'"></div></div>'});h+='</div>'}
+if(b.files.length){h+='<div class="card tblwrap"><h3>Audio files ('+b.files.length+')'+(b.other_files?' <span class="small muted">+ '+b.other_files+' other file(s)</span>':'')+'</h3>'+
+(b.files.length>b.tagged_limit?'<p class="small muted">Tags are shown for the first '+b.tagged_limit+'.</p>':'')+
+'<table><tr><th>File</th><th>Title</th><th>Album</th><th>Author</th><th>Series</th><th>ASIN</th><th>Length</th><th>Size</th><th></th></tr>'+
+b.files.map((f,i)=>'<tr><td class="small mono">'+esc(f.name)+(/\.mp4$/i.test(f.name)?' <span class="st review" title="Plex treats .mp4 as video">.mp4</span>':'')+'</td><td>'+esc(f.title)+'</td><td>'+esc(f.album)+'</td><td>'+esc(f.author)+
+'</td><td class="small">'+esc(f.series)+(f.series_index?" #"+esc(f.series_index):"")+'</td><td class="mono small">'+esc(f.asin)+'</td><td class="small">'+fmtDur(f.seconds)+
+'</td><td class="small">'+fmtSize(f.size)+'</td><td><button class="small" data-inspf="'+i+'">Inspect</button></td></tr>').join("")+'</table></div>'}
+if(!b.folders.length&&!b.files.length)h+='<div class="card muted">This folder is empty.</div>';
 h+='<div class="card"><h3>Tag options</h3><div>'+OPTS.map(([k,t])=>'<label class="chk"><input type="checkbox" data-o="'+k+'"'+
 (S.opts[k]?" checked":"")+'>'+t+'</label>').join("")+'</div><div class="row" style="margin-top:8px">'+
 '<label>Cover <select id="cover">'+["auto","replace","keep","remove"].map(c=>'<option'+(S.opts.cover===c?" selected":"")+'>'+c+'</option>').join("")+
 '</select></label><label>Overwrite only fields <input type="text" id="ofields" placeholder="e.g. title,album" value="'+esc(S.opts.overwrite_fields||"")+'"></label></div></div>';
-h+='<div class="card"><h3>Run</h3><div class="row">'+
+if(b.mp4)h+='<div class="card note">'+b.mp4+' .mp4 file(s) in this folder. Plex treats .mp4 as video, so these won\'t stay in an audiobook library. '+
+'Use <b>Convert .mp4 &rarr; .m4b</b> below.</div>';
+h+='<div class="card"><h3>Run on this folder</h3><p class="small mono">'+esc(b.path)+'</p><div class="row">'+
 '<button id="b-scan">Scan (no lookups)</button><button id="b-verify">Verify</button>'+
 '<button id="b-prev" class="primary">Preview tag</button><button id="b-tag" disabled>Write tags</button>'+
 '<span id="guard" class="small muted"></span></div>'+
-'<p class="small muted">Write stays locked until a preview ran with exactly these options, library and settings. '+
-'Certain matches are written; every book that would need a decision waits in Review.</p>'+ctimeNote()+'</div>';
+'<div class="row" style="margin-top:8px"><button id="c-prev">Preview convert .mp4 &rarr; .m4b</button><button id="c-run" disabled>Convert</button>'+
+'<span id="cguard" class="small muted"></span></div>'+
+'<p class="small muted">Convert (this folder and everything under it): audio-only .mp4 is just renamed; one with a video track is remuxed without it, '+
+'and non-AAC audio is re-encoded (both need ffmpeg). The original .mp4 is kept in the snapshot, so Rollback puts it back.</p>'+
+'<p class="small muted">Write stays locked until a preview ran on this folder with exactly these options and settings. '+
+'Certain matches are written; every book that would need a decision waits in Review. '+
+'Organize and Rename for this folder are on <a href="#organize">Organize / Rename</a>.</p>'+ctimeNote()+'</div>';
 $("#main").innerHTML=h;
-const lib=$("#lib");if(lib){lib.onchange=()=>{S.lib=lib.value;fillSub();checkGuard()};fillSub()}
-$("#sub").onchange=checkGuard;
+$("#lib").onchange=e=>go(e.target.value);
+document.querySelectorAll("[data-go]").forEach(a=>a.onclick=e=>{e.preventDefault();go(a.dataset.go)});
+const ff=$("#ff");if(ff)ff.oninput=()=>{const v=ff.value.toLowerCase();document.querySelectorAll("#flist a").forEach(a=>a.style.display=a.dataset.n.includes(v)?"":"none")};
+$("#b-insp").onclick=()=>showInspect(b.path,"this folder");$("#inspx").onclick=()=>{$("#inspcard").style.display="none"};
+document.querySelectorAll("[data-inspf]").forEach(x=>x.onclick=()=>showInspect(b.files[+x.dataset.inspf].path,b.files[+x.dataset.inspf].name));
+document.querySelectorAll("[data-inspk]").forEach(x=>x.onclick=()=>showInspect(b.books[+x.dataset.inspk].key,b.books[+x.dataset.inspk].first));
+document.querySelectorAll("[data-find]").forEach(x=>x.onclick=()=>findPanel(+x.dataset.find));
 document.querySelectorAll("[data-o]").forEach(c=>c.onchange=()=>{S.opts[c.dataset.o]=c.checked;checkGuard()});
 $("#cover").onchange=e=>{S.opts.cover=e.target.value;checkGuard()};
 $("#ofields").oninput=e=>{S.opts.overwrite_fields=e.target.value;clearTimeout(S.gt);S.gt=setTimeout(checkGuard,400)};
@@ -7182,17 +7727,33 @@ $("#b-scan").onclick=()=>run({kind:"report",library:target()});
 $("#b-verify").onclick=()=>run({kind:"verify",library:target()});
 $("#b-prev").onclick=()=>run({kind:"tag",library:target(),dry_run:true,opts:S.opts});
 $("#b-tag").onclick=()=>{if(confirm("Write tags to "+target()+"?"))run({kind:"tag",library:target(),dry_run:false,opts:S.opts})};
-checkGuard()}
-function fillSub(){const r=S.libs.find(x=>x.path===S.lib),s=$("#sub");if(!s)return;
-s.innerHTML='<option value="">(whole library)</option>'+(r?r.folders:[]).map(f=>'<option>'+esc(f)+'</option>').join("")}
-function target(){const s=$("#sub");return S.lib+(s&&s.value?"/"+s.value:"")}
-async function checkGuard(){const b=$("#b-tag");if(!b||!S.lib)return;
+$("#c-prev").onclick=()=>run({kind:"convert",library:target(),dry_run:true});
+$("#c-run").onclick=()=>{if(confirm("Convert the .mp4 files under "+target()+" to .m4b?"))run({kind:"convert",library:target(),dry_run:false})};
+checkGuard();convGuard()}
+async function convGuard(){const b=$("#c-run");if(!b)return;try{const d=await api("/api/guard?kind=convert&library="+encodeURIComponent(target()));
+b.disabled=!d.ok;$("#cguard").textContent=d.ok?"Preview done - convert unlocked":"Preview first"}catch(e){b.disabled=true}}
+async function showInspect(path,label){const c=$("#inspcard");c.style.display="";$("#insph").textContent="Inspect: "+label;
+$("#insp").textContent="Reading tags...";c.scrollIntoView({behavior:"smooth",block:"start"});
+try{const r=await api("/api/inspect?path="+encodeURIComponent(path));$("#insp").textContent=r.text}catch(e){$("#insp").textContent=e.message}}
+function findPanel(i){const k=S.browse.books[i],box=$("#find-"+i);
+box.innerHTML='<div class="card" style="margin:8px 0 0"><div class="row"><input type="text" id="fq-'+i+'" value="'+esc(k.title)+'" placeholder="title">'+
+'<input type="text" id="fa-'+i+'" value="'+esc(k.author)+'" placeholder="author"><button id="fs-'+i+'">Search Audible</button>'+
+'<span class="muted small">or</span><input type="text" id="fx-'+i+'" size="16" placeholder="ASIN or audible URL"><button id="fl-'+i+'">Look up</button></div><div id="fr-'+i+'"></div></div>';
+const show=list=>{$("#fr-"+i).innerHTML=list.length?list.map(c=>'<div class="cand"><span class="sc">'+(c.score==null?"":esc(c.score))+'</span><div style="flex:1"><b>'+esc(c.title)+'</b>'+
+(c.subtitle?' <span class="muted">- '+esc(c.subtitle)+'</span>':"")+'<div class="small">'+esc(c.author)+(c.narrator?' &middot; read by '+esc(c.narrator):"")+
+(c.series?' &middot; '+esc(c.series)+(c.sequence?' #'+esc(c.sequence):""):"")+(c.release?' &middot; '+esc(c.release):"")+' &middot; <span class="mono">'+esc(c.asin)+'</span></div></div>'+
+'<button class="primary" data-w="'+esc(c.asin)+'" data-t="'+esc(c.title)+'">Write this</button></div>').join(""):'<p class="small muted">No results.</p>';
+box.querySelectorAll("[data-w]").forEach(w=>w.onclick=()=>{if(confirm("Write \""+w.dataset.t+"\" ("+w.dataset.w+") to "+k.first+(k.files>1?" and the rest of its book":"")+"?"))
+run({kind:"pick",library:S.browse.path,key:k.key,asin:w.dataset.w,opts:S.opts})})};
+$("#fs-"+i).onclick=async()=>{toast("Searching...");try{const r=await api("/api/search?q="+encodeURIComponent($("#fq-"+i).value)+"&author="+encodeURIComponent($("#fa-"+i).value));show(r.results)}catch(e){toast(e.message)}};
+$("#fl-"+i).onclick=async()=>{try{const r=await api("/api/asin?asin="+encodeURIComponent($("#fx-"+i).value));show([r.product])}catch(e){toast(e.message)}}}
+async function checkGuard(){const b=$("#b-tag");if(!b||!target())return;
 try{const d=await api("/api/guard?kind=tag&library="+encodeURIComponent(target())+"&opts="+encodeURIComponent(JSON.stringify(S.opts)));
 b.disabled=!d.ok;$("#guard").textContent=d.ok?"Preview matches - write unlocked":"Run a preview with these options first"}catch(e){b.disabled=true}}
 
 /* ---------------- books */
 async function pgBooks(){const d=await api("/api/jobs");
-const withRows=d.jobs.filter(j=>["tag","report","verify","match","resolve"].includes(j.kind)&&j.status!=="running");
+const withRows=d.jobs.filter(j=>["tag","report","verify","match","resolve","pick"].includes(j.kind)&&j.status!=="running");
 let h='<h2>Books</h2>';if(!withRows.length){$("#main").innerHTML=h+'<div class="card">No results yet - run a Scan or Preview from Libraries.</div>';return}
 const id=S.booksJob&&withRows.find(j=>j.id===S.booksJob)?S.booksJob:withRows[0].id;
 h+='<div class="card row"><label>Run <select id="bj">'+withRows.map(j=>'<option value="'+j.id+'"'+(j.id===id?" selected":"")+'>'+
@@ -7265,7 +7826,7 @@ const j=d.job,l=$("#jl");if(!l)return;const atEnd=l.scrollTop+l.clientHeight>=l.
 l.textContent+=d.lines.join("\n")+(d.lines.length?"\n":"");S.since=d.next;if(atEnd)l.scrollTop=l.scrollHeight;
 $("#jt").textContent=j.label;$("#jh").innerHTML=st(j.status)+'<span class="small mono">'+esc(j.library)+'</span><span class="small muted">'+esc(j.started)+
 (j.ended?" - "+esc(j.ended):"")+'</span><span class="spacer"></span>'+(j.status==="running"?'<button class="danger" id="cancel">Cancel</button>':"")+
-(j.status!=="running"&&j.dry_run&&["tag","organize","rename","rollback"].includes(j.kind)?'<span class="small muted">Preview finished - the matching Write is now unlocked.</span>':"");
+(j.status!=="running"&&j.dry_run&&["tag","organize","rename","convert","rollback"].includes(j.kind)?'<span class="small muted">Preview finished - the matching Write is now unlocked.</span>':"");
 const c=$("#cancel");if(c)c.onclick=async()=>{await api("/api/cancel",{});toast("Cancel requested")};
 if(j.status!=="running"){const s=j.summary||{},rv=d.review||[];const box=$("#jsum");
 const keys=Object.keys(s).filter(k=>k.startsWith("books_")&&s[k]);
@@ -7277,17 +7838,23 @@ refreshStatus();return}
 S.timer=setTimeout(poll,1000)}
 
 /* ---------------- organize */
-async function pgOrganize(){const d=await api("/api/libraries");S.libs=d.roots;if(!S.lib&&S.libs.length)S.lib=S.libs[0].path;
-let h='<h2>Organize / Rename</h2><div class="card"><div class="row"><select id="lib">'+S.libs.map(r=>'<option value="'+esc(r.path)+'"'+(r.path===S.lib?" selected":"")+'>'+esc(r.path)+'</option>').join("")+
-'</select><select id="sub"></select></div><p class="small muted">The templates live in Settings (organize_template, rename_template). A preview logs the full plan; '+
+async function pgOrganize(){if(!S.path)S.path=loadPath();
+let b;try{b=await api("/api/browse?path="+encodeURIComponent(S.path||""))}catch(e){$("#main").innerHTML='<h2>Organize / Rename</h2><div class="card">'+esc(e.message)+'</div>';return}
+S.path=b.path;S.lib=b.root;
+let h='<h2>Organize / Rename</h2><div class="card"><div class="small muted">Target (pick another folder in <a href="#libraries">Libraries</a>)</div>'+
+'<div class="crumbs" style="margin:6px 0">'+crumbsHtml(b.crumbs)+'</div><p class="small muted">The templates live in Settings (organize_template, rename_template). A preview logs the full plan; '+
 'if two books would land on the same destination you can write the clean ones only, or abort.</p></div>';
-for(const k of ["organize","rename"])h+='<div class="card"><h3>'+(k==="organize"?"Organize folders (Author/Series/Book)":"Rename track files")+'</h3><div class="row">'+
+for(const k of ["organize","rename"])h+='<div class="card"><h3>'+(k==="organize"?"Organize folders (Author/Series/Book)":"Rename track files")+'</h3>'+
+(k==="organize"?'<label class="chk" style="margin-bottom:8px"><input type="checkbox" id="oconv"'+(S.oconv?" checked":"")+'>Convert .mp4 to .m4b first (Plex treats .mp4 as video)</label>':"")+'<div class="row">'+
 '<button data-k="'+k+'" data-m="prev" class="primary">Preview '+k+'</button><button data-k="'+k+'" data-m="abort" disabled>Write (abort on any conflict)</button>'+
 '<button data-k="'+k+'" data-m="clean" disabled>Write clean ones only</button><span class="small muted" id="g-'+k+'"></span></div></div>';
-$("#main").innerHTML=h;fillSub();$("#lib").onchange=e=>{S.lib=e.target.value;fillSub();og()};$("#sub").onchange=og;
-document.querySelectorAll("[data-k]").forEach(b=>b.onclick=()=>{const k=b.dataset.k,m=b.dataset.m;
-if(m==="prev")return run({kind:k,library:target(),dry_run:true});if(confirm(k+" "+target()+" now?"))run({kind:k,library:target(),dry_run:false,on_conflict:m})});og()}
-async function og(){for(const k of ["organize","rename"]){try{const d=await api("/api/guard?kind="+k+"&library="+encodeURIComponent(target()));
+$("#main").innerHTML=h;
+document.querySelectorAll("[data-go]").forEach(a=>a.onclick=e=>{e.preventDefault();S.path=a.dataset.go;savePath();pgOrganize()});
+document.querySelectorAll("[data-k]").forEach(x=>x.onclick=()=>{const k=x.dataset.k,m=x.dataset.m;
+const cv=k==="organize"&&!!S.oconv;
+if(m==="prev")return run({kind:k,library:target(),dry_run:true,convert:cv});if(confirm(k+" "+target()+" now?"))run({kind:k,library:target(),dry_run:false,on_conflict:m,convert:cv})});
+$("#oconv").onchange=e=>{S.oconv=e.target.checked;og()};og()}
+async function og(){for(const k of ["organize","rename"]){try{const d=await api("/api/guard?kind="+k+"&library="+encodeURIComponent(target())+(k==="organize"&&S.oconv?"&convert=1":""));
 document.querySelectorAll('[data-k="'+k+'"]:not([data-m="prev"])').forEach(b=>b.disabled=!d.ok);
 $("#g-"+k).textContent=d.ok?"Preview done - write unlocked":"Preview first"}catch(e){}}}
 
@@ -7514,7 +8081,32 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             b.status = "ok"
             return b
         books = run_parallel(books, _inventory, cfg["workers"])
+    elif args.command == "convert":
+        try:
+            done, skipped, failed = do_convert([f for b in books for f in b.files], cfg,
+                                               opts.dry_run, backup)
+        except Interrupted:
+            snap = backup.flush()
+            log.warning("INTERRUPTED - stopping cleanly")
+            if snap:
+                print(f"  Undo what was converted with:  {PROGRAM} rollback {snap.parent.name}")
+            return 130
+        snap = backup.flush()
+        if snap:
+            print(f"  Undo with:  {PROGRAM} rollback {snap.parent.name}")
+        return 1 if failed else 0
     elif args.command == "organize":
+        if getattr(args, "convert", False):
+            try:
+                do_convert([f for b in books for f in b.files], cfg, opts.dry_run, backup)
+            except Interrupted:
+                backup.flush()
+                return 130
+            backup.flush()
+            if not opts.dry_run:       # file names changed: look again
+                books = scan_library(root, cfg)
+                if ONLY_BOOKS is not None:
+                    books = [b for b in books if book_key(b) in ONLY_BOOKS]
         def _prep(b: Book) -> Book:
             b.existing = read_book_tags(b)
             b.final = resolve_metadata(b, cfg, providers, opts)
