@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-audiobook-tagger 2.1.0
+audiobook-tagger 2.2.0
 
 Scan, identify, tag, verify and report on an audiobook library, writing
 Plex- / Audiobookshelf-friendly tags across MP3, M4B/M4A/MP4, FLAC and OGG.
@@ -30,6 +30,7 @@ import json
 import logging
 import os
 import re
+import platform
 import shutil
 import struct
 import sys
@@ -43,7 +44,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
-__version__ = "2.1.0"
+__version__ = "2.2.0"
 PROGRAM = "audiobook-tagger"
 
 # --------------------------------------------------------------------------
@@ -3528,10 +3529,181 @@ def mp4_tracks(path: Path) -> List[Tuple[str, str]]:
 
 
 def ffmpeg_binary(cfg: Dict[str, Any]) -> Optional[str]:
+    """The 'ffmpeg' config key, else ffmpeg on PATH, else one get-ffmpeg saved."""
     configured = str(cfg.get("ffmpeg") or "").strip()
     if configured:
         return configured if Path(configured).is_file() else shutil.which(configured)
-    return shutil.which("ffmpeg")
+    found = shutil.which("ffmpeg")
+    if found:
+        return found
+    own = ffmpeg_tools_dir() / ("ffmpeg.exe" if os.name == "nt" else "ffmpeg")
+    return str(own) if own.is_file() else None
+
+# ---- getting ffmpeg ------------------------------------------------------
+# Static builds from BtbN/FFmpeg-Builds (GitHub releases, 'latest' keeps stable
+# URLs). The archive's SHA-256 is checked against the release's checksums.sha256
+# before anything is unpacked; only the ffmpeg binary itself is extracted, into
+# the tool's own folder - nothing is installed system-wide.
+FFMPEG_RELEASE = "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/"
+FFMPEG_BUILDS = {
+    ("windows", "amd64"): "ffmpeg-master-latest-win64-gpl.zip",
+    ("linux", "x86_64"): "ffmpeg-master-latest-linux64-gpl.tar.xz",
+    ("linux", "aarch64"): "ffmpeg-master-latest-linuxarm64-gpl.tar.xz",
+}
+
+
+def ffmpeg_tools_dir() -> Path:
+    return (config_home() or app_dir()) / "tools" / "ffmpeg"
+
+
+def ffmpeg_build_name() -> Optional[str]:
+    """The static build for this OS/CPU, or None where there is none."""
+    machine = platform.machine().lower()
+    machine = {"x64": "amd64", "amd64": "amd64" if os.name == "nt" else "x86_64",
+               "arm64": "aarch64"}.get(machine, machine)
+    system = "windows" if os.name == "nt" else platform.system().lower()
+    return FFMPEG_BUILDS.get((system, machine))
+
+
+def ffmpeg_install_hint() -> str:
+    if os.name == "nt":
+        return "winget install Gyan.FFmpeg"
+    if sys.platform == "darwin":
+        return "brew install ffmpeg"
+    return "sudo apt install ffmpeg   (or your distribution's package)"
+
+
+def _download(url: str, dest: Path, cfg: Dict[str, Any]) -> None:
+    req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
+    timeout = max(60, int(cfg.get("request_timeout") or 30))
+    with urllib.request.urlopen(req, timeout=timeout, context=ssl_context(cfg)) as resp, \
+            open(dest, "wb") as out:
+        total = int(resp.headers.get("Content-Length") or 0)
+        got = last = 0
+        while True:
+            chunk = resp.read(1 << 20)
+            if not chunk:
+                break
+            out.write(chunk)
+            got += len(chunk)
+            if total and got - last >= 10 << 20:
+                last = got
+                log.info("ffmpeg: %d of %d MB", got >> 20, total >> 20)
+
+
+def get_ffmpeg(cfg: Dict[str, Any]) -> Path:
+    """Download, verify and unpack a static ffmpeg into ffmpeg_tools_dir().
+    Raises TagError with a reason (and the install command) on any failure."""
+    if not cfg.get("network", True):
+        raise TagError("network is off (--no-network) - cannot download ffmpeg")
+    name = ffmpeg_build_name()
+    if name is None:
+        raise TagError(f"no static ffmpeg build for {platform.system()} {platform.machine()} - "
+                       f"install it instead: {ffmpeg_install_hint()}")
+    tools = ffmpeg_tools_dir()
+    tools.mkdir(parents=True, exist_ok=True)
+    exe = tools / ("ffmpeg.exe" if os.name == "nt" else "ffmpeg")
+    archive = tools / (name + ".part")
+    try:
+        log.info("ffmpeg: reading checksums from %s", FFMPEG_RELEASE)
+        sums = tools / "checksums.sha256.part"
+        _download(FFMPEG_RELEASE + "checksums.sha256", sums, cfg)
+        want = next((ln.split()[0].lower() for ln in sums.read_text(encoding="utf-8").splitlines()
+                     if ln.strip().endswith(name)), None)
+        sums.unlink(missing_ok=True)
+        if not want or not re.fullmatch(r"[0-9a-f]{64}", want):
+            raise TagError(f"{name} is not listed in the release checksums")
+        log.info("ffmpeg: downloading %s%s (about 100 MB)", FFMPEG_RELEASE, name)
+        _download(FFMPEG_RELEASE + name, archive, cfg)
+        digest = hashlib.sha256()
+        with open(archive, "rb") as fh:
+            for block in iter(lambda: fh.read(1 << 20), b""):
+                digest.update(block)
+        if digest.hexdigest() != want:
+            raise TagError("downloaded archive does not match its published SHA-256 - not used")
+        log.info("ffmpeg: checksum OK")
+        member_tail = "/bin/" + exe.name
+        tmp = exe.with_name(exe.name + ".new")
+        found = False
+        if name.endswith(".zip"):
+            import zipfile
+            with zipfile.ZipFile(archive) as zf:
+                for info in zf.infolist():
+                    if info.filename.endswith(member_tail):
+                        with zf.open(info) as src, open(tmp, "wb") as out:
+                            shutil.copyfileobj(src, out)
+                        found = True
+                        break
+        else:
+            import tarfile
+            with tarfile.open(archive, "r:xz") as tf:
+                for info in tf:
+                    if info.isfile() and info.name.endswith(member_tail):
+                        src = tf.extractfile(info)
+                        with src, open(tmp, "wb") as out:
+                            shutil.copyfileobj(src, out)
+                        found = True
+                        break
+        if not found:
+            raise TagError(f"{exe.name} not found inside {name}")
+        if os.name != "nt":
+            os.chmod(tmp, 0o755)
+        proc = _subprocess.run([str(tmp), "-hide_banner", "-version"],
+                               stdout=_subprocess.PIPE, stderr=_subprocess.PIPE,
+                               text=True, errors="replace")
+        if proc.returncode != 0:
+            tmp.unlink(missing_ok=True)
+            raise TagError("the downloaded ffmpeg does not run on this machine")
+        os.replace(tmp, exe)
+        log.info("ffmpeg: ready - %s (%s)", exe, (proc.stdout.splitlines() or ["?"])[0])
+        return exe
+    except (OSError, urllib.error.URLError) as exc:
+        raise TagError(f"ffmpeg download failed: {exc} - or install it: {ffmpeg_install_hint()}")
+    finally:
+        archive.unlink(missing_ok=True)
+
+
+def do_get_ffmpeg(cfg: Dict[str, Any]) -> int:
+    found = ffmpeg_binary(cfg)
+    if found:
+        log.info("ffmpeg already available: %s", found)
+        return 0
+    try:
+        get_ffmpeg(cfg)
+    except TagError as exc:
+        log.error("%s", exc)
+        return 1
+    return 0
+
+
+def offer_ffmpeg(cfg: Dict[str, Any], needed: int, non_interactive: bool) -> Optional[str]:
+    """ffmpeg is missing and `needed` files want it: ask before downloading."""
+    name = ffmpeg_build_name()
+    print("")
+    print(f"  ffmpeg is needed for {needed} file(s) (video track or non-AAC audio).")
+    if name is None:
+        print(f"  There is no static build for this system - install it: {ffmpeg_install_hint()}")
+        return None
+    print(f"  Download a static build (about 100 MB) from {FFMPEG_RELEASE}{name}")
+    print(f"  into {ffmpeg_tools_dir()}? It is checked against the release's SHA-256,")
+    print("  and nothing is installed system-wide.")
+    if non_interactive or not sys.stdin or not sys.stdin.isatty():
+        print(f"  Not asking (non-interactive). Run '{PROGRAM} get-ffmpeg', or install it: "
+              f"{ffmpeg_install_hint()}")
+        return None
+    try:
+        answer = input("  Download ffmpeg? [y/N] ").strip().lower()
+    except EOFError:
+        answer = ""
+    if answer not in ("y", "yes"):
+        print(f"  Skipped. Those files are left as .mp4. Or install it: {ffmpeg_install_hint()}")
+        return None
+    try:
+        return str(get_ffmpeg(cfg))
+    except TagError as exc:
+        log.error("%s", exc)
+        return None
+
 
 
 def plan_convert(path: Path, have_ffmpeg: bool) -> Dict[str, Any]:
@@ -3630,12 +3802,25 @@ def _ffmpeg_to_m4b(ffmpeg: str, item: Dict[str, Any], part: Path, cfg: Dict[str,
 
 
 def do_convert(files: Sequence[Path], cfg: Dict[str, Any], dry_run: bool,
-               backup: "Backup") -> Tuple[int, int, int]:
-    """Convert .mp4 audiobook files to .m4b. Returns (converted, skipped, failed)."""
+               backup: "Backup", non_interactive: bool = True,
+               get_ffmpeg_now: bool = False) -> Tuple[int, int, int]:
+    """Convert .mp4 audiobook files to .m4b. Returns (converted, skipped, failed).
+    Without ffmpeg, offers to download it (interactive runs) or does so when
+    get_ffmpeg_now (--get-ffmpeg); otherwise those files are skipped."""
+    sources = [f for f in sorted(set(files), key=natural_key)
+               if f.suffix.lower() in CONVERT_SOURCE_EXTS]
     ffmpeg = ffmpeg_binary(cfg)
-    items = [plan_convert(f, ffmpeg is not None)
-             for f in sorted(set(files), key=natural_key)
-             if f.suffix.lower() in CONVERT_SOURCE_EXTS]
+    if ffmpeg is None and sources and not dry_run:
+        needed = sum(1 for f in sources if plan_convert(f, True)["mode"] in ("remux", "reencode"))
+        if needed:
+            if get_ffmpeg_now:
+                try:
+                    ffmpeg = str(get_ffmpeg(cfg))
+                except TagError as exc:
+                    log.error("%s", exc)
+            else:
+                ffmpeg = offer_ffmpeg(cfg, needed, non_interactive)
+    items = [plan_convert(f, ffmpeg is not None) for f in sources]
     if not items:
         log.info("convert: no .mp4 files here")
         return 0, 0, 0
@@ -3643,6 +3828,9 @@ def do_convert(files: Sequence[Path], cfg: Dict[str, Any], dry_run: bool,
     for it in items:
         if it["mode"] == "skip":
             log.warning("convert: skip %s: %s", it["src"], it["reason"])
+            if "needs ffmpeg" in it["reason"] and dry_run:
+                log.info("convert: ffmpeg is missing - the real run offers to download it "
+                         "(or run '%s get-ffmpeg')", PROGRAM)
         else:
             log.info("convert: %s%s %s -> %s  (%s)", "[dry-run] " if dry_run else "",
                      verb[it["mode"]], it["src"], it["dst"].name, it["reason"])
@@ -5756,6 +5944,10 @@ def build_parser() -> argparse.ArgumentParser:
                                               "treats them as audio (rename, or ffmpeg)"))
     sp.add_argument("--no-backup", action="store_true",
                     help="delete each original .mp4 once its .m4b is verified (no undo)")
+    sp.add_argument("--get-ffmpeg", action="store_true",
+                    help="if ffmpeg is missing, download a static build without asking")
+    sub.add_parser("get-ffmpeg", help="download a static ffmpeg (checked against its "
+                                      "SHA-256) into the tool's own folder, for 'convert'")
 
     for name, text in (("organize", "move folders into Author/Series/Book layout"),
                        ("rename", "rename track files consistently")):
@@ -7325,7 +7517,10 @@ def _web_handler_class(app: WebApp):
                         "queue": len(app.queue),
                         "decided": sum(1 for x in app.queue if x.get("decision")),
                         "ctime_supported": CREATION_TIME_SUPPORTED,
-                        "ctime_note": CREATION_TIME_NOTE, "auth": bool(app.password)})
+                        "ctime_note": CREATION_TIME_NOTE, "auth": bool(app.password),
+                        "ffmpeg": ffmpeg_binary(app.effective_config()),
+                        "ffmpeg_download": ffmpeg_build_name() is not None,
+                        "ffmpeg_hint": ffmpeg_install_hint()})
                 if path == "/api/libraries":
                     return self._json({"roots": app.library_list()})
                 if path == "/api/guard":
@@ -7419,7 +7614,10 @@ def _web_handler_class(app: WebApp):
                 if path == "/api/run":
                     kind = str(data.get("kind") or "")
                     dry = bool(data.get("dry_run"))
-                    if kind == "rollback":
+                    if kind == "get-ffmpeg":
+                        job = app.start("get-ffmpeg", "", False, "Download ffmpeg",
+                                        [{"argv": app.base_argv() + ["get-ffmpeg"]}])
+                    elif kind == "rollback":
                         job = app.start_rollback(str(data.get("snapshot") or ""), dry)
                     elif kind == "pick":
                         lib = app.check_library(str(data.get("library") or ""))
@@ -7707,6 +7905,8 @@ h+='<div class="card"><h3>Run on this folder</h3><p class="small mono">'+esc(b.p
 '<span id="guard" class="small muted"></span></div>'+
 '<div class="row" style="margin-top:8px"><button id="c-prev">Preview convert .mp4 &rarr; .m4b</button><button id="c-run" disabled>Convert</button>'+
 '<span id="cguard" class="small muted"></span></div>'+
+(S.status&&!S.status.ffmpeg?'<p class="note small">ffmpeg was not found. Audio-only .mp4 files are still renamed, but files with a video track or non-AAC audio need it. '+
+(S.status.ffmpeg_download?'<button id="getff" class="small">Download ffmpeg</button>':'Install it: <code>'+esc(S.status.ffmpeg_hint)+'</code>')+'</p>':'')+
 '<p class="small muted">Convert (this folder and everything under it): audio-only .mp4 is just renamed; one with a video track is remuxed without it, '+
 'and non-AAC audio is re-encoded (both need ffmpeg). The original .mp4 is kept in the snapshot, so Rollback puts it back.</p>'+
 '<p class="small muted">Write stays locked until a preview ran on this folder with exactly these options and settings. '+
@@ -7728,6 +7928,7 @@ $("#b-verify").onclick=()=>run({kind:"verify",library:target()});
 $("#b-prev").onclick=()=>run({kind:"tag",library:target(),dry_run:true,opts:S.opts});
 $("#b-tag").onclick=()=>{if(confirm("Write tags to "+target()+"?"))run({kind:"tag",library:target(),dry_run:false,opts:S.opts})};
 $("#c-prev").onclick=()=>run({kind:"convert",library:target(),dry_run:true});
+const gf=$("#getff");if(gf)gf.onclick=()=>{if(confirm("Download a static ffmpeg (about 100 MB, checked against its SHA-256) into the tool's own folder?"))run({kind:"get-ffmpeg"})};
 $("#c-run").onclick=()=>{if(confirm("Convert the .mp4 files under "+target()+" to .m4b?"))run({kind:"convert",library:target(),dry_run:false})};
 checkGuard();convGuard()}
 async function convGuard(){const b=$("#c-run");if(!b)return;try{const d=await api("/api/guard?kind=convert&library="+encodeURIComponent(target()));
@@ -7927,6 +8128,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     if args.command == "serve":
         return do_serve(args, cfg)
 
+    if args.command == "get-ffmpeg":
+        return do_get_ffmpeg(cfg)
+
     if args.command == "build":
         return do_build()
 
@@ -8084,7 +8288,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     elif args.command == "convert":
         try:
             done, skipped, failed = do_convert([f for b in books for f in b.files], cfg,
-                                               opts.dry_run, backup)
+                                               opts.dry_run, backup,
+                                               non_interactive=opts.non_interactive,
+                                               get_ffmpeg_now=getattr(args, "get_ffmpeg", False))
         except Interrupted:
             snap = backup.flush()
             log.warning("INTERRUPTED - stopping cleanly")
@@ -8098,7 +8304,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     elif args.command == "organize":
         if getattr(args, "convert", False):
             try:
-                do_convert([f for b in books for f in b.files], cfg, opts.dry_run, backup)
+                do_convert([f for b in books for f in b.files], cfg, opts.dry_run, backup,
+                           non_interactive=opts.non_interactive)
             except Interrupted:
                 backup.flush()
                 return 130
