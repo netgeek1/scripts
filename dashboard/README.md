@@ -449,7 +449,7 @@ Plex treats `.mp4` as video). The image tag is a hash of the Dockerfile and the 
 
 | Setting | Default | What it does |
 |---|---|---|
-| `AUDIOBOOKS_REF` | empty | Commit (or tag) of `netgeek1/scripts` to build from; empty = the one built into the script (`AUDIOBOOKS_REF_DEFAULT`, currently audiobook-tagger 2.0.0) |
+| `AUDIOBOOKS_REF` | empty | Commit (or tag) of `netgeek1/scripts` to build from; empty = the one built into the script (`AUDIOBOOKS_REF_DEFAULT`, currently audiobook-tagger 2.1.0) |
 | `AUDIOBOOKS_SOURCE` | empty | Build from a local `audiobook-tagger.py` instead (absolute path). It must be 2.0.0 or later (it needs `serve`) |
 | `AUDIOBOOKS_SUBDOMAIN` | `audiobooks` | Proxy name |
 | `AUDIOBOOKS_WEB_PORT` | empty | Direct port on the host. Needed without a proxy name; then it defaults to `8585` |
