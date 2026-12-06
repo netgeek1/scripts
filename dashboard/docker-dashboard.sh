@@ -25,7 +25,7 @@
 set -Eeuo pipefail
 umask 022
 
-readonly SCRIPT_VERSION="3.3.1"
+readonly SCRIPT_VERSION="3.3.2"
 readonly SCRIPT_NAME="docker-dashboard"
 SCRIPT_PATH="$(readlink -f "${BASH_SOURCE[0]}")"
 readonly SCRIPT_PATH
@@ -70,7 +70,7 @@ readonly EXPORT_FORMAT="docker-dashboard-export v1"
 readonly INTERNET_PI_REF="8bf88e99e6a855ce5a8e3294fc6aeb63cebe1bd6"
 # The Audiobooks app builds its image from audiobook-tagger.py in netgeek1/scripts at this commit (AUDIOBOOKS_REF
 # overrides it; AUDIOBOOKS_SOURCE builds from a local copy instead). Must be a commit with 2.0.0 or later.
-readonly AUDIOBOOKS_REF_DEFAULT="1f90ff78d9383983262dfa90f8acfaf5e3258497"   # audiobook-tagger 2.0.0
+readonly AUDIOBOOKS_REF_DEFAULT="2e3f4a7565512cf724653e127ec1d6a66b34d707"   # audiobook-tagger 2.1.0
 readonly AUDIOBOOKS_REPO="netgeek1/scripts"
 readonly AUDIOBOOKS_SRC_PATH="audiobook-tagger/audiobook-tagger.py"
 readonly GVM_COMPOSE_DEFAULT="https://greenbone.github.io/docs/latest/_static/compose.yaml"
