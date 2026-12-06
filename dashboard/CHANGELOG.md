@@ -3,6 +3,55 @@
 All notable changes to **docker-dashboard.sh**. Newest first.
 `SCRIPT_VERSION` in the script is the authoritative version string. Versions follow `MAJOR.MINOR.PATCH`.
 
+## v3.3.0 — 2026-12-06 — Audiobooks app; one share table for every file app
+
+### Added
+- **Audiobooks** (*optional, off*): the web UI of audiobook-tagger 2.0.0 (`audiobook-tagger.py serve`) as a managed
+  app, next to FileBot. It covers the review queue, jobs with cancel, organize/rename, rollback and settings.
+  - **Address:** proxy name `audiobooks` (`https://audiobooks.<domain>`). It gets direct port `8585`
+    (`AUDIOBOOKS_WEB_PORT`) when there's no proxy name, the same fallback FileBot got in v3.2.0.
+  - **Login:** one password, `AUDIOBOOKS_WEB_PASSWORD`, generated into the vault and passed to the container as
+    `ABT_WEB_PASSWORD`.
+  - **Libraries:** they use the FileBot/netboot share framework (Apps → **B**, `--audiobooks-shares`,
+    `--audiobooks-add-share`).
+    - The first share mounts at `/library`, more at `/library2`, `/library3`, ...
+    - Host folders work too.
+    - The mounted paths are handed over as `ABT_LIBRARY_ROOTS`, so each one is a library in the web UI. Shares
+      are still managed here.
+    - SMB login is `AUDIOBOOKS_SMB_*`, password `AUDIOBOOKS_SMB_PASSWORD`. As with the other apps, Docker mounts
+      the shares as cifs volumes: the container gets no `SYS_ADMIN` and mounts nothing itself.
+  - **Runs as** `AUDIOBOOKS_UID`/`AUDIOBOOKS_GID`. Settings, backups, logs, reports and the review queue live in
+    `./config` (`ABT_CONFIG_DIR=/config`).
+- **Image built on this host:**
+  - **Source:** `audiobook-tagger.py` from `netgeek1/scripts` at a pinned commit (`AUDIOBOOKS_REF_DEFAULT`, like
+    `INTERNET_PI_REF`), with `AUDIOBOOKS_REF` to change the pin and `AUDIOBOOKS_SOURCE` to build from a local copy.
+  - **Check:** the file is only used if it is a Python script with `__version__` and `do_serve` (2.0.0+).
+  - **Dockerfile:** `python:3.12-slim` + mutagen, certifi, rapidfuzz, PyYAML, Pillow; `CMD serve`; a `/healthz`
+    health check.
+  - **Tag:** a hash of the Dockerfile and the script. A new pin or a changed local copy therefore builds a new
+    image on apply (and the old tag is removed), and an unchanged one is reused.
+  - **`--update-all`** re-fetches when the pin changed and rebuilds with `build --pull` for a fresh base image.
+  - **No pin yet:** apply stops with a clear message instead of guessing.
+- **Export/import** carry Audiobooks: its settings, both secrets and `./config`. Host folders it uses are noted,
+  not copied.
+- **QUICKSTART.md:** a short first-install walkthrough.
+- Self-test: 139 checks (11 new).
+  - Mounts parsing, numbered extra libraries, cifs options, compose with an SMB share plus a local folder, YAML
+    validity.
+  - The no-domain direct port, the nginx upstream, comma escaping of the SMB password.
+  - The pinned/local source handling, re-download on a new pin, and refusing a pre-2.0 script.
+  - The new tests were mutation-checked: breaking the code they cover makes them fail.
+
+### Changed
+- **The share code has one table instead of per-app `case` statements.** `share_names`, `share_first`,
+  `share_placeholder`, `share_title`, the "where it's mounted" hint, the base for numbered extra shares, the
+  container that `share_recover` restarts, the SMB-password comma escaping and the apply-time
+  `share_refresh_volumes` now read `SHARE_APPS` / `SHARE_*`. Adding Audiobooks was one row. Behaviour for FileBot
+  and netboot.xyz is unchanged: all 128 existing self-tests pass on the table before Audiobooks was added.
+- `pull` during apply and update-all passes `--ignore-buildable`, so a locally built image is never looked up on a
+  registry. The other apps have nothing buildable, so nothing changes for them.
+- Header author line: "netgeek1 & Claude (Anthropic)".
+
 ## v3.2.0 — 2026-11-10 — Pi-hole back to HTTP; netboot.xyz/FileBot reachable without a domain
 
 ### Removed
