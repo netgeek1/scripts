@@ -25,7 +25,7 @@
 set -Eeuo pipefail
 umask 022
 
-readonly SCRIPT_VERSION="3.3.0"
+readonly SCRIPT_VERSION="3.3.1"
 readonly SCRIPT_NAME="docker-dashboard"
 SCRIPT_PATH="$(readlink -f "${BASH_SOURCE[0]}")"
 readonly SCRIPT_PATH
@@ -69,8 +69,8 @@ readonly EXPORT_FORMAT="docker-dashboard-export v1"
 # Fresh (non-imported) monitoring configs come from geerlingguy/internet-pi at this commit.
 readonly INTERNET_PI_REF="8bf88e99e6a855ce5a8e3294fc6aeb63cebe1bd6"
 # The Audiobooks app builds its image from audiobook-tagger.py in netgeek1/scripts at this commit (AUDIOBOOKS_REF
-# overrides it; AUDIOBOOKS_SOURCE builds from a local copy instead). Empty until a commit with 2.0.0+ is pinned.
-readonly AUDIOBOOKS_REF_DEFAULT=""
+# overrides it; AUDIOBOOKS_SOURCE builds from a local copy instead). Must be a commit with 2.0.0 or later.
+readonly AUDIOBOOKS_REF_DEFAULT="1f90ff78d9383983262dfa90f8acfaf5e3258497"   # audiobook-tagger 2.0.0
 readonly AUDIOBOOKS_REPO="netgeek1/scripts"
 readonly AUDIOBOOKS_SRC_PATH="audiobook-tagger/audiobook-tagger.py"
 readonly GVM_COMPOSE_DEFAULT="https://greenbone.github.io/docs/latest/_static/compose.yaml"
@@ -1624,6 +1624,8 @@ audiobooks_dockerfile() {
 # Managed by docker-dashboard -- regenerated on every apply.
 FROM python:3.12-slim
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 ABT_CONFIG_DIR=/config ABT_PORT=8585 HOME=/config
+# ffmpeg: 'convert' (2.1.0+) remuxes .mp4 audiobooks that carry a video track into .m4b
+RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg && rm -rf /var/lib/apt/lists/*
 RUN pip install --no-cache-dir mutagen certifi rapidfuzz PyYAML Pillow
 COPY audiobook-tagger.py /app/audiobook-tagger.py
 RUN python -m py_compile /app/audiobook-tagger.py
@@ -5496,9 +5498,9 @@ self_test() {
     st "audiobooks: nginx upstream"         '( allcfg; CFG[APP_AUDIOBOOKS]=yes; c=$(render_nginx | sed -n "/server_name audiobooks.example.net/,/^}/p"); [[ "$c" == *"set \$upstream http://audiobooks:8585;"* && "$c" == *"X-Forwarded-Proto https"* ]] )'
     st "audiobooks: smb comma escaping"     '( SECRETS=([AUDIOBOOKS_SMB_PASSWORD]="p,q"); app_dir() { echo "$t"; }; docker() { printf "%s" "$AUDIOBOOKS_SMB_PASSWORD"; }; [[ "$(compose_app audiobooks x)" == "p,,q" ]] )'
     printf '#!/usr/bin/env python3\n__version__ = "2.0.0"\ndef do_serve(a, c):\n    pass\n' >"$t/abt.py"; printf '#!/bin/sh\necho hi\n' >"$t/notabt.py"; printf '#!/usr/bin/env python3\n__version__ = "1.49.1"\n' >"$t/old.py"
-    st "audiobooks: pinned source + local file" '( set_default_config; DRY_RUN=0; STACKS_DIR="$t/ab2"; d="$t/ab2/audiobooks/build"; mkdir -p "$d"; ! audiobooks_fetch "$d" 2>/dev/null && CFG[AUDIOBOOKS_REF]=abc1234 && DD_AUDIOBOOKS_URL="file://$t/abt.py" audiobooks_fetch "$d" && [[ "$(cat "$d/.source")" == ref:abc1234 ]] && i1=$(audiobooks_image) && [[ "$i1" == dd-audiobooks:????????????  ]] && DD_AUDIOBOOKS_URL="file://$t/missing" audiobooks_fetch "$d" && echo "# changed" >>"$t/abt.py" && CFG[AUDIOBOOKS_SOURCE]="$t/abt.py" && audiobooks_fetch "$d" && [[ "$(audiobooks_image)" != "$i1" ]] && CFG[AUDIOBOOKS_SOURCE]="$t/notabt.py" && ! audiobooks_fetch "$d" 2>/dev/null && CFG[AUDIOBOOKS_SOURCE]="$t/old.py" && ! audiobooks_fetch "$d" 2>/dev/null )'
+    st "audiobooks: pinned source + local file" '( set_default_config; DRY_RUN=0; STACKS_DIR="$t/ab2"; d="$t/ab2/audiobooks/build"; mkdir -p "$d"; [[ $(audiobooks_ref) == "$AUDIOBOOKS_REF_DEFAULT" && "$AUDIOBOOKS_REF_DEFAULT" =~ ^[0-9a-f]{40}$ ]] && ! DD_AUDIOBOOKS_URL="file://$t/missing" audiobooks_fetch "$d" 2>/dev/null && CFG[AUDIOBOOKS_REF]=abc1234 && DD_AUDIOBOOKS_URL="file://$t/abt.py" audiobooks_fetch "$d" && [[ "$(cat "$d/.source")" == ref:abc1234 ]] && i1=$(audiobooks_image) && [[ "$i1" == dd-audiobooks:????????????  ]] && DD_AUDIOBOOKS_URL="file://$t/missing" audiobooks_fetch "$d" && echo "# changed" >>"$t/abt.py" && CFG[AUDIOBOOKS_SOURCE]="$t/abt.py" && audiobooks_fetch "$d" && [[ "$(audiobooks_image)" != "$i1" ]] && CFG[AUDIOBOOKS_SOURCE]="$t/notabt.py" && ! audiobooks_fetch "$d" 2>/dev/null && CFG[AUDIOBOOKS_SOURCE]="$t/old.py" && ! audiobooks_fetch "$d" 2>/dev/null )'
     st "audiobooks: new ref downloads again" '( set_default_config; DRY_RUN=0; d="$t/ab3"; mkdir -p "$d"; CFG[AUDIOBOOKS_REF]=aaa1111; DD_AUDIOBOOKS_URL="file://$t/abt.py" audiobooks_fetch "$d" && CFG[AUDIOBOOKS_REF]=bbb2222 && ! DD_AUDIOBOOKS_URL="file://$t/notabt.py" audiobooks_fetch "$d" 2>/dev/null && [[ "$(cat "$d/.source")" == ref:aaa1111 ]] )'
-    st "audiobooks: dockerfile"             '( d=$(audiobooks_dockerfile); [[ "$d" == *"FROM python:3.12-slim"* && "$d" == *"pip install --no-cache-dir mutagen certifi rapidfuzz PyYAML Pillow"* && "$d" == *"ABT_CONFIG_DIR=/config"* && "$d" == *"CMD [\"serve\"]"* ]] )'
+    st "audiobooks: dockerfile"             '( d=$(audiobooks_dockerfile); [[ "$d" == *"FROM python:3.12-slim"* && "$d" == *"apt-get install -y --no-install-recommends ffmpeg"* && "$d" == *"pip install --no-cache-dir mutagen certifi rapidfuzz PyYAML Pillow"* && "$d" == *"ABT_CONFIG_DIR=/config"* && "$d" == *"CMD [\"serve\"]"* ]] )'
     st "urls: every app, proxy + direct"   '( allcfg; CONFIG_LOADED=1; detect_network() { :; }; load_services() { :; }; CFG[APP_NETBOOT]=yes; STACKS_DIR="$t/u"; ss() { :; }; o=$(show_urls 2>&1); [[ "$o" == *"https://netboot.example.net/   (login)"* && "$o" == *"69/udp"*"netboot.xyz TFTP"* && "$o" == *"8080/tcp"*"netboot.xyz assets"* && "$o" == *"direct   http://192.168.0.190:8081/admin/"* ]] )'
     st "nginx: pihole card clicks pass"     '( allcfg; c=$(render_nginx); p=$(sed -n "/server_name pihole/,/^}/p" <<<"$c"); g=$(sed -n "/server_name grafana/,/^}/p" <<<"$c"); [[ "$c" == *"map \"\$request_method:\$http_sec_fetch_site\" \$dd_fetch_site"* && "$p" == *"Sec-Fetch-Site \$dd_fetch_site"* && "$g" != *Sec-Fetch-Site* ]] )'
     st "nginx: pihole / -> /admin/"         '( allcfg; c=$(render_nginx | sed -n "/server_name pihole/,/^}/p"); [[ "$c" == *"location = / { return 302 /admin/; }"* ]] )'
