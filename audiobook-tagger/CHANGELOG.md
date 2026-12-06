@@ -6,6 +6,98 @@ All notable changes to audiobook-tagger. Format loosely follows
 
 ---
 
+## [2.0.0] - 2026-12-06
+
+### Added
+- **Web UI: `serve`.** A single-user web front end over the same engine,
+  standard library only (`http.server`, with the page, CSS and JavaScript
+  embedded in the `.py`). mutagen is still the only hard dependency and the
+  CLI, the text menu and Windows behaviour are unchanged. Pages: Libraries,
+  Books, Review, Jobs (live log + Cancel), Organize / Rename, Rollback and
+  Settings (every config key). Port `--port` / `ABT_PORT`, default 8585;
+  password from `ABT_WEB_PASSWORD` (the server refuses to start without one
+  unless it listens on 127.0.0.1 only). Jobs run one at a time, in-process, by
+  calling `main()` with an argv, so a web run and a CLI run with the same flags
+  do exactly the same thing.
+- **Review queue.** Certain matches (>= 99.5, not tied, not a split sibling)
+  are written. Every book the CLI would prompt for under `--ask-asin`
+  (UNCERTAIN MATCH, MULTIPLE MATCHES, CONFIRM BOOK, NO MATCH) is held with its
+  Audible candidates instead of being written; from the queue you pick a
+  candidate, search with free text, paste an ASIN/URL, accept the best guess,
+  or skip. Decided books are then written with the options of the run that
+  queued them. The queue is a JSON file under `ABT_CONFIG_DIR/web/` and
+  survives a restart. Checked against the offline harness: the queue holds
+  exactly the five books the 1.49.1 CLI prompts for, with the same headers.
+- **Dry-run guard in the web UI.** Write stays locked until a preview ran with
+  the same library, options and settings (a hash of all three); any change
+  locks it again. The same rule covers organize, rename and each rollback
+  snapshot. This mirrors the menu's existing guard.
+- **`ABT_CONFIG_DIR`.** When set, the config is read and written only there,
+  and relative `log_dir` / `backup_dir` / `report_dir` resolve under it (the
+  web queue and job history too). Before, they resolved against the working
+  directory, so a container would scatter state wherever it was started.
+  Reproduced: with the variable set, 1.49.1 still wrote the config next to the
+  script and the logs into the working directory. Unset, nothing changes.
+- **`organize` / `rename --on-conflict ask|clean|abort`.** Answers the
+  "two items would land on one destination" question up front, so it can be
+  decided without `input()`. Default `ask` keeps the old behaviour (and `-y`
+  still aborts).
+- **Creation-time note.** `CREATION_TIME_SUPPORTED` / `CREATION_TIME_NOTE`:
+  NTFS creation time can only be restored on Windows (`SetFileTime`). On Linux,
+  including writing to an SMB/CIFS share from the container, a rewritten file
+  gets a new creation time; modified/access times are still restored. The web
+  UI and README say so.
+
+### Changed
+- Engine hooks (no CLI-visible effect): `Options.chooser` replaces the
+  interactive prompt when set and may return `"DEFER"` (book marked `review`,
+  nothing written); `run_parallel` honours a `CANCEL` event exactly like
+  Ctrl-C; `prompt_header()` is shared by the text prompt and the queue;
+  `book_key()` identifies a book by its first file; `main()` can be limited
+  to specific books and records its rows for the web UI. The run summary
+  prints a `books review` line only when a chooser deferred something.
+- The offline harness (fabricated MP3 frames, ffmpeg for M4B/FLAC/OGG, Audible
+  stubbed through `http_json` / `http_bytes`) produces an identical prompt /
+  match / status record for 1.49.1 and 2.0.0.
+- **File name is now `audiobook-tagger.py`** (hyphen, like the repo and every
+  other script), not `audiobook_tagger.py`. README examples follow.
+  `build.sh` / `build.ps1` default to the new name and fall back to
+  `audiobook_tagger.py` with a note to rename it, so local copies saved under
+  the old name still build. The embedded copies are updated to match.
+- **`build` tells the build script which file to bundle** (`SCRIPT=` for
+  `build.sh`, `-Script` for `build.ps1`): its own path. Before, the scripts
+  only guessed a default name, so `build` broke whenever the `.py` was saved
+  under any other name, which was the case for the copy in the repo.
+
+---
+
+## [1.49.1] - 2026-12-06
+
+### Fixed
+- **The source was not pure ASCII any more, so an ANSI save broke it again.**
+  `_demojibake` had the literal characters `Ã`/`Â` on three lines (its
+  docstring, the detection regex and the "did it improve" count). Saving the
+  file from an editor set to ANSI (cp1252) turned them into single bytes that
+  are not valid UTF-8, and Python refused the whole file:
+  `SyntaxError: (unicode error) 'utf-8' codec can't decode byte 0xc3` - the same
+  class of failure 1.0.1 fixed. They are now written as `\u00c3` / `\u00c2`
+  escapes. Reproduced first: 1.49.0 re-encoded as cp1252 fails `py_compile`,
+  1.49.1 re-encoded the same way compiles. `_demojibake` returns identical
+  results on the old and new code for every sample tried (mojibake, U+FFFD
+  damage, clean accents, lone `Ã`, empty).
+
+### Changed
+- Author line is now "netgeek1 & Claude (Anthropic)" (docstring and LICENSE).
+- The docstring and README format list now name MP4 alongside M4B/M4A
+  (`.mp4` has been accepted since 1.40.0).
+- README: the menu listing shows items **14** (Inspect), **15** (Search) and
+  **B** (Build), and the command table documents `search`, `fields` and
+  `build` with examples.
+- `build.sh` / `build.ps1` ship alongside the script again; both were checked
+  byte-identical to the base64 copies embedded in the `.py`.
+
+---
+
 ## [1.49.0] - 2026-11-05
 
 ### Changed
