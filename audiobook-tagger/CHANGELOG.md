@@ -6,6 +6,63 @@ All notable changes to audiobook-tagger. Format loosely follows
 
 ---
 
+## [2.1.0] - 2026-12-06
+
+### Added
+- **`convert`: .mp4 audiobooks to .m4b.** Plex decides by extension and
+  treats any `.mp4` as a video, so `.mp4` audiobooks would not stay in an
+  audiobook library. `.m4b` is the same container marked as an audiobook.
+  Each `.mp4`'s track table is read in pure Python (`mp4_tracks`, no
+  third-party code), and the least invasive fix is used:
+  - **Audio only (AAC/ALAC):** renamed. Same bytes, tags, chapters, cover.
+  - **With a video track:** remuxed by ffmpeg without it. Audio is copied, not
+    re-encoded, and every MP4 tag is carried over. If the cover only existed
+    as that video frame, the frame becomes the embedded cover.
+  - **Other audio (AC-3, ...):** re-encoded to AAC at the source bitrate,
+    clamped to 48k-128k, or at `convert_bitrate`.
+  - **No audio:** left alone.
+  - **Safety:** an existing `.m4b` is never overwritten. A converted file must
+    have audio, no video and the same length (1% / 2 s) before it replaces the
+    original; otherwise nothing is swapped and no `.part` file is left behind.
+  - **Undo:** each conversion is recorded in the snapshot first. For a remux or
+    re-encode, the original `.mp4` is moved into the snapshot's `originals/`
+    folder (skipped when `backup_dir` lacks room), and `rollback` puts it back
+    and removes the `.m4b`; renames are reversed. `--no-backup` deletes the
+    original once verified instead.
+  - Original timestamps go on the `.m4b`. Ctrl-C / web Cancel stops cleanly.
+  - **Without ffmpeg** (`ffmpeg` config key, else `PATH`), renames still run
+    and the rest are reported as skipped.
+  - Menu action **16**; `organize --convert` converts first, in the same run
+    and snapshot. In the web UI it is a guarded *Preview convert / Convert*
+    pair on every folder and a checkbox on Organize; the folder browser marks
+    `.mp4` files and counts them.
+  - Tested against real files made with ffmpeg: audio-only, AAC + H.264, AC-3,
+    video-only, an existing `.m4b`, a failing ffmpeg, no ffmpeg at all, then
+    rollback (twice) and `--no-backup`.
+- **Folder browser (web UI, Libraries page).** Drill down from a library root
+  through Author / Series / Book, with breadcrumbs and the last folder
+  remembered. Each folder shows its subfolders and its audio files with their
+  current tags, length and size; a book folder also shows the book(s) a tag run
+  would find there. Any folder can be scanned, verified, previewed, written,
+  organized or renamed on its own; any folder, book or file can be inspected
+  (the `inspect` dump); and any book can be looked up on Audible (search or
+  ASIN) and written with the chosen ASIN directly, without waiting for the
+  review queue. Paths outside the library roots are refused, including `..`.
+
+### Fixed
+- **Menu: Tag options -> 15 crashed** with `NameError: name 'g' is not
+  defined` and never let you set the chapter-title template. A copy of the
+  main menu's *Search* handler sat above the real item 15 in the Tag options
+  menu, so it ran first, asked for a search term, then failed. Reproduced on
+  2.0.0 (also present in 1.49.0); the stray block is gone and item 15 sets the
+  template again.
+- `no_backup` and `cover_mode` were missing from the menu's built-in defaults:
+  they had ended up inside a trailing comment. Nothing failed, because the
+  menu always loads them from the config first, but they are real entries
+  again.
+
+---
+
 ## [2.0.0] - 2026-12-06
 
 ### Added
