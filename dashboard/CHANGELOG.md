@@ -3,6 +3,23 @@
 All notable changes to **docker-dashboard.sh**. Newest first.
 `SCRIPT_VERSION` in the script is the authoritative version string. Versions follow `MAJOR.MINOR.PATCH`.
 
+## v3.3.1 — 2026-12-06 — Audiobooks: pinned, ffmpeg in the image
+
+### Changed
+- **Audiobooks is pinned.** `AUDIOBOOKS_REF_DEFAULT` was empty in v3.3.0, so apply stopped and asked for a pin.
+  It is now `1f90ff7`, the commit that pushed audiobook-tagger 2.0.0, so the app works with no extra setting.
+  Checked by downloading that commit and running it through the same source check apply uses.
+  `AUDIOBOOKS_REF` still overrides it, e.g. with the commit that brings 2.1.0.
+- **ffmpeg in the Audiobooks image.** audiobook-tagger 2.1.0 adds `convert`, which turns `.mp4` audiobooks into
+  `.m4b`, because Plex treats any `.mp4` as video. Audio-only files are just renamed, but files with a video track
+  or non-AAC audio need ffmpeg.
+  - The Dockerfile installs it from Debian (`apt-get install --no-install-recommends ffmpeg`).
+  - The image tag hashes the Dockerfile, so the next apply rebuilds the image once.
+- 2.1.0 also brings a folder browser in the web UI: drill down Author / Series / Book, see each file's tags, and
+  run, inspect or look up any folder or book. The docs describe it.
+- Self-test: 139 checks. The source test now checks that the built-in pin is a full commit hash and is used when
+  `AUDIOBOOKS_REF` is empty, and the Dockerfile test checks for ffmpeg.
+
 ## v3.3.0 — 2026-12-06 — Audiobooks app; one share table for every file app
 
 ### Added
