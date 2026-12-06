@@ -3,6 +3,16 @@
 All notable changes to **docker-dashboard.sh**. Newest first.
 `SCRIPT_VERSION` in the script is the authoritative version string. Versions follow `MAJOR.MINOR.PATCH`.
 
+## v3.3.2 — 2026-12-06 — Audiobooks pinned to audiobook-tagger 2.1.0
+
+### Changed
+- **`AUDIOBOOKS_REF_DEFAULT` is now `2e3f4a7`, audiobook-tagger 2.1.0** (was `1f90ff7`, 2.0.0). v3.3.1 put ffmpeg in
+  the image, but the pinned 2.0.0 had no `convert`, so the container could not turn `.mp4` audiobooks into `.m4b`
+  unless you set `AUDIOBOOKS_REF` yourself.
+  - The pin was checked by downloading that commit and running it through apply's source check.
+  - The next apply rebuilds the image once, because the script changed.
+- Self-test: 139 checks.
+
 ## v3.3.1 — 2026-12-06 — Audiobooks: pinned, ffmpeg in the image
 
 ### Changed
