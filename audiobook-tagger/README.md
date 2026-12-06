@@ -154,6 +154,7 @@ py audiobook-tagger.py [global options] <command> [library] [command options]
 | `organize` | Move folders into `Author/Series/Book NN - Title`. |
 | `rename` | Rename track files consistently. |
 | `convert` | Turn `.mp4` audiobooks into `.m4b` so Plex treats them as audio. See [.mp4 audiobooks and Plex](#mp4-audiobooks-and-plex). |
+| `get-ffmpeg` | Download a static ffmpeg (checked against its SHA-256) into the tool's own folder, for `convert`. |
 | `rollback` | Restore tags from a backup snapshot. |
 | `menu` | Interactive menu; also the default with no arguments. |
 | `inspect` | Dump every raw tag frame in a file or folder, plus how the tool reads them. |
@@ -389,8 +390,33 @@ Rules it keeps:
   `backup_dir`, so a conversion is skipped if there isn't room. `--no-backup`
   deletes the original once the `.m4b` is verified instead (no undo).
 - **Timestamps** of the original are put on the `.m4b` (`preserve_mtime`).
-- **ffmpeg** is found on `PATH`, or set `ffmpeg` in the config. Without it,
-  renames still happen and the other cases are listed as skipped.
+- **ffmpeg** is looked for in this order: the `ffmpeg` config key, `PATH`,
+  then the copy `get-ffmpeg` saved. Audio-only files never need it.
+- **ffmpeg missing?** `convert` offers to download it:
+
+  ```
+  ffmpeg is needed for 3 file(s) (video track or non-AAC audio).
+  Download a static build (about 100 MB) from https://github.com/BtbN/FFmpeg-Builds/...
+  into C:\audiobook-tagger\tools\ffmpeg? It is checked against the release's SHA-256,
+  and nothing is installed system-wide.
+  Download ffmpeg? [y/N]
+  ```
+
+  - It downloads the static GPL build for your system (Windows x64, Linux
+    x64 or Linux arm64) from [BtbN/FFmpeg-Builds](https://github.com/BtbN/FFmpeg-Builds),
+    the builds ffmpeg.org links to. The archive must match the SHA-256 in that
+    release's `checksums.sha256`, and the binary must run, before it is used.
+    Only `ffmpeg` itself is unpacked, into `tools/ffmpeg/` next to the script
+    (or under `ABT_CONFIG_DIR`).
+  - Answer **n**, or run with `-y`, and nothing is downloaded: those files are
+    skipped and the install command is printed (`winget install Gyan.FFmpeg`,
+    `sudo apt install ffmpeg`, `brew install ffmpeg`). macOS has no static
+    build here, so it always prints the `brew` command.
+  - `convert --get-ffmpeg` downloads without asking; `get-ffmpeg` does only the
+    download.
+  - In the web UI, a missing ffmpeg shows a note on the folder's Convert
+    controls, with a **Download ffmpeg** button. The Docker image already
+    includes ffmpeg.
 
 In the menu it is action **16**; in the web UI, **Convert .mp4 -> .m4b** on any
 folder in Libraries, or the *Convert .mp4 to .m4b first* box on Organize. The
@@ -557,7 +583,7 @@ genre: "Audiobook"
 match_threshold: 82
 title_only_threshold: 90
 ask_below: 100
-ffmpeg: ""              # path to ffmpeg for 'convert'; empty = find it on PATH
+ffmpeg: ""              # path to ffmpeg for 'convert'; empty = PATH, then tools/ffmpeg
 convert_bitrate: ""     # AAC bitrate when 'convert' re-encodes; empty = match the source
 ```
 
