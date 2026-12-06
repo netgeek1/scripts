@@ -2,13 +2,14 @@
 # =============================================================================
 #  docker-dashboard.sh
 #  All-in-one installer for a Docker host: apps (Pi-hole, Portainer, Grafana
-#  internet monitoring, Guacamole, MeshCentral, optional Greenbone), an HTTPS
+#  internet monitoring, Guacamole, MeshCentral, optional Greenbone, FileBot,
+#  netboot.xyz and Audiobooks), an HTTPS
 #  reverse proxy + landing page on 80/443, update-all, and host-to-host migration
 #
 #  Version   : SCRIPT_VERSION below is the authoritative version string
 #  Changelog : CHANGELOG.md (per-version history)
-#  Docs      : README.md
-#  Author    : netgeek1 (Claude.ai)
+#  Docs      : README.md, QUICKSTART.md
+#  Author    : netgeek1 & Claude (Anthropic)
 #
 #  Usage     : sudo ./docker-dashboard.sh                     interactive menu
 #              sudo ./docker-dashboard.sh --install           full install / reconfigure
@@ -24,7 +25,7 @@
 set -Eeuo pipefail
 umask 022
 
-readonly SCRIPT_VERSION="3.2.0"
+readonly SCRIPT_VERSION="3.3.0"
 readonly SCRIPT_NAME="docker-dashboard"
 SCRIPT_PATH="$(readlink -f "${BASH_SOURCE[0]}")"
 readonly SCRIPT_PATH
@@ -67,18 +68,26 @@ readonly EXPORT_FORMAT="docker-dashboard-export v1"
 
 # Fresh (non-imported) monitoring configs come from geerlingguy/internet-pi at this commit.
 readonly INTERNET_PI_REF="8bf88e99e6a855ce5a8e3294fc6aeb63cebe1bd6"
+# The Audiobooks app builds its image from audiobook-tagger.py in netgeek1/scripts at this commit (AUDIOBOOKS_REF
+# overrides it; AUDIOBOOKS_SOURCE builds from a local copy instead). Empty until a commit with 2.0.0+ is pinned.
+readonly AUDIOBOOKS_REF_DEFAULT=""
+readonly AUDIOBOOKS_REPO="netgeek1/scripts"
+readonly AUDIOBOOKS_SRC_PATH="audiobook-tagger/audiobook-tagger.py"
 readonly GVM_COMPOSE_DEFAULT="https://greenbone.github.io/docs/latest/_static/compose.yaml"
 
 # -----------------------------------------------------------------------------
 # APP CATALOG
 # -----------------------------------------------------------------------------
-APPS=( pihole portainer monitoring guacamole meshcentral gvm filebot netboot )
+APPS=( pihole portainer monitoring guacamole meshcentral gvm filebot netboot audiobooks )
 declare -A APP_TITLE=( [pihole]="Pi-hole" [portainer]="Portainer" [monitoring]="Internet monitoring (Grafana + Prometheus)"
-                       [guacamole]="Guacamole" [meshcentral]="MeshCentral" [gvm]="Greenbone / OpenVAS (GVM)" [filebot]="FileBot" [netboot]="netboot.xyz (PXE boot)" )
+                       [guacamole]="Guacamole" [meshcentral]="MeshCentral" [gvm]="Greenbone / OpenVAS (GVM)" [filebot]="FileBot" [netboot]="netboot.xyz (PXE boot)"
+                       [audiobooks]="Audiobooks (audiobook-tagger web UI)" )
 # Secrets each app needs (generated if not imported or entered)
 declare -A APP_SECRETS=( [pihole]="PIHOLE_PASSWORD" [portainer]="" [monitoring]="GRAFANA_ADMIN_PASSWORD"
-                         [guacamole]="GUAC_DB_PASSWORD" [meshcentral]="" [gvm]="GVM_ADMIN_PASSWORD" [filebot]="FILEBOT_WEB_PASSWORD" [netboot]="NETBOOT_WEB_PASSWORD" )
-SECRET_KEYS=( PIHOLE_PASSWORD GRAFANA_ADMIN_PASSWORD GUAC_DB_PASSWORD GVM_ADMIN_PASSWORD FILEBOT_WEB_PASSWORD FILEBOT_SMB_PASSWORD NETBOOT_WEB_PASSWORD NETBOOT_SMB_PASSWORD )
+                         [guacamole]="GUAC_DB_PASSWORD" [meshcentral]="" [gvm]="GVM_ADMIN_PASSWORD" [filebot]="FILEBOT_WEB_PASSWORD" [netboot]="NETBOOT_WEB_PASSWORD"
+                         [audiobooks]="AUDIOBOOKS_WEB_PASSWORD" )
+SECRET_KEYS=( PIHOLE_PASSWORD GRAFANA_ADMIN_PASSWORD GUAC_DB_PASSWORD GVM_ADMIN_PASSWORD FILEBOT_WEB_PASSWORD FILEBOT_SMB_PASSWORD NETBOOT_WEB_PASSWORD NETBOOT_SMB_PASSWORD
+             AUDIOBOOKS_WEB_PASSWORD AUDIOBOOKS_SMB_PASSWORD )
 
 # -----------------------------------------------------------------------------
 # CONFIG MODEL (-> $CONF_FILE)
@@ -104,7 +113,9 @@ CONF_KEYS=( DASH_MODE DASH_TITLE DOMAIN DASH_SUBDOMAIN HOST_ADDR EXTRA_NAMES HTT
             FILEBOT_MOUNTS FILEBOT_SMB_USER FILEBOT_SMB_DOMAIN FILEBOT_SMB_VERS FILEBOT_SMB_OPTS FILEBOT_EXTRA_ENV
             APP_NETBOOT NETBOOT_IMAGE NETBOOT_SUBDOMAIN NETBOOT_ACCESS NETBOOT_WEB_PORT NETBOOT_WEB_USER NETBOOT_ASSETS_PORT
             NETBOOT_TFTP_PORT NETBOOT_MENU_VERSION NETBOOT_UID NETBOOT_GID
-            NETBOOT_MOUNTS NETBOOT_SMB_USER NETBOOT_SMB_DOMAIN NETBOOT_SMB_VERS NETBOOT_SMB_OPTS NETBOOT_EXTRA_ENV )
+            NETBOOT_MOUNTS NETBOOT_SMB_USER NETBOOT_SMB_DOMAIN NETBOOT_SMB_VERS NETBOOT_SMB_OPTS NETBOOT_EXTRA_ENV
+            APP_AUDIOBOOKS AUDIOBOOKS_SUBDOMAIN AUDIOBOOKS_WEB_PORT AUDIOBOOKS_UID AUDIOBOOKS_GID AUDIOBOOKS_REF AUDIOBOOKS_SOURCE
+            AUDIOBOOKS_MOUNTS AUDIOBOOKS_SMB_USER AUDIOBOOKS_SMB_DOMAIN AUDIOBOOKS_SMB_VERS AUDIOBOOKS_SMB_OPTS AUDIOBOOKS_EXTRA_ENV )
 declare -A CFG=()
 declare -A SECRETS=()
 SECRETS_LOADED=0
@@ -481,6 +492,19 @@ set_default_config() {
         [NETBOOT_SMB_VERS]="3.0"
         [NETBOOT_SMB_OPTS]=""
         [NETBOOT_EXTRA_ENV]=""
+        [APP_AUDIOBOOKS]="no"
+        [AUDIOBOOKS_SUBDOMAIN]="audiobooks"
+        [AUDIOBOOKS_WEB_PORT]=""
+        [AUDIOBOOKS_UID]="1000"
+        [AUDIOBOOKS_GID]="1000"
+        [AUDIOBOOKS_REF]=""
+        [AUDIOBOOKS_SOURCE]=""
+        [AUDIOBOOKS_MOUNTS]="library=./library"
+        [AUDIOBOOKS_SMB_USER]=""
+        [AUDIOBOOKS_SMB_DOMAIN]=""
+        [AUDIOBOOKS_SMB_VERS]="3.0"
+        [AUDIOBOOKS_SMB_OPTS]=""
+        [AUDIOBOOKS_EXTRA_ENV]=""
     )
 }
 
@@ -929,6 +953,10 @@ app_endpoints() {
             [[ "$(netboot_access)" == direct ]] && sub=""
             [[ "$(netboot_access)" == proxy-auth ]] && fl+=",auth"
             printf 'netboot|netboot.xyz|%s|http://netboot:3000|%s|%s|PXE boot menus and ISOs\n' "$sub" "$fl" "${p:+http://$ip:$p/}" ;;
+        audiobooks)
+            p=$(audiobooks_web_port)
+            printf 'audiobooks|Audiobooks|%s|http://audiobooks:%s||%s|Tag, review and organize audiobooks\n' \
+                "${CFG[AUDIOBOOKS_SUBDOMAIN]}" "$AUDIOBOOKS_PORT" "${p:+http://$ip:$p/}" ;;
     esac
 }
 
@@ -956,6 +984,7 @@ app_host_ports() {
         netboot)     printf '%s/udp\tnetboot.xyz TFTP\n' "${CFG[NETBOOT_TFTP_PORT]:-69}"
                      [[ -n "${CFG[NETBOOT_ASSETS_PORT]}" ]] && printf '%s/tcp\tnetboot.xyz assets\n' "${CFG[NETBOOT_ASSETS_PORT]}"
                      p=$(netboot_web_port); [[ -n "$p" ]] && printf '%s/tcp\tnetboot.xyz web UI\n' "$p" ;;
+        audiobooks)  p=$(audiobooks_web_port); [[ -n "$p" ]] && printf '%s/tcp\tAudiobooks web\n' "$p" ;;
     esac
     return 0
 }
@@ -1137,11 +1166,25 @@ filebot_datadir() { [[ "$(filebot_variant)" == jlesage ]] && echo config || echo
 #               SOURCE = //server/share[/sub] (SMB, mounted by Docker's cifs volume driver) | /host/path | ./in-app-folder
 # Each app has its own SMB login: <APP>_SMB_USER/_DOMAIN/_VERS/_OPTS, password <APP>_SMB_PASSWORD in the vault.
 # -----------------------------------------------------------------------------
+# One row per app that works on files. Adding an app here (plus its <APP>_MOUNTS/_SMB_*/_UID/_GID keys) is all the
+# share code needs: NAMES = short names it knows (the first is where the first share goes), PLACEHOLDER = the default
+# local folder, NEXT = base for numbered extra shares (<NEXT>2, <NEXT>3, ...), CONTAINER = for share_recover.
+SHARE_APPS=( filebot netboot audiobooks )
+declare -A SHARE_NAMES=( [filebot]="volume1 storage watch output" [netboot]="assets" [audiobooks]="library" )
+declare -A SHARE_PLACEHOLDER=( [filebot]=./media [netboot]=./assets [audiobooks]=./library )
+declare -A SHARE_TITLE=( [filebot]=FileBot [netboot]=netboot.xyz [audiobooks]=Audiobooks )
+declare -A SHARE_NEXT=( [filebot]=/volume [netboot]=/assets/share [audiobooks]=/library )
+declare -A SHARE_CONTAINER=( [filebot]=filebot [netboot]=netbootxyz [audiobooks]=audiobooks )
+declare -A SHARE_HINT=(
+    [filebot]="Where FileBot sees it: volume1 is the official images' media folder; or e.g. /volume2, /media/tv."
+    [netboot]="Where netboot.xyz sees it: assets is what it serves to clients (ISOs, boot files); or e.g. /assets/isos."
+    [audiobooks]="Where Audiobooks sees it: library is the first library; /library2, /library3 ... are more (each one is a library in the web UI)." )
+share_app()   { [[ -n "${SHARE_TITLE[$1]:-}" ]]; }
 share_pfx()   { printf '%s' "${1^^}"; }                                  # filebot -> FILEBOT
-share_names() { case "$1" in filebot) echo "volume1 storage watch output" ;; netboot) echo "assets" ;; esac; }
-share_first() { case "$1" in filebot) echo volume1 ;; netboot) echo assets ;; esac; }   # where the first share goes
-share_placeholder() { case "$1" in filebot) echo ./media ;; netboot) echo ./assets ;; esac; }   # the default local folder
-share_title() { case "$1" in filebot) echo FileBot ;; netboot) echo netboot.xyz ;; esac; }
+share_names() { printf '%s\n' "${SHARE_NAMES[$1]:-}"; }
+share_first() { local n; read -r n _ <<<"${SHARE_NAMES[$1]:-}"; printf '%s\n' "$n"; }   # where the first share goes
+share_placeholder() { printf '%s\n' "${SHARE_PLACEHOLDER[$1]:-}"; }   # the default local folder
+share_title() { printf '%s\n' "${SHARE_TITLE[$1]:-}"; }
 
 share_name_path() {   # share_name_path APP NAME -> container path
     local n; for n in $(share_names "$1"); do [[ "$2" == "$n" ]] && { echo "/$n"; return 0; }; done
@@ -1285,7 +1328,7 @@ share_prepare_local() {   # create ./folders inside the app dir, owned by the ap
     done < <(share_mounts "$app")
 }
 
-# ---- guided editing of <APP>_MOUNTS (Apps -> F / N, --filebot-shares, --netboot-shares) ----------------------
+# ---- guided editing of <APP>_MOUNTS (Apps -> F / N / B, --<app>-shares) ---------------------------------------
 share_mount_set() {   # share_mount_set APP NAME SOURCE -- add, or replace the entry for the same container path
     local app=$1 name=$2 src=$3 P e out="" target; P=$(share_pfx "$app")
     target=$(share_name_path "$app" "$name")
@@ -1312,7 +1355,7 @@ share_next_free() {   # the first share's name if unused (or still on the defaul
     used=$(share_mounts "$app" 2>/dev/null | cut -f1)
     grep -qx "/$first" <<<"$used" || { echo "$first"; return; }
     share_mounts "$app" 2>/dev/null | grep -qx "/$first"$'\tbind\t'"$(share_placeholder "$app")"$'\t' && { echo "$first"; return; }
-    case "$app" in filebot) base=/volume ;; *) base="/$first/share" ;; esac
+    base=${SHARE_NEXT[$app]:-"/$first/share"}
     while grep -qx "$base$n" <<<"$used"; do n=$((n + 1)); done
     echo "$base$n"
 }
@@ -1363,10 +1406,7 @@ share_add_smb() {
     [[ -z "$sub" || "$sub" =~ ^[^\\,\;\"\']+$ ]] || { log_warn "Invalid sub-folder (no \\ , ; or quotes)"; return 0; }
     src="//$srv/$share${sub:+/$sub}"
     as=$(share_next_free "$app")
-    case "$app" in
-        filebot) log_info "Where FileBot sees it: volume1 is the official images' media folder; or e.g. /volume2, /media/tv." ;;
-        netboot) log_info "Where netboot.xyz sees it: assets is what it serves to clients (ISOs, boot files); or e.g. /assets/isos." ;;
-    esac
+    [[ -n "${SHARE_HINT[$app]:-}" ]] && log_info "${SHARE_HINT[$app]}"
     ask as "Mount inside $(share_title "$app") as" "$as"
     [[ " $(share_names "$app") " == *" $as "* || "$as" =~ ^/[A-Za-z0-9._/-]+$ ]] \
         || { log_warn "Use $(share_names "$app" | sed 's/ /, /g') or an absolute path"; return 0; }
@@ -1418,7 +1458,8 @@ shares_menu() {   # shares_menu APP -- edits CFG[] (the caller saves); returns w
 }
 v_shares_filebot() { v_shares filebot "$1"; }
 v_shares_netboot() { v_shares netboot "$1"; }
-shares_cli() {   # --filebot-shares / --netboot-shares: the menu, saved at the end, then optionally applied
+v_shares_audiobooks() { v_shares audiobooks "$1"; }
+shares_cli() {   # --filebot-shares / --netboot-shares / --audiobooks-shares: the menu, saved at the end, then optionally applied
     local app=$1
     require_config; is_tty || die "This needs a terminal (or use --$app-add-share)."
     load_secrets
@@ -1428,7 +1469,7 @@ shares_cli() {   # --filebot-shares / --netboot-shares: the menu, saved at the e
     confirm "Apply now (restarts $(share_title "$app") with these folders)?" y && stack_apply
     return 0
 }
-add_share_cli() {   # --filebot-add-share / --netboot-add-share 'AS=//server/share[/sub]'
+add_share_cli() {   # --<app>-add-share 'AS=//server/share[/sub]'
     local app=$1 as=${2%%=*} src=${2#*=} P; P=$(share_pfx "$1")
     require_config
     [[ "$2" == *=//* ]] || die "Usage: --$app-add-share '$(share_first "$app")=//server/share[/sub]'  (login: --set-secret ${P}_SMB_PASSWORD; user in Apps)"
@@ -1563,6 +1604,110 @@ netboot_dhcp_help() {
     [[ -n "${CFG[NETBOOT_ASSETS_PORT]}" ]] && log_info "  Local assets: in the web UI, set live_endpoint to http://$ip:${CFG[NETBOOT_ASSETS_PORT]} (Menus -> boot.cfg)."
 }
 
+# ---- Audiobooks: audiobook-tagger's web UI ('serve'), image built here from audiobook-tagger.py -------------------
+# Source: netgeek1/scripts at AUDIOBOOKS_REF (default AUDIOBOOKS_REF_DEFAULT), or a local file (AUDIOBOOKS_SOURCE).
+# The image tag is a hash of the Dockerfile + script, so a new ref or a changed local copy builds a new image on apply.
+readonly AUDIOBOOKS_PORT=8585
+readonly AUDIOBOOKS_IMAGE_REPO="dd-audiobooks"
+audiobooks_ref() { printf '%s' "${CFG[AUDIOBOOKS_REF]:-$AUDIOBOOKS_REF_DEFAULT}"; }
+audiobooks_url() { printf '%s' "${DD_AUDIOBOOKS_URL:-https://raw.githubusercontent.com/$AUDIOBOOKS_REPO/$1/$AUDIOBOOKS_SRC_PATH}"; }
+audiobooks_web_port() {   # AUDIOBOOKS_WEB_PORT, or 8585 when there is no proxy name to reach it by
+    local p=${CFG[AUDIOBOOKS_WEB_PORT]:-}
+    [[ -z "$p" ]] && ! proxy_name_ok "${CFG[AUDIOBOOKS_SUBDOMAIN]}" && p=$AUDIOBOOKS_PORT
+    printf '%s' "$p"
+}
+audiobooks_roots() {   # container paths of the mounted folders, ':'-separated -> the web UI's libraries
+    share_mounts audiobooks 2>/dev/null | cut -f1 | paste -sd: -
+}
+audiobooks_dockerfile() {
+    cat <<'DOCKERFILE'
+# Managed by docker-dashboard -- regenerated on every apply.
+FROM python:3.12-slim
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 ABT_CONFIG_DIR=/config ABT_PORT=8585 HOME=/config
+RUN pip install --no-cache-dir mutagen certifi rapidfuzz PyYAML Pillow
+COPY audiobook-tagger.py /app/audiobook-tagger.py
+RUN python -m py_compile /app/audiobook-tagger.py
+EXPOSE 8585
+HEALTHCHECK --interval=60s --timeout=5s --start-period=20s \
+    CMD python -c "import urllib.request,sys; urllib.request.urlopen('http://127.0.0.1:8585/healthz', timeout=4)" || exit 1
+ENTRYPOINT ["python", "/app/audiobook-tagger.py"]
+CMD ["serve"]
+DOCKERFILE
+}
+audiobooks_check_source() {   # audiobooks_check_source FILE -- a Python audiobook-tagger.py that has 'serve'
+    local f=$1 v
+    [[ "$(head -c 2 "$f" 2>/dev/null)" == "#!" ]] && grep -q '^__version__ = ' "$f" && grep -q '^def do_serve' "$f" || {
+        log_error "Audiobooks: $f is not an audiobook-tagger.py with the web UI (2.0.0 or later)."; return 1; }
+    v=$(sed -n 's/^__version__ = "\(.*\)"/\1/p' "$f" | head -1)
+    printf '%s' "$v"
+}
+audiobooks_fetch() {   # audiobooks_fetch BUILD_DIR -- put audiobook-tagger.py there (only when the source changed)
+    local d=$1 src=${CFG[AUDIOBOOKS_SOURCE]:-} ref t v
+    if [[ -n "$src" ]]; then
+        [[ -f "$src" ]] || { log_error "Audiobooks: AUDIOBOOKS_SOURCE $src does not exist."; return 1; }
+        v=$(audiobooks_check_source "$src") || return 1
+        run install -m 644 "$src" "$d/audiobook-tagger.py"
+        (( DRY_RUN )) || printf 'local:%s\n' "$src" >"$d/.source"
+        log_ok "Audiobooks: audiobook-tagger.py $v from $src"
+        return 0
+    fi
+    ref=$(audiobooks_ref)
+    if [[ -z "$ref" ]]; then
+        log_error "Audiobooks: no source pinned. Set AUDIOBOOKS_REF (a commit of $AUDIOBOOKS_REPO with audiobook-tagger.py"
+        log_error "  2.0.0+) or AUDIOBOOKS_SOURCE (a local audiobook-tagger.py) in Apps -> Audiobooks."
+        return 1
+    fi
+    [[ -s "$d/audiobook-tagger.py" && "$(cat "$d/.source" 2>/dev/null)" == "ref:$ref" ]] && return 0
+    if (( DRY_RUN )); then run curl -fsSL "$(audiobooks_url "$ref")"; return 0; fi
+    log_info "Downloading audiobook-tagger.py ($AUDIOBOOKS_REPO @ ${ref:0:7})"
+    t=$(mktemp)
+    if ! curl -fsSL --retry 2 -o "$t" "$(audiobooks_url "$ref")"; then
+        rm -f "$t"; log_error "Audiobooks: could not download $(audiobooks_url "$ref") (github.com reachable? ref pushed?)"; return 1
+    fi
+    v=$(audiobooks_check_source "$t") || { rm -f "$t"; return 1; }
+    install -m 644 "$t" "$d/audiobook-tagger.py"; rm -f "$t"
+    printf 'ref:%s\n' "$ref" >"$d/.source"
+    log_ok "Audiobooks: audiobook-tagger.py $v @ ${ref:0:7}"
+}
+audiobooks_image() {   # dd-audiobooks:<hash of Dockerfile + script>
+    local f; f="$(app_dir audiobooks)/build/audiobook-tagger.py"
+    if [[ -s "$f" ]]; then printf '%s:%s' "$AUDIOBOOKS_IMAGE_REPO" "$({ audiobooks_dockerfile; cat "$f"; } | sha256sum | cut -c1-12)"
+    else printf '%s:latest' "$AUDIOBOOKS_IMAGE_REPO"; fi
+}
+audiobooks_prune_images() {   # drop images of earlier builds (other tags of dd-audiobooks)
+    local keep tag; keep=$(audiobooks_image); keep=${keep#*:}
+    for tag in $(docker images "$AUDIOBOOKS_IMAGE_REPO" --format '{{.Tag}}' 2>/dev/null); do
+        [[ "$tag" == "$keep" ]] || docker rmi "$AUDIOBOOKS_IMAGE_REPO:$tag" >/dev/null 2>&1 || true
+    done
+    return 0
+}
+render_app_audiobooks() {
+    render_header audiobooks
+    local hn k v wp roots
+    hn=$(fqdn "${CFG[AUDIOBOOKS_SUBDOMAIN]}"); hn=${hn:-audiobooks}
+    printf '  audiobooks:\n    build: ./build\n    image: %s\n    container_name: audiobooks\n    restart: unless-stopped\n' \
+        "$(yaml_str "$(audiobooks_image)")"
+    printf '    hostname: %s\n' "$(yaml_str "$hn")"
+    # runs as the library owner: no root, no SYS_ADMIN -- Docker mounts the SMB shares, not the container
+    printf '    user: "%s:%s"\n' "${CFG[AUDIOBOOKS_UID]}" "${CFG[AUDIOBOOKS_GID]}"
+    wp=$(audiobooks_web_port)
+    [[ -n "$wp" ]] && { printf '    ports:\n'; render_port "$wp" "$AUDIOBOOKS_PORT"; }
+    printf '    environment:\n      TZ: %s\n' "$(yaml_str "${CFG[TIMEZONE]}")"
+    printf '      ABT_CONFIG_DIR: "/config"\n      ABT_PORT: "%s"\n' "$AUDIOBOOKS_PORT"
+    printf '      ABT_WEB_PASSWORD: "${AUDIOBOOKS_WEB_PASSWORD:?err}"\n'
+    roots=$(audiobooks_roots || true); [[ -n "$roots" ]] && printf '      ABT_LIBRARY_ROOTS: %s\n' "$(yaml_str "$roots")"
+    while IFS=$'\t' read -r k v; do
+        [[ "$k" =~ ^(TZ|ABT_CONFIG_DIR|ABT_PORT|ABT_WEB_PASSWORD|ABT_LIBRARY_ROOTS)$ ]] && continue
+        printf '      %s: %s\n' "$k" "$(yaml_str "$v")"
+    done < <(kv_pairs "${CFG[AUDIOBOOKS_EXTRA_ENV]}")
+    printf '    volumes:\n      - "./config:/config"\n'
+    render_share_volumes audiobooks
+    render_labels audiobooks
+    render_proxy_net audiobooks
+    render_share_volume_defs audiobooks
+    render_net_footer
+}
+
 # GVM uses Greenbone's own compose.yaml; this override only re-wires its nginx
 render_app_gvm_override() {
     printf '# Managed by %s v%s -- applied on top of Greenbone'"'"'s compose.yaml\n' "$SCRIPT_NAME" "$SCRIPT_VERSION"
@@ -1580,7 +1725,8 @@ compose_app() {
         local k
         for k in "${SECRET_KEYS[@]}"; do export "$k=${SECRETS[$k]:-}"; done
         # cifs mount options are comma-separated; a comma inside the password is written as ",,"
-        export FILEBOT_SMB_PASSWORD="${FILEBOT_SMB_PASSWORD//,/,,}" NETBOOT_SMB_PASSWORD="${NETBOOT_SMB_PASSWORD//,/,,}"
+        local a v
+        for a in "${SHARE_APPS[@]}"; do k="$(share_pfx "$a")_SMB_PASSWORD"; v=${!k:-}; export "$k=${v//,/,,}"; done
         if [[ "$app" == gvm ]]; then
             dcompose -p "$(app_project gvm)" -f compose.yaml -f compose.override.yaml "$@"
         else
@@ -1743,6 +1889,14 @@ JSON
                 log_warn "netboot.xyz: the direct web port ${CFG[NETBOOT_WEB_PORT]} has no login; only the proxy name is protected."
             fi
             [[ -f "$d/config/menus/boot.cfg" ]] || netboot_dhcp_help ;;
+        audiobooks)
+            share_mounts audiobooks >/dev/null || die "AUDIOBOOKS_MOUNTS is not valid: ${CFG[AUDIOBOOKS_MOUNTS]} (Apps -> Audiobooks)"
+            run mkdir -p "$d/config" "$d/build"
+            (( DRY_RUN )) || chown -R "${CFG[AUDIOBOOKS_UID]}:${CFG[AUDIOBOOKS_GID]}" "$d/config" 2>/dev/null || true
+            share_prepare_local audiobooks
+            share_smb_check audiobooks || return 1
+            audiobooks_fetch "$d/build" || return 1
+            audiobooks_dockerfile | write_file "$d/build/Dockerfile" 644 root:root ;;
         gvm)
             if [[ ! -f "$d/compose.yaml" ]]; then
                 if (( DRY_RUN )); then run curl -fsSL "${CFG[GVM_COMPOSE_URL]}"
@@ -3554,10 +3708,12 @@ app_up() {   # app_up APP [pull] -- runs as "( app_up ) || ..." (errexit is off 
         return 0
     fi
     compose_app "$app" config --quiet || { log_error "docker compose config failed for $(app_dir "$app")"; return 1; }
-    if [[ "$mode" == pull ]]; then run_logged compose_app "$app" pull --ignore-pull-failures || true; fi
+    if [[ "$mode" == pull ]]; then run_logged compose_app "$app" pull --ignore-buildable --ignore-pull-failures || true; fi
     if [[ "$app" == guacamole ]]; then guac_db_prepare || return 1; fi
-    [[ "$app" == filebot || "$app" == netboot ]] && share_refresh_volumes "$app"
+    share_app "$app" && share_refresh_volumes "$app"
+    # a new image tag (new ref or changed local copy) is built by 'up'; an unchanged one is reused
     run_logged compose_app "$app" up -d --remove-orphans || { log_error "${APP_TITLE[$app]} did not start (see above)."; return 1; }
+    [[ "$app" == audiobooks ]] && audiobooks_prune_images
     log_ok "${APP_TITLE[$app]} is up"
 }
 
@@ -3709,7 +3865,7 @@ health_check() {   # health_check [quiet]
     local -a urls=() vias=()
     health_dns_setup
     # custom apps recreated outside this script lose their proxy network: re-attach before probing
-    if (( ! DRY_RUN )) && docker_up; then for n in $(enabled_customs); do custom_attach "$n"; done; share_recover filebot filebot; share_recover netboot netbootxyz; fi
+    if (( ! DRY_RUN )) && docker_up; then for n in $(enabled_customs); do custom_attach "$n"; done; for n in "${SHARE_APPS[@]}"; do share_recover "$n" "${SHARE_CONTAINER[$n]}"; done; fi
     while IFS=$'\t' read -r url via; do
         [[ -n "$url" ]] || continue
         in_list "$url" ${urls[@]+"${urls[@]}"} && continue
@@ -3942,9 +4098,16 @@ update_all() {
     for a in $(enabled_apps); do
         if is_excluded "$a" "$(app_project "$a")"; then log_info "App '$a': excluded"; continue; fi
         log_info "App '$a' ($(app_dir "$a"))"
-        if run_logged compose_app "$a" pull --ignore-pull-failures \
+        if [[ "$a" == audiobooks ]]; then
+            # built here: pick up a changed AUDIOBOOKS_REF / AUDIOBOOKS_SOURCE, and a newer python base image
+            if ! { app_prepare audiobooks && write_app_compose audiobooks && run_logged compose_app audiobooks build --pull; }; then
+                log_error "App '$a' build failed"; fails=$((fails + 1)); continue
+            fi
+        fi
+        if run_logged compose_app "$a" pull --ignore-buildable --ignore-pull-failures \
            && { [[ "$a" != guacamole ]] || guac_db_prepare; } \
            && run_logged compose_app "$a" up -d --remove-orphans; then
+            [[ "$a" == audiobooks ]] && audiobooks_prune_images
             log_ok "App '$a' up to date"
         else
             log_error "App '$a' update failed"; fails=$((fails + 1))
@@ -4373,6 +4536,25 @@ export_meshcentral() {
     return 0
 }
 
+export_audiobooks() {   # our own app: its settings come from this host's config, its state is ./config
+    local c=$1 k d
+    log_step "Audiobooks ($c)"
+    [[ -f "$CONF_FILE" ]] && load_config
+    ex_set APP_AUDIOBOOKS yes
+    for k in "${CONF_KEYS[@]}"; do [[ "$k" == AUDIOBOOKS_* ]] && ex_set "$k" "${CFG[$k]:-}"; done
+    load_secrets
+    ex_secret AUDIOBOOKS_WEB_PASSWORD "${SECRETS[AUDIOBOOKS_WEB_PASSWORD]:-}"
+    ex_secret AUDIOBOOKS_SMB_PASSWORD "${SECRETS[AUDIOBOOKS_SMB_PASSWORD]:-}"
+    ex_stop "$c"
+    d=$(c_mount_src "$c" /config); d=${d:-$(app_dir audiobooks)/config}
+    ex_tar "$d" audiobooks/config audiobooks/config
+    if share_mounts audiobooks 2>/dev/null | grep -qP '\tbind\t'; then
+        ex_note "Audiobooks: host folders in AUDIOBOOKS_MOUNTS are not copied (only ./config: settings, backups, review queue) -- make them exist on the new host."
+    fi
+    [[ -n "${CFG[AUDIOBOOKS_SOURCE]:-}" ]] && ex_note "Audiobooks: builds from the local file ${CFG[AUDIOBOOKS_SOURCE]} -- copy it to the new host too (or clear AUDIOBOOKS_SOURCE)."
+    return 0
+}
+
 export_bundle() {
     [[ $EUID -eq 0 ]] || die "Export needs root."
     command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1 || die "Docker is not running here."
@@ -4404,7 +4586,7 @@ export_bundle() {
         die "Non-interactive export needs --passphrase-file FILE."
     fi
 
-    local pihole="" portainer="" grafana="" prom="" nodeexp="" blackbox="" speedtest="" guac="" guacd="" mesh="" guacproj="" pg="" tlsport=""
+    local pihole="" portainer="" grafana="" prom="" nodeexp="" blackbox="" speedtest="" guac="" guacd="" mesh="" guacproj="" pg="" tlsport="" abt=""
     local -a pgs=() unknown=() nginx_c=()
     while IFS= read -r c; do
         [[ -n "$c" ]] || continue
@@ -4424,6 +4606,7 @@ export_bundle() {
             postgres|*/postgres)                       pgs+=("$c") ;;
             nginx|*/nginx)                             nginx_c+=("$c") ;;
             *meshcentral*)                             mesh=$c ;;
+            "$AUDIOBOOKS_IMAGE_REPO")                   abt=$c ;;
             *)  if c_cmd "$c" | grep -qx meshcentral; then mesh=$c; else unknown+=("$c ($img)"); fi ;;
         esac
     done < <(docker ps -a --format '{{.Names}}')
@@ -4443,6 +4626,7 @@ export_bundle() {
     [[ -n "$grafana$prom" ]] && export_monitoring "$grafana" "$prom" "$nodeexp" "$blackbox" "$speedtest"
     [[ -n "$guac" ]]      && export_guacamole "$guac" "$guacd" "$pg" "$tlsport"
     [[ -n "$mesh" ]]      && export_meshcentral "$mesh"
+    [[ -n "$abt" ]]       && export_audiobooks "$abt"
 
     if [[ -f "$CONF_FILE" ]]; then
         load_config
@@ -4729,6 +4913,8 @@ v_nbaccess()  { [[ "$1" =~ ^(proxy-auth|proxy|direct)$ ]]; }
 v_fbvariant() { [[ "$1" =~ ^(xpra|node|jlesage)$ ]]; }
 v_image_opt() { [[ -z "$1" ]] || v_image "$1"; }
 v_num()       { [[ "$1" =~ ^[0-9]{1,6}$ ]]; }
+v_gitref()    { [[ -z "$1" || "$1" =~ ^[A-Za-z0-9][A-Za-z0-9._/-]{0,99}$ ]]; }
+v_abs_file_opt() { [[ -z "$1" || ( "$1" == /* && "$1" != *[[:space:]\'\"]* ) ]]; }
 v_smbuser()   { [[ -z "$1" || "$1" =~ ^[A-Za-z0-9._@\ -]+$ && "$1" != *,* ]]; }
 v_smbvers()   { [[ -z "$1" || "$1" =~ ^(1\.0|2\.0|2\.1|3|3\.0|3\.02|3\.1\.1|default)$ ]]; }
 v_smbopts()   { [[ -z "$1" || "$1" =~ ^[A-Za-z0-9_]+(=[A-Za-z0-9._/:-]+)?(,[A-Za-z0-9_]+(=[A-Za-z0-9._/:-]+)?)*$ ]] && [[ ! "$1" =~ (^|,)(pass|password|username|user)= ]]; }
@@ -4903,6 +5089,23 @@ cfg_app() {   # per-app settings
                 log_info "Assets (ISOs, boot images): a folder here or an SMB share on another server. Menus stay in $(app_dir netboot)/config."
                 shares_menu netboot
             fi ;;
+        audiobooks)
+            log_info "Audiobooks: audiobook-tagger's web UI (review queue, jobs, rollback). The image is built on this host."
+            log_info "Source: $AUDIOBOOKS_REPO @ $(audiobooks_ref || true) ${CFG[AUDIOBOOKS_SOURCE]:+(overridden by the local file ${CFG[AUDIOBOOKS_SOURCE]})}"
+            ask_valid AUDIOBOOKS_REF "Pinned commit of $AUDIOBOOKS_REPO (- for the built-in ${AUDIOBOOKS_REF_DEFAULT:0:7})" v_gitref
+            ask_valid AUDIOBOOKS_SOURCE "Build from a local audiobook-tagger.py instead (absolute path; - for none)" v_abs_file_opt
+            ask_valid AUDIOBOOKS_SUBDOMAIN "Name (-> $(fqdn "${CFG[AUDIOBOOKS_SUBDOMAIN]}"))" v_sub
+            ask_valid AUDIOBOOKS_WEB_PORT "Direct port on the host (- for proxy only; needed without a domain, else $AUDIOBOOKS_PORT)" v_port_opt
+            log_info "Login: password only (vault AUDIOBOOKS_WEB_PASSWORD, generated on first apply)."
+            ask_valid AUDIOBOOKS_UID "Run as user ID (file owner on local folders and SMB mounts)" v_num
+            ask_valid AUDIOBOOKS_GID "Run as group ID" v_num
+            ask_valid AUDIOBOOKS_EXTRA_ENV "Extra settings, K=V;K=V (- to clear)" v_kv
+            if is_tty && (( ! ASSUME_YES )); then
+                load_secrets
+                log_info "Libraries: SMB shares (e.g. on your NAS) or folders on this host. Each one is a library in the web UI."
+                log_info "Settings, backups (for rollback), logs and the review queue stay in $(app_dir audiobooks)/config."
+                shares_menu audiobooks
+            fi ;;
         gvm)
             log_info "Greenbone needs ~8 GB RAM and a long first feed sync. It uses Greenbone's own compose file."
             ask_valid GVM_SUBDOMAIN "Name (-> $(fqdn "${CFG[GVM_SUBDOMAIN]}"))" v_sub
@@ -4946,6 +5149,7 @@ config_wizard() {
     elif is_tty && (( ! ASSUME_YES )); then
         app_on filebot && cfg_app filebot   # their folders / SMB shares need answers either way
         app_on netboot && cfg_app netboot
+        app_on audiobooks && cfg_app audiobooks
     fi
     cfg_ports; cfg_cert; cfg_files; cfg_health; cfg_updates; cfg_paths
     config_summary
@@ -4985,6 +5189,7 @@ menu_apps() {
         printf '   C) Custom apps (%s)\n' "$(custom_names | wc -l)"
         app_on filebot && printf '   F) FileBot folders and SMB shares (%s)\n' "$(filebot_mounts 2>/dev/null | wc -l)"
         app_on netboot && printf '   N) netboot.xyz assets and SMB shares (%s)\n' "$(share_mounts netboot 2>/dev/null | wc -l)"
+        app_on audiobooks && printf '   B) Audiobooks libraries and SMB shares (%s)\n' "$(share_mounts audiobooks 2>/dev/null | wc -l)"
         printf '\n   T) Toggle on/off   E) Edit settings   S) Save   A) Save + apply   0) Back (unsaved changes are discarded)\n'
         read -rp "  Choice: " ch || return 0
         case "${ch,,}" in
@@ -4993,6 +5198,8 @@ menu_apps() {
                load_secrets; shares_menu filebot; log_info "Save (S) or Save + apply (A) to use them." ;;
             n) app_on netboot || { log_warn "Turn netboot.xyz on first (T)."; continue; }
                load_secrets; shares_menu netboot; log_info "Save (S) or Save + apply (A) to use them." ;;
+            b) app_on audiobooks || { log_warn "Turn Audiobooks on first (T)."; continue; }
+               load_secrets; shares_menu audiobooks; log_info "Save (S) or Save + apply (A) to use them." ;;
             t|e) read -rp "  App number: " i || continue
                  [[ "$i" =~ ^[0-9]+$ ]] && (( i >= 1 && i <= ${#APPS[@]} )) || { log_warn "No such app"; continue; }
                  a=${APPS[$((i - 1))]}
@@ -5000,7 +5207,8 @@ menu_apps() {
                      if app_on "$a"; then CFG[APP_${a^^}]=no; log_info "${APP_TITLE[$a]}: off (containers stop on apply; data is kept)"
                      else CFG[APP_${a^^}]=yes; log_info "${APP_TITLE[$a]}: on"
                           [[ "$a" == filebot ]] && confirm "Set up FileBot now (variant, login, SMB shares)?" y && cfg_app filebot
-                          [[ "$a" == netboot ]] && confirm "Set up netboot.xyz now (access, ports, assets / SMB shares)?" y && cfg_app netboot; fi
+                          [[ "$a" == netboot ]] && confirm "Set up netboot.xyz now (access, ports, assets / SMB shares)?" y && cfg_app netboot
+                          [[ "$a" == audiobooks ]] && confirm "Set up Audiobooks now (source, port, libraries / SMB shares)?" y && cfg_app audiobooks; fi
                  else cfg_app "$a"; fi ;;
             s) save_config ;;
             a) save_config; menu_action stack_apply ;;
@@ -5043,7 +5251,8 @@ secret_change() {
         PIHOLE_PASSWORD|GUAC_DB_PASSWORD) log_info "Takes effect on the next apply (menu 5, or --apply)." ;;
         GRAFANA_ADMIN_PASSWORD) log_info "Grafana only reads this on its first start; change an existing login in the Grafana UI." ;;
         GVM_ADMIN_PASSWORD) log_info "Run --gvm-password to set it in Greenbone." ;;
-        FILEBOT_WEB_PASSWORD|FILEBOT_SMB_PASSWORD|NETBOOT_WEB_PASSWORD|NETBOOT_SMB_PASSWORD) log_info "Takes effect on the next apply (menu 5, or --apply)." ;;
+        FILEBOT_WEB_PASSWORD|FILEBOT_SMB_PASSWORD|NETBOOT_WEB_PASSWORD|NETBOOT_SMB_PASSWORD|AUDIOBOOKS_WEB_PASSWORD|AUDIOBOOKS_SMB_PASSWORD)
+            log_info "Takes effect on the next apply (menu 5, or --apply)." ;;
     esac
 }
 
@@ -5078,7 +5287,7 @@ menu_secrets() {
                read -rsp "  New value (empty = generate): " v || true; echo
                menu_action secret_change "$k" "$v"
                load_config; SECRETS_LOADED=0; load_secrets     # it ran in a subshell: pick up what it saved
-               if [[ "$k" =~ ^(PIHOLE_PASSWORD|GUAC_DB_PASSWORD|FILEBOT_WEB_PASSWORD|FILEBOT_SMB_PASSWORD|NETBOOT_WEB_PASSWORD|NETBOOT_SMB_PASSWORD)$ ]] && confirm "Apply now so it takes effect?" y; then
+               if [[ "$k" =~ ^(PIHOLE_PASSWORD|GUAC_DB_PASSWORD|FILEBOT_WEB_PASSWORD|FILEBOT_SMB_PASSWORD|NETBOOT_WEB_PASSWORD|NETBOOT_SMB_PASSWORD|AUDIOBOOKS_WEB_PASSWORD|AUDIOBOOKS_SMB_PASSWORD)$ ]] && confirm "Apply now so it takes effect?" y; then
                    menu_action stack_apply
                fi ;;
             0|q) return 0 ;;
@@ -5218,7 +5427,7 @@ self_test() {
     (( have_py )) && python3 -c "import yaml" 2>/dev/null && have_yaml=1
     # a fully populated config for the renderers
     allcfg() { set_default_config; CFG[DOMAIN]=example.net; CFG[HOST_ADDR]=192.168.0.190; DET_IP=10.9.9.9
-               local a; for a in "${APPS[@]}"; do CFG[APP_${a^^}]=yes; done; CFG[APP_GVM]=no; CFG[APP_FILEBOT]=no; CFG[APP_NETBOOT]=no; SVC_GROUP=(); SVC_NAME=(); SVC_URL=(); SVC_DESC=()
+               local a; for a in "${APPS[@]}"; do CFG[APP_${a^^}]=yes; done; CFG[APP_GVM]=no; CFG[APP_FILEBOT]=no; CFG[APP_NETBOOT]=no; CFG[APP_AUDIOBOOKS]=no; SVC_GROUP=(); SVC_NAME=(); SVC_URL=(); SVC_DESC=()
                SECRETS=([PIHOLE_PASSWORD]=x [GRAFANA_ADMIN_PASSWORD]=y [GUAC_DB_PASSWORD]=z); }
 
     st "bash syntax"                        'bash -n "$SCRIPT_PATH"'
@@ -5278,6 +5487,18 @@ self_test() {
     st "no domain: netboot/FileBot direct"  '( allcfg; CFG[DOMAIN]=""; CFG[APP_NETBOOT]=yes; CFG[APP_FILEBOT]=yes; CFG[APP_MESHCENTRAL]=no; [[ $(netboot_access) == direct && "$(app_endpoints netboot | cut -d"|" -f6)" == http://192.168.0.190:3000/ && "$(app_endpoints filebot | cut -d"|" -f6)" == http://192.168.0.190:5454/ && "$(render_app_filebot)" == *"\"5454:5454\""* ]] && CFG[DOMAIN]=example.net && [[ -z "$(filebot_web_port)" && $(netboot_access) == proxy-auth ]] )'
     st "netboot: htpasswd line"             '( allcfg; SECRETS[NETBOOT_WEB_PASSWORD]=s3cret; l=$(netboot_htpasswd_line); [[ "$l" == "admin:\$apr1\$"* ]] )'
     st "netboot: shares like FileBot"       '( set_default_config; [[ $(share_next_free netboot) == assets ]] && share_mount_set netboot assets "//nas/ISO Store" && [[ "${CFG[NETBOOT_MOUNTS]}" == "assets=//nas/ISO Store" && $(share_next_free netboot) == /assets/share2 ]] && v_nbmounts "assets=//nas/isos;/assets/win=//nas2/w" && ! v_nbmounts "volume1=//nas/x" )'
+    st "shares: table complete per app"     '( for a in "${SHARE_APPS[@]}"; do [[ -n "$(share_first "$a")" && -n "$(share_placeholder "$a")" && -n "$(share_title "$a")" && -n "${SHARE_NEXT[$a]}" && -n "${SHARE_CONTAINER[$a]}" ]] && in_list "$a" "${APPS[@]}" && in_list "$(share_pfx "$a")_SMB_PASSWORD" "${SECRET_KEYS[@]}" && in_list "$(share_pfx "$a")_MOUNTS" "${CONF_KEYS[@]}" || exit 1; done )'
+    st "audiobooks: mounts parsed"          '( set_default_config; [[ "$(share_mounts audiobooks)" == "/library	bind	./library	" ]] && CFG[AUDIOBOOKS_MOUNTS]="library=//nas.lan/Audio Books;/library2=/srv/audio"; m=$(share_mounts audiobooks); [[ "$m" == "/library	smb	//nas.lan/Audio Books	smb_library"*"/library2	bind	/srv/audio	" ]] && ! v_shares audiobooks "music=//nas/m" && ! v_shares audiobooks "library=nas/m" && [[ $(share_next_free audiobooks) == /library3 ]] )'
+    st "audiobooks: default folder gives way" '( set_default_config; [[ $(share_next_free audiobooks) == library ]] && share_mount_set audiobooks library //nas/books && [[ "${CFG[AUDIOBOOKS_MOUNTS]}" == "library=//nas/books" && $(share_next_free audiobooks) == /library2 ]] )'
+    st "audiobooks: cifs options"           '( set_default_config; CFG[AUDIOBOOKS_SMB_USER]=user; CFG[AUDIOBOOKS_UID]=1026; CFG[AUDIOBOOKS_GID]=100; o=$(share_cifs_opts audiobooks //10.0.0.5/books); [[ "$o" == "addr=10.0.0.5,username=user,password=\${AUDIOBOOKS_SMB_PASSWORD},vers=3.0,uid=1026,gid=100,file_mode=0664,dir_mode=0775,iocharset=utf8" ]] && CFG[AUDIOBOOKS_SMB_USER]="" && [[ "$(share_cifs_opts audiobooks //10.0.0.5/b)" == addr=10.0.0.5,guest,* ]] )'
+    st "audiobooks: compose (SMB + local)"  '( allcfg; STACKS_DIR="$t/ab1"; CFG[APP_AUDIOBOOKS]=yes; CFG[AUDIOBOOKS_SMB_USER]=user; CFG[AUDIOBOOKS_MOUNTS]="library=//10.0.0.5/books;/library2=./more"; c=$(render_app_audiobooks); [[ "$c" == *"build: ./build"* && "$c" == *"image: \"dd-audiobooks:latest\""* && "$c" == *"user: \"1000:1000\""* && "$c" == *"ABT_WEB_PASSWORD: \"\${AUDIOBOOKS_WEB_PASSWORD:?err}\""* && "$c" == *"ABT_LIBRARY_ROOTS: \"/library:/library2\""* && "$c" == *"ABT_CONFIG_DIR: \"/config\""* && "$c" == *"- \"./config:/config\""* && "$c" == *"- \"smb_library:/library\""* && "$c" == *"- \"./more:/library2\""* && "$c" == *"type: cifs"* && "$c" == *",password=\${AUDIOBOOKS_SMB_PASSWORD},"* && "$c" != *"\$\${AUDIOBOOKS"* && "$c" == *"device: \"//10.0.0.5/books\""* && "$c" != *SYS_ADMIN* && "$c" != *privileged* && "$c" != *"ports:"* && "$c" == *"hostname: \"audiobooks.example.net\""* ]] )'
+    st "audiobooks: no domain -> direct 8585" '( allcfg; CFG[DOMAIN]=""; CFG[APP_AUDIOBOOKS]=yes; CFG[APP_MESHCENTRAL]=no; [[ $(audiobooks_web_port) == 8585 && "$(app_endpoints audiobooks | cut -d"|" -f6)" == http://192.168.0.190:8585/ && "$(render_app_audiobooks)" == *"\"8585:8585\""* && "$(app_host_ports audiobooks)" == "8585/tcp	Audiobooks web" ]] && CFG[DOMAIN]=example.net && [[ -z "$(audiobooks_web_port)" ]] && CFG[AUDIOBOOKS_WEB_PORT]=9585 && [[ "$(render_app_audiobooks)" == *"\"9585:8585\""* ]] )'
+    st "audiobooks: nginx upstream"         '( allcfg; CFG[APP_AUDIOBOOKS]=yes; c=$(render_nginx | sed -n "/server_name audiobooks.example.net/,/^}/p"); [[ "$c" == *"set \$upstream http://audiobooks:8585;"* && "$c" == *"X-Forwarded-Proto https"* ]] )'
+    st "audiobooks: smb comma escaping"     '( SECRETS=([AUDIOBOOKS_SMB_PASSWORD]="p,q"); app_dir() { echo "$t"; }; docker() { printf "%s" "$AUDIOBOOKS_SMB_PASSWORD"; }; [[ "$(compose_app audiobooks x)" == "p,,q" ]] )'
+    printf '#!/usr/bin/env python3\n__version__ = "2.0.0"\ndef do_serve(a, c):\n    pass\n' >"$t/abt.py"; printf '#!/bin/sh\necho hi\n' >"$t/notabt.py"; printf '#!/usr/bin/env python3\n__version__ = "1.49.1"\n' >"$t/old.py"
+    st "audiobooks: pinned source + local file" '( set_default_config; DRY_RUN=0; STACKS_DIR="$t/ab2"; d="$t/ab2/audiobooks/build"; mkdir -p "$d"; ! audiobooks_fetch "$d" 2>/dev/null && CFG[AUDIOBOOKS_REF]=abc1234 && DD_AUDIOBOOKS_URL="file://$t/abt.py" audiobooks_fetch "$d" && [[ "$(cat "$d/.source")" == ref:abc1234 ]] && i1=$(audiobooks_image) && [[ "$i1" == dd-audiobooks:????????????  ]] && DD_AUDIOBOOKS_URL="file://$t/missing" audiobooks_fetch "$d" && echo "# changed" >>"$t/abt.py" && CFG[AUDIOBOOKS_SOURCE]="$t/abt.py" && audiobooks_fetch "$d" && [[ "$(audiobooks_image)" != "$i1" ]] && CFG[AUDIOBOOKS_SOURCE]="$t/notabt.py" && ! audiobooks_fetch "$d" 2>/dev/null && CFG[AUDIOBOOKS_SOURCE]="$t/old.py" && ! audiobooks_fetch "$d" 2>/dev/null )'
+    st "audiobooks: new ref downloads again" '( set_default_config; DRY_RUN=0; d="$t/ab3"; mkdir -p "$d"; CFG[AUDIOBOOKS_REF]=aaa1111; DD_AUDIOBOOKS_URL="file://$t/abt.py" audiobooks_fetch "$d" && CFG[AUDIOBOOKS_REF]=bbb2222 && ! DD_AUDIOBOOKS_URL="file://$t/notabt.py" audiobooks_fetch "$d" 2>/dev/null && [[ "$(cat "$d/.source")" == ref:aaa1111 ]] )'
+    st "audiobooks: dockerfile"             '( d=$(audiobooks_dockerfile); [[ "$d" == *"FROM python:3.12-slim"* && "$d" == *"pip install --no-cache-dir mutagen certifi rapidfuzz PyYAML Pillow"* && "$d" == *"ABT_CONFIG_DIR=/config"* && "$d" == *"CMD [\"serve\"]"* ]] )'
     st "urls: every app, proxy + direct"   '( allcfg; CONFIG_LOADED=1; detect_network() { :; }; load_services() { :; }; CFG[APP_NETBOOT]=yes; STACKS_DIR="$t/u"; ss() { :; }; o=$(show_urls 2>&1); [[ "$o" == *"https://netboot.example.net/   (login)"* && "$o" == *"69/udp"*"netboot.xyz TFTP"* && "$o" == *"8080/tcp"*"netboot.xyz assets"* && "$o" == *"direct   http://192.168.0.190:8081/admin/"* ]] )'
     st "nginx: pihole card clicks pass"     '( allcfg; c=$(render_nginx); p=$(sed -n "/server_name pihole/,/^}/p" <<<"$c"); g=$(sed -n "/server_name grafana/,/^}/p" <<<"$c"); [[ "$c" == *"map \"\$request_method:\$http_sec_fetch_site\" \$dd_fetch_site"* && "$p" == *"Sec-Fetch-Site \$dd_fetch_site"* && "$g" != *Sec-Fetch-Site* ]] )'
     st "nginx: pihole / -> /admin/"         '( allcfg; c=$(render_nginx | sed -n "/server_name pihole/,/^}/p"); [[ "$c" == *"location = / { return 302 /admin/; }"* ]] )'
@@ -5304,7 +5525,7 @@ self_test() {
     st "meshcentral: agents port -> 443"    '( allcfg; [[ "$(render_app_meshcentral)" == *"\"3000:443\""* ]] )'
     st "gvm override drops host ports"      '( allcfg; c=$(render_app_gvm_override); [[ "$c" == *"ports: !reset []"* && "$c" == *gvm-web* ]] )'
     if (( have_yaml )); then
-        st "all app compose files are YAML" '( allcfg; CFG[APP_FILEBOT]=yes; CFG[FILEBOT_SMB_USER]=u; CFG[FILEBOT_MOUNTS]="volume1=//10.0.0.5/m;output=./o"; CFG[APP_NETBOOT]=yes; CFG[NETBOOT_SMB_USER]=u; CFG[NETBOOT_MOUNTS]="assets=//10.0.0.5/isos"; for a in pihole portainer monitoring guacamole meshcentral filebot netboot; do "render_app_$a" | python3 -c "import yaml,sys; d=yaml.safe_load(sys.stdin); assert d[\"networks\"][\"dd-proxy\"][\"external\"]" || exit 1; done; render_compose | python3 -c "import yaml,sys; yaml.safe_load(sys.stdin)" )'
+        st "all app compose files are YAML" '( allcfg; CFG[APP_FILEBOT]=yes; CFG[FILEBOT_SMB_USER]=u; CFG[FILEBOT_MOUNTS]="volume1=//10.0.0.5/m;output=./o"; CFG[APP_NETBOOT]=yes; CFG[NETBOOT_SMB_USER]=u; CFG[NETBOOT_MOUNTS]="assets=//10.0.0.5/isos"; CFG[APP_AUDIOBOOKS]=yes; CFG[AUDIOBOOKS_SMB_USER]=u; CFG[AUDIOBOOKS_MOUNTS]="library=//10.0.0.5/b;/library2=./x"; for a in pihole portainer monitoring guacamole meshcentral filebot netboot audiobooks; do "render_app_$a" | python3 -c "import yaml,sys; d=yaml.safe_load(sys.stdin); assert d[\"networks\"][\"dd-proxy\"][\"external\"]" || exit 1; done; render_compose | python3 -c "import yaml,sys; yaml.safe_load(sys.stdin)" )'
     fi
     if (( have_py )); then
         st "services.json valid, apps first" '( allcfg; SVC_GROUP=(Links); SVC_NAME=("A\"b"); SVC_URL=(http://x/); SVC_DESC=(d); render_services_json | python3 -c "import json,sys; d=json.load(sys.stdin); g=d[\"groups\"]; assert g[0][\"name\"]==\"Apps\" and len(g[0][\"items\"])==6 and g[0][\"items\"][2][\"alt\"]==\"http://192.168.0.190:3030/\" and g[1][\"items\"][0][\"name\"]==\"A\\\"b\"" )'
@@ -5496,6 +5717,8 @@ Actions (default: interactive menu)
   --filebot-add-share 'AS=//server/share[/sub]'   Add one SMB share without the menu (AS: volume1, /volume2, ...)
   --netboot-shares           netboot.xyz: assets folders and SMB shares, SMB login, test-mount
   --netboot-add-share 'assets=//server/share[/sub]'   Add one netboot.xyz SMB share without the menu
+  --audiobooks-shares        Audiobooks: library folders and SMB shares, SMB login, test-mount
+  --audiobooks-add-share 'library=//server/share[/sub]'   Add one Audiobooks SMB share without the menu (/library2, ...)
   --add-site 'N|URL|T|D'     Put a web UI on another machine behind the proxy: name | https://host[:port]/ | title | description
   --urls (or --ports)        Every address (proxy name and direct link) and every published port, with what is listening
   --change-ip NEW_IP         Point every name, link and Pi-hole record at a new host address, then apply
@@ -5568,6 +5791,8 @@ main() {
             --filebot-add-share) action=fbaddshare; arg=${2:-}; shift ;;
             --netboot-shares)  action=nbshares ;;
             --netboot-add-share) action=nbaddshare; arg=${2:-}; shift ;;
+            --audiobooks-shares)  action=abshares ;;
+            --audiobooks-add-share) action=abaddshare; arg=${2:-}; shift ;;
             --show-secret)     action=showsecret; arg=${2:-}; shift ;;
             --set-secret)      action=setsecret; arg=${2:-}; shift ;;
             --cert-push-setup) action=certpush; [[ -n "${2:-}" && "${2:-}" != --* ]] && { arg=$2; shift; } ;;
@@ -5642,6 +5867,8 @@ main() {
         fbaddshare)  filebot_add_share_cli "$arg" ;;
         nbshares)    shares_cli netboot ;;
         nbaddshare)  add_share_cli netboot "$arg" ;;
+        abshares)    shares_cli audiobooks ;;
+        abaddshare)  add_share_cli audiobooks "$arg" ;;
         showsecret)  ensure_config; show_secret "$arg" ;;
         setsecret)
             ensure_config
