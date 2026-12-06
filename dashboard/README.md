@@ -13,6 +13,7 @@ with a landing page, keeps them updated, and moves them from an old host to a ne
 | **Greenbone / OpenVAS** *(optional, off)* | Vulnerability scanning, using Greenbone's own compose file |
 | **FileBot** *(optional, off)* | Media renamer, using the official [rednoah/filebot](https://github.com/filebot/filebot-docker) image: the FileBot desktop in your browser, behind a login. Media can be on SMB shares |
 | **netboot.xyz** *(optional, off)* | PXE network boot menus, using the official `ghcr.io/netbootxyz/netbootxyz` image, with a web UI (optionally behind a login). Its ISOs and assets can be on SMB shares |
+| **Audiobooks** *(optional, off)* | [audiobook-tagger](../audiobook-tagger/)'s web UI: tag an audiobook library from Audible, review uncertain matches, organize, roll back. The image is built on this host from a pinned commit. Libraries can be on SMB shares |
 
 Every app gets its own name, such as `https://grafana.example.net`, with one certificate (a wildcard or
 self-signed). Its original port can stay published as a fallback.
@@ -34,7 +35,7 @@ With `none`:
 - External sites are skipped.
 - Apply warns about any app that has no direct port. Guacamole has `GUACAMOLE_HTTP_PORT` for this.
 
-> Version: see `SCRIPT_VERSION` in the script. History: [CHANGELOG.md](CHANGELOG.md).
+> Version: see `SCRIPT_VERSION` in the script. History: [CHANGELOG.md](CHANGELOG.md). New here? [QUICKSTART.md](QUICKSTART.md).
 
 ---
 
@@ -66,7 +67,7 @@ With `none`:
 | OS | Debian 12/13 or Ubuntu 22.04/24.04 (amd64 / arm64) with systemd |
 | Access | root. The script re-runs itself through `sudo` |
 | Docker | Installed for you if missing (Docker CE + compose plugin from download.docker.com) |
-| Network | The image registries (docker.io, ghcr.io, and registry.community.greenbone.net for GVM), plus github.com for first-run defaults |
+| Network | The image registries (docker.io, ghcr.io, and registry.community.greenbone.net for GVM), plus github.com for first-run defaults. Audiobooks also needs raw.githubusercontent.com and pypi.org (its image is built here) |
 | Ports | 80/443 for the proxy, 53 for Pi-hole, and each app's fallback port if you keep it |
 | Terminal | UTF-8, for Docker's in-place progress bars (PuTTY: **Window → Translation → Remote character set: UTF-8**). The script checks the terminal; if it isn't UTF-8, Docker progress is shown as plain lines instead of a mess of `â£¿` characters. `DD_TERM_PROBE=0` skips the check, e.g. when driving the menu from a script |
 
@@ -266,6 +267,7 @@ Wildcard certificates (`custom`, `fetch`, `push`) don't contain the IP, so they 
 | K | `--secrets`, `--show-secret NAME`, `--set-secret NAME` | View or change stored passwords (see **Secrets**) |
 | Apps → N | `--netboot-shares`, `--netboot-add-share 'assets=//server/share'` | netboot.xyz assets folders and SMB shares |
 | Apps → F | `--filebot-shares`, `--filebot-add-share 'AS=//server/share'` | FileBot's SMB shares and folders, SMB login, test mount |
+| Apps → B | `--audiobooks-shares`, `--audiobooks-add-share 'library=//server/share'` | Audiobooks libraries: SMB shares and folders, SMB login, test mount |
 | Apps → C → W | `--add-site 'N\|URL\|T\|D'` | Put a web UI on another machine behind the proxy (see **Sites on other machines**) |
 | R | `--urls` (or `--ports`) | Every address (proxy name and direct link, login noted) and every published port, including netboot.xyz's TFTP and assets ports, each marked listening / not listening |
 | P | `--change-ip NEW_IP` | Point names, links and Pi-hole records at a new host address, then apply |
@@ -412,6 +414,47 @@ local in `/opt/stacks/netboot/config`.
 In OPNsense that's **Services → ISC DHCPv4 → [LAN] → Network booting**. To serve local ISOs, set `live_endpoint` to
 `http://<host>:8080` in the web UI.
 
+### Audiobooks
+
+The web UI of [audiobook-tagger](../audiobook-tagger/) (`audiobook-tagger.py serve`): scan a library, preview, write
+tags from Audible, work through a **review queue** of books it isn't sure about, organize/rename, and roll back any
+run. Turn it on in **Apps → T**; it asks for the settings below and for its libraries.
+
+- **Address:** `https://audiobooks.<domain>`. One password, generated into the vault on the first apply
+  (`--show-secret AUDIOBOOKS_WEB_PASSWORD`). Without a domain or without the proxy it gets the direct port
+  `8585` (or `AUDIOBOOKS_WEB_PORT`).
+- **Libraries:** **Apps → B** (or `--audiobooks-shares`; `--audiobooks-add-share 'library=//server/share'` without
+  the menu) works exactly like FileBot's shares, with its own SMB login (`AUDIOBOOKS_SMB_*`, password
+  `AUDIOBOOKS_SMB_PASSWORD`). The first share is `/library`; more go to `/library2`, `/library3`, ... Each one is a
+  separate library in the web UI (passed as `ABT_LIBRARY_ROOTS`). Shares are managed here, not in the web UI. The
+  default is `library=./library`, a folder in `/opt/stacks/audiobooks`.
+- **State:** settings, backups (what rollback restores from), logs, reports and the review queue all live in
+  `/opt/stacks/audiobooks/config` (`ABT_CONFIG_DIR=/config`). Export/import carries that folder.
+- **Runs as** `AUDIOBOOKS_UID`/`AUDIOBOOKS_GID` (default 1000), the same IDs the SMB mounts give their files. No root,
+  no `SYS_ADMIN`: Docker mounts the shares, the container never mounts anything.
+- **Creation times:** tag writes keep each file's modified and access times, but a file's *creation* time can only
+  be restored on Windows. From this Linux container, a rewritten file on an SMB share gets a new creation time. The
+  web UI says so too.
+
+**The image is built here.** There is no published image: apply downloads `audiobook-tagger.py` from
+`netgeek1/scripts` at a pinned commit and builds `python:3.12-slim` + mutagen, certifi, rapidfuzz, PyYAML and
+Pillow around it. The image tag is a hash of the Dockerfile and the script, so:
+
+- a new pin (`AUDIOBOOKS_REF`) or a changed local copy builds a new image on the next apply, and the old one is
+  removed;
+- an unchanged one is reused;
+- `--update-all` rebuilds it with a fresh `python:3.12-slim`, and picks up a changed pin.
+
+| Setting | Default | What it does |
+|---|---|---|
+| `AUDIOBOOKS_REF` | empty | Commit (or tag) of `netgeek1/scripts` to build from; empty = the one built into the script (`AUDIOBOOKS_REF_DEFAULT`) |
+| `AUDIOBOOKS_SOURCE` | empty | Build from a local `audiobook-tagger.py` instead (absolute path). It must be 2.0.0 or later (it needs `serve`) |
+| `AUDIOBOOKS_SUBDOMAIN` | `audiobooks` | Proxy name |
+| `AUDIOBOOKS_WEB_PORT` | empty | Direct port on the host. Needed without a proxy name; then it defaults to `8585` |
+| `AUDIOBOOKS_MOUNTS` | `library=./library` | Libraries: `NAME=SOURCE;...` like `FILEBOT_MOUNTS` (`library` or an absolute path such as `/library2`) |
+| `AUDIOBOOKS_UID`, `AUDIOBOOKS_GID` | `1000`, `1000` | Runs as, and owns files on SMB mounts as |
+| `AUDIOBOOKS_EXTRA_ENV` | empty | Extra settings `K=V;K=V`, e.g. `ABT_HOST=0.0.0.0` |
+
 **One app can't hold up the rest.** Each app is started on its own. If one fails, such as FileBot with its NAS
 down, apply reports it and carries on with the other apps, custom apps and the proxy. It ends with a list of what
 didn't start, and exits non-zero.
@@ -553,7 +596,7 @@ value shows OK, HIGH or CRITICAL against thresholds you set in **Settings → He
 `sudo docker-dashboard --update-all` (menu 6) runs in three passes:
 
 1. **Managed apps and the dashboard:** `pull` + `up` with secrets from the vault. Guacamole's schema is checked
-   before it starts.
+   before it starts. Audiobooks, which is built here, is rebuilt with a fresh base image instead of pulled.
 2. **Other compose projects:** `pull` + `up` from their own folder. Projects that need an installer's secrets are
    skipped with a hint, or handed to that installer as a **delegate**, e.g.
    `mediastack=/usr/local/sbin/mediastack-installer --apply --yes`. MediaStack is detected automatically.
@@ -586,6 +629,8 @@ present) or with openssl and a root-only key file. This is the same scheme as `m
 | `FILEBOT_WEB_PASSWORD` | FileBot web login | Applies on the next apply |
 | `NETBOOT_WEB_PASSWORD` | netboot.xyz web login at the proxy (`proxy-auth`) | Applies on the next apply |
 | `NETBOOT_SMB_PASSWORD` | netboot.xyz's SMB shares (entered, never generated) | Applies on the next apply; the share mounts are recreated |
+| `AUDIOBOOKS_WEB_PASSWORD` | Audiobooks web login | Applies on the next apply |
+| `AUDIOBOOKS_SMB_PASSWORD` | Audiobooks' SMB shares (entered, never generated) | Applies on the next apply; the share mounts are recreated |
 | `FILEBOT_SMB_PASSWORD` | FileBot's SMB shares (entered, never generated) | Applies on the next apply; the share mounts are recreated |
 
 **Viewing a password:**
@@ -679,6 +724,7 @@ All settings live in `/etc/docker-dashboard/dashboard.conf` (0600). Use the menu
 | `DASH_MODE` | `full`. `full`, `proxy` (no landing page) or `none` (no nginx) |
 | `GUACAMOLE_HTTP_PORT` | empty. Direct HTTP port for Guacamole, e.g. without the proxy |
 | `APP_NETBOOT`, `NETBOOT_*` | See **netboot.xyz** |
+| `APP_AUDIOBOOKS`, `AUDIOBOOKS_*` | See **Audiobooks** |
 | `FILEBOT_MOUNTS` | `volume1=./media`. FileBot folders: `NAME=SOURCE;...` (see **FileBot**) |
 | `FILEBOT_SMB_USER`, `FILEBOT_SMB_DOMAIN`, `FILEBOT_SMB_VERS`, `FILEBOT_SMB_OPTS` | SMB login and mount options (password: vault `FILEBOT_SMB_PASSWORD`) |
 | `FILEBOT_WEB_USER`, `FILEBOT_UID`, `FILEBOT_GID`, `FILEBOT_EXTRA_ENV` | `admin`, `1000`, `1000`, empty. The web user isn't used by `xpra` |
@@ -719,7 +765,7 @@ never touched.
 ## Testing
 
 ```bash
-./docker-dashboard.sh --self-test      # 128 checks, no root or Docker needed
+./docker-dashboard.sh --self-test      # 139 checks, no root or Docker needed
 ```
 
 The self-test covers the compose file and nginx config of every app (YAML-validated), the page JSON, endpoint
