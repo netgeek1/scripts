@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-audiobook-tagger 1.49.0
+audiobook-tagger 2.0.0
 
 Scan, identify, tag, verify and report on an audiobook library, writing
-Plex- / Audiobookshelf-friendly tags across MP3, M4B/M4A, FLAC and OGG.
+Plex- / Audiobookshelf-friendly tags across MP3, M4B/M4A/MP4, FLAC and OGG.
 
 Every write is snapshotted first, so `rollback` can restore the previous
 state of the fields this tool manages.
@@ -12,7 +12,7 @@ state of the fields this tool manages.
 Required:  mutagen
 Optional:  PyYAML (yaml config), rapidfuzz (better matching), Pillow (cover resize)
 
-Author: netgeek1 / domain.com
+Author: netgeek1 & Claude (Anthropic)
 License: MIT (see LICENSE)
 Changelog: CHANGELOG.md
 """
@@ -40,9 +40,9 @@ import urllib.request
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
-__version__ = "1.49.0"
+__version__ = "2.0.0"
 PROGRAM = "audiobook-tagger"
 
 # --------------------------------------------------------------------------
@@ -106,7 +106,39 @@ def app_dir() -> Path:
         return Path(sys.executable).resolve().parent
     return Path(__file__).resolve().parent
 
+
+
+CONFIG_DIR_ENV = "ABT_CONFIG_DIR"
+
+
+def config_home() -> Optional[Path]:
+    """ABT_CONFIG_DIR, when set: the one place for config and run state.
+
+    In a container the script lives inside the image, so app_dir() is not a
+    place to keep anything. With ABT_CONFIG_DIR set, the config file, logs,
+    backups, reports and the web review queue all live under that directory.
+    """
+    value = os.environ.get(CONFIG_DIR_ENV, "").strip()
+    return Path(value).expanduser() if value else None
+
+
+def resolve_state_dirs(cfg: Dict[str, Any]) -> Dict[str, Any]:
+    """Relative log/backup/report dirs go under ABT_CONFIG_DIR when it is set."""
+    home = config_home()
+    if home is not None:
+        for key in ("log_dir", "backup_dir", "report_dir"):
+            value = str(cfg.get(key) or "")
+            if value and not Path(value).expanduser().is_absolute():
+                cfg[key] = str(home / value)
+    return cfg
+
 log = logging.getLogger(PROGRAM)
+
+# Hooks for the web UI (serve). The CLI leaves all of them at their defaults.
+EXTRA_LOG_HANDLERS: List[logging.Handler] = []   # re-attached by setup_logging
+ONLY_BOOKS: Optional[set] = None    # book_key()s; main() keeps only these books
+WEB_CHOOSER: Optional[Callable[..., Optional[str]]] = None   # -> Options.chooser
+LAST_RUN: Dict[str, Any] = {}       # rows + summary of the last main() run
 
 _SSL_CTX: Dict[str, Any] = {}
 _SSL_LOCK = threading.Lock()
@@ -261,8 +293,14 @@ def load_config(path: Optional[str]) -> Dict[str, Any]:
     cfg = dict(DEFAULT_CONFIG)
     if not path:
         here = app_dir()
+        home = config_home()
         for candidate in ("audiobook-tagger.yaml", "audiobook-tagger.yml",
                           "audiobook-tagger.json"):
+            if home is not None:                   # ABT_CONFIG_DIR: only there
+                if (home / candidate).is_file():
+                    path = str(home / candidate)
+                    break
+                continue
             if Path(candidate).is_file():          # working directory first
                 path = candidate
                 break
@@ -270,7 +308,7 @@ def load_config(path: Optional[str]) -> Dict[str, Any]:
                 path = str(here / candidate)
                 break
     if not path:
-        return cfg
+        return resolve_state_dirs(cfg)
     p = Path(path)
     if not p.is_file():
         raise SystemExit(f"config file not found: {p}")
@@ -286,7 +324,7 @@ def load_config(path: Optional[str]) -> Dict[str, Any]:
         log.warning("unknown config key ignored: %s", k)
     cfg.update({k: v for k, v in data.items() if k in cfg})
     CONFIG_SOURCE = str(p.resolve())
-    return cfg
+    return resolve_state_dirs(cfg)
 
 
 CONFIG_TEMPLATE = """\
@@ -465,8 +503,9 @@ def render_config(cfg: Dict[str, Any]) -> str:
 
 
 def default_config_path() -> Path:
-    """Next to the script, so it is found regardless of working directory."""
-    return app_dir() / "audiobook-tagger.yaml"
+    """Next to the script (found regardless of working directory), or in
+    ABT_CONFIG_DIR when that is set."""
+    return (config_home() or app_dir()) / "audiobook-tagger.yaml"
 
 
 def save_config(cfg: Dict[str, Any], path: Optional[Path] = None) -> Optional[Path]:
@@ -518,6 +557,8 @@ def setup_logging(cfg: Dict[str, Any], verbose: bool, quiet: bool) -> None:
         log.addHandler(fh)
     except OSError as exc:
         log.warning("file logging disabled: %s", exc)
+    for extra in EXTRA_LOG_HANDLERS:       # the web UI's job-log capture
+        log.addHandler(extra)
 
 
 # ==========================================================================
@@ -974,6 +1015,16 @@ class Book:
         return f"{norm_key(self.final.author or '')}|{norm_key(self.final.title or self.name)}"
 
 
+def book_key(book: "Book") -> str:
+    """Stable id for one book across runs: its first file's full path. Split
+    books sharing a folder each have their own first file."""
+    first = sorted(book.files, key=natural_key)[0]
+    try:
+        return str(first.resolve())
+    except OSError:
+        return str(first)
+
+
 # ==========================================================================
 # scanner
 # ==========================================================================
@@ -1334,6 +1385,15 @@ class TagError(RuntimeError):
     pass
 
 
+# Only Windows can set a file's creation time (SetFileTime). Elsewhere -
+# including Linux writing to an SMB share - the server stamps a new creation
+# time when a tag write rewrites the file; modified/access times are still kept.
+CREATION_TIME_SUPPORTED = os.name == "nt"
+CREATION_TIME_NOTE = (
+    "Modified and access times are restored after every tag write. The file "
+    "creation time can only be restored on Windows; on Linux (including SMB/CIFS "
+    "shares) a rewritten file gets a new creation time.")
+
 # Windows FILETIME: 100-nanosecond intervals since 1601-01-01
 _FILETIME_EPOCH_DIFF = 116444736000000000
 
@@ -1459,7 +1519,7 @@ def read_tags(path: Path) -> Meta:
 def _demojibake(text: str) -> str:
     """Repair the two common tag corruptions, and flag the unrecoverable one.
 
-    - 'MÃ©ridien'  : UTF-8 bytes wrongly decoded as latin-1. Reversible.
+    - 'M\u00c3\u00a9ridien'  : UTF-8 bytes wrongly decoded as latin-1. Reversible.
     - 'M\ufffd\ufffdridien' : the accented byte was replaced with U+FFFD before we
       ever saw it - the original character is GONE. We strip the replacement
       chars so the rest of the word is usable as a search hint.
@@ -1470,11 +1530,11 @@ def _demojibake(text: str) -> str:
         # unrecoverable; drop the replacement markers, leave the rest
         return re.sub(r"\ufffd+", "", text).strip()
     # reversible mojibake: re-encode as latin-1, decode as utf-8
-    if re.search(r"[ÃÂ][\x80-\xbf\u0080-\u00bf\xa0-\xff]", text):
+    if re.search(r"[\u00c3\u00c2][\x80-\xbf\u0080-\u00bf\xa0-\xff]", text):
         try:
             fixed = text.encode("latin-1").decode("utf-8")
             # only accept if it reduced the odd-character run
-            if fixed and sum(c in "ÃÂ" for c in fixed) < sum(c in "ÃÂ" for c in text):
+            if fixed and sum(c in "\u00c3\u00c2" for c in fixed) < sum(c in "\u00c3\u00c2" for c in text):
                 return fixed
         except (UnicodeEncodeError, UnicodeDecodeError):
             pass
@@ -3458,6 +3518,10 @@ class Options:
     manual: bool = False
     non_interactive: bool = False
     ask_below: float = 100.0
+    # Replaces the interactive prompt (the web UI). Same contract as
+    # prompt_for_asin - an ASIN, "SKIP" or None (accept best) - plus "DEFER":
+    # write nothing, mark the book 'review' and leave it for the operator.
+    chooser: Optional[Callable[..., Optional[str]]] = None
 
 
 def resolve_metadata(book: Book, cfg: Dict[str, Any], providers: Dict[str, Provider],
@@ -3629,31 +3693,39 @@ def apply_output_mapping(final: Meta, cfg: Dict[str, Any], opts: "Options") -> N
         final.comment = None
 
 
-def prompt_for_asin(book: Book, final: Meta, audible: Optional["AudibleProvider"],
-                    hint: Meta) -> Optional[str]:
-    """Ask the operator to confirm or supply an ASIN."""
+def prompt_header(book: Book) -> Tuple[str, str]:
+    """(header, explanation) for a book that needs the operator - shared by the
+    text prompt and the web review queue so both say the same thing."""
     score = book.match_score
+    reason = ""
     if book.match_ambiguous:
         header = ("MULTIPLE MATCHES" +
                   (f"  (top {score:.0f}%)" if score is not None else ""))
+        reason = ("Several candidates scored the same - pick the right edition "
+                  "(watch for 'Dramatized Adaptation' vs the regular edition).")
     elif book.confirm_always:
         header = ("CONFIRM BOOK" +
                   (f"  ({score:.0f}%)" if score is not None else ""))
+        reason = ("Multiple books share this folder - confirm THIS file's match "
+                  "(see the file name below); tags here may be shared or wrong.")
     elif score is None:
         header = "NO MATCH"
     elif score >= 99.5:
         header = f"CONFIRM MATCH  ({score:.0f}%)"
     else:
         header = f"UNCERTAIN MATCH  ({score:.1f}%)"
+    return header, reason
+
+
+def prompt_for_asin(book: Book, final: Meta, audible: Optional["AudibleProvider"],
+                    hint: Meta) -> Optional[str]:
+    """Ask the operator to confirm or supply an ASIN."""
+    header, reason = prompt_header(book)
     print("")
     print("-" * 72)
     print(f"  {header}")
-    if book.match_ambiguous:
-        print("  Several candidates scored the same - pick the right edition "
-              "(watch for 'Dramatized Adaptation' vs the regular edition).")
-    elif book.confirm_always:
-        print("  Multiple books share this folder - confirm THIS file's match "
-              "(see the file name below); tags here may be shared or wrong.")
+    if reason:
+        print(f"  {reason}")
     print(f"  folder : {book.path}")
     # List the files this book will tag, so split books in a shared folder are
     # distinguishable (which of '6 Fugitive' / '7 System Collapse' is this?).
@@ -3743,15 +3815,23 @@ def tag_book(book: Book, cfg: Dict[str, Any], providers: Dict[str, Provider],
         needs_prompt = opts.manual or book.match_ambiguous or book.confirm_always or (
             not certain and (book.match_score is None
                              or book.match_score < opts.ask_below))
-        if book.match_ambiguous and (opts.non_interactive or not opts.ask_asin):
+        if book.match_ambiguous and opts.chooser is None and (
+                opts.non_interactive or not opts.ask_asin):
             # cannot ask: record it so the run summary and report flag it rather
             # than silently committing a coin-flip pick
             book.notes.append("multiple equally-scored matches - review edition "
                               "(auto-picked the first)")
-        if opts.ask_asin and needs_prompt and not opts.non_interactive:
+        if needs_prompt and (opts.chooser is not None
+                             or (opts.ask_asin and not opts.non_interactive)):
             audible = providers.get("audible")
-            chosen = prompt_for_asin(book, book.final, audible if isinstance(
+            ask = opts.chooser or prompt_for_asin
+            chosen = ask(book, book.final, audible if isinstance(
                 audible, AudibleProvider) else None, book.hint or Meta())
+            if chosen == "DEFER":
+                book.status = "review"
+                book.notes.append("waiting in the review queue")
+                log.info("%s: needs review - nothing written", book.path.name)
+                return book
             if chosen == "SKIP":
                 book.status = "skipped"
                 book.notes.append("skipped by operator")
@@ -3835,11 +3915,18 @@ class Interrupted(RuntimeError):
         self.done = list(done)
 
 
+# Set by the web UI's Cancel button. run_parallel treats it exactly like
+# Ctrl-C (Interrupted -> snapshot flushed, rollback-able); the CLI never sets it.
+CANCEL = threading.Event()
+
+
 def run_parallel(books: Sequence[Book], fn, workers: int) -> List[Book]:
     out: List[Book] = []
     if workers <= 1:
         try:
             for b in books:
+                if CANCEL.is_set():
+                    raise KeyboardInterrupt
                 out.append(fn(b))
         except KeyboardInterrupt:
             raise Interrupted(out)
@@ -3850,12 +3937,21 @@ def run_parallel(books: Sequence[Book], fn, workers: int) -> List[Book]:
     try:
         for fut in as_completed(futures):
             book = futures[fut]
+            if fut.cancelled():
+                continue
             try:
                 out.append(fut.result())
             except Exception as exc:  # noqa: BLE001
                 book.status = "failed"
                 book.error = str(exc)
                 out.append(book)
+            if CANCEL.is_set():
+                # stop queued books; books already running finish (their
+                # originals are in the snapshot) and are drained above
+                for other in futures:
+                    other.cancel()
+        if CANCEL.is_set():
+            raise KeyboardInterrupt
     except KeyboardInterrupt:
         for fut in futures:
             fut.cancel()
@@ -3977,12 +4073,14 @@ def _organize_base(scan_root: Path, books: Sequence[Book],
 
 def _resolve_conflict(kind: str, clean_count: int,
                       conflicts: List[Tuple[str, List[str]]],
-                      dry_run: bool, non_interactive: bool) -> str:
+                      dry_run: bool, non_interactive: bool,
+                      on_conflict: str = "ask") -> str:
     """Show the conflict, then decide how to proceed.
 
     Returns 'clean' (do the non-conflicting ones) or 'abort' (do nothing).
     Only reached on real runs; dry runs print a full preview and never prompt.
-    Non-interactive runs abort for safety.
+    Non-interactive runs abort for safety unless on_conflict says 'clean'
+    (the web UI asks first, then passes its answer here).
     """
     log.warning("%s: %d destination(s) would receive more than one item:", kind,
                 len(conflicts))
@@ -3993,6 +4091,9 @@ def _resolve_conflict(kind: str, clean_count: int,
     log.warning("%d %s have NO conflict and can proceed.", clean_count,
                 "book(s)" if kind.startswith("organize") else "file(s)")
 
+    if on_conflict in ("clean", "abort"):
+        log.warning("%s: --on-conflict %s", kind, on_conflict)
+        return on_conflict
     if non_interactive:
         log.warning("%s: conflicts present and running non-interactively - "
                     "nothing moved. Re-run without -y to choose, or fix the "
@@ -4015,7 +4116,8 @@ def _resolve_conflict(kind: str, clean_count: int,
 
 
 def do_organize(books: Sequence[Book], root: Path, cfg: Dict[str, Any],
-                dry_run: bool, non_interactive: bool = False) -> int:
+                dry_run: bool, non_interactive: bool = False,
+                on_conflict: str = "ask") -> int:
     scan_root = root.resolve()
     base = _organize_base(scan_root, books, cfg)
 
@@ -4121,7 +4223,7 @@ def do_organize(books: Sequence[Book], root: Path, cfg: Dict[str, Any],
     if clash_keys:
         conflicts = [(d, dests[d]) for d in sorted(clash_keys)]
         decision = _resolve_conflict("organize", len(clean_plan), conflicts,
-                                     dry_run, non_interactive)
+                                     dry_run, non_interactive, on_conflict)
         if decision == "abort":
             log.warning("organize: nothing moved.")
             return 0
@@ -4184,7 +4286,7 @@ def do_organize(books: Sequence[Book], root: Path, cfg: Dict[str, Any],
 
 
 def do_rename(books: Sequence[Book], cfg: Dict[str, Any], dry_run: bool,
-              non_interactive: bool = False) -> int:
+              non_interactive: bool = False, on_conflict: str = "ask") -> int:
     renamed = 0
     skipped = 0
 
@@ -4246,7 +4348,7 @@ def do_rename(books: Sequence[Book], cfg: Dict[str, Any], dry_run: bool,
     if clash_keys:
         conflicts = [(t, [s.name for s in targets[t]]) for t in sorted(clash_keys)]
         decision = _resolve_conflict("rename", len(clean_plan), conflicts,
-                                     dry_run, non_interactive)
+                                     dry_run, non_interactive, on_conflict)
         if decision == "abort":
             log.warning("rename: nothing renamed. Run 'inspect' on that folder, "
                         "or move those books into their own subfolders first.")
@@ -4292,6 +4394,7 @@ def build_summary(books: Sequence[Book], dupes: Sequence[Sequence[Book]]) -> Dic
         "books_failed": sum(1 for b in books if b.status == "failed"),
         "books_unknown": sum(1 for b in books if b.status == "unknown"),
         "books_issues": sum(1 for b in books if b.status == "issues"),
+        "books_review": sum(1 for b in books if b.status == "review"),
         "books_with_issues": sum(1 for b in books if b.issues),
         "books_with_notes": sum(1 for b in books if b.notes),
         "books_below_100_match": sum(1 for b in books
@@ -4690,43 +4793,49 @@ _BUILD_SH_B64 = (
     "aG9sZSwgY292ZXJlZCBieSB0aGUgR1BMLiBTaGlwcGluZyB0aGUgLnB5IHdpdGggZGVwcyBpbnN0"
     "YWxsZWQgc2VwYXJhdGVseQojICAgICBrZWVwcyB0aGVtIGluZGVwZW5kZW50IHdvcmtzLiBGaW5l"
     "IGZvciBwZXJzb25hbCB1c2UgZWl0aGVyIHdheS4KCnNldCAtZXVvIHBpcGVmYWlsCmNkICIkKGRp"
-    "cm5hbWUgIiQwIikiCgpTQ1JJUFQ9IiR7U0NSSVBUOi1hdWRpb2Jvb2tfdGFnZ2VyLnB5fSIKTkFN"
+    "cm5hbWUgIiQwIikiCgpTQ1JJUFQ9IiR7U0NSSVBUOi1hdWRpb2Jvb2stdGFnZ2VyLnB5fSIKTkFN"
     "RT0iJHtOQU1FOi1hdWRpb2Jvb2stdGFnZ2VyfSIKVkVOVj0iJHtWRU5WOi0uYnVpbGQtdmVudn0i"
     "CgojIC0tLS0gb3B0aW9ucyAtLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0t"
     "LS0tLS0tLS0tLS0tLS0tLS0tLS0tCkNMRUFOPTAKZm9yIGFyZyBpbiAiJEAiOyBkbwogICAgY2Fz"
     "ZSAiJGFyZyIgaW4KICAgICAgICAtLWNsZWFuKSBDTEVBTj0xIDs7CiAgICAgICAgKikgZWNobyAi"
-    "dW5rbm93biBvcHRpb246ICRhcmciID4mMjsgZXhpdCAyIDs7CiAgICBlc2FjCmRvbmUKCmlmIFtb"
-    "ICEgLWYgIiRTQ1JJUFQiIF1dOyB0aGVuCiAgICBlY2hvICJlcnJvcjogc291cmNlIHNjcmlwdCAn"
-    "JFNDUklQVCcgbm90IGZvdW5kIG5leHQgdG8gdGhpcyBidWlsZCBzY3JpcHQuIiA+JjIKICAgIGV4"
-    "aXQgMQpmaQoKIyAtLS0tIGZpbmQgcHl0aG9uIC0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0t"
-    "LS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLQpQWT0iIgpmb3IgYyBpbiBweXRob24zIHB5dGhv"
-    "bjsgZG8KICAgIGlmIGNvbW1hbmQgLXYgIiRjIiA+L2Rldi9udWxsIDI+JjE7IHRoZW4gUFk9IiRj"
-    "IjsgYnJlYWs7IGZpCmRvbmUKaWYgW1sgLXogIiRQWSIgXV07IHRoZW4KICAgIGVjaG8gImVycm9y"
-    "OiBubyBweXRob24zIGZvdW5kLiBJbnN0YWxsIFB5dGhvbiAzLjkrIGFuZCByZS1ydW4uIiA+JjIK"
-    "ICAgIGV4aXQgMQpmaQplY2hvICJVc2luZyBQeXRob246ICQoIiRQWSIgLS12ZXJzaW9uIDI+JjEp"
-    "IgoKaWYgW1sgIiRDTEVBTiIgPT0gIjEiIF1dOyB0aGVuCiAgICBlY2hvICJDbGVhbmluZyBidWls"
-    "ZC8gZGlzdC8gKi5zcGVjIC4uLiIKICAgIHJtIC1yZiBidWlsZCBkaXN0IC4vKi5zcGVjCmZpCgoj"
-    "IC0tLS0gaXNvbGF0ZWQgYnVpbGQgdmVudiAtLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0t"
-    "LS0tLS0tLS0tLS0tLS0tLS0tCmlmIFtbICEgLWQgIiRWRU5WIiBdXTsgdGhlbgogICAgZWNobyAi"
-    "Q3JlYXRpbmcgYnVpbGQgdmVudiBpbiAkVkVOViAuLi4iCiAgICAiJFBZIiAtbSB2ZW52ICIkVkVO"
-    "ViIKZmkKVkVOVl9QWT0iJFZFTlYvYmluL3B5dGhvbiIKCmVjaG8gIkluc3RhbGxpbmcgYnVpbGQg"
-    "ZGVwZW5kZW5jaWVzIC4uLiIKIiRWRU5WX1BZIiAtbSBwaXAgaW5zdGFsbCAtLXVwZ3JhZGUgcGlw"
-    "ID4vZGV2L251bGwKIyBtdXRhZ2VuIGlzIHRoZSBvbmx5IGhhcmQgZGVwZW5kZW5jeTsgdGhlIHJl"
-    "c3QgbGlnaHQgdXAgb3B0aW9uYWwgZmVhdHVyZXMuCiIkVkVOVl9QWSIgLW0gcGlwIGluc3RhbGwg"
-    "bXV0YWdlbiByYXBpZGZ1enogUGlsbG93IFB5WUFNTCBjZXJ0aWZpIHB5aW5zdGFsbGVyCgojIC0t"
-    "LS0gYnVpbGQgLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0t"
-    "LS0tLS0tLS0tLS0tLS0tCklDT05fQVJHUz0oKQojIFB5SW5zdGFsbGVyIG9uIExpbnV4IGlnbm9y"
-    "ZXMgLS1pY29uIGZvciBFTEYgYmluYXJpZXM7IGxlZnQgb3V0IGJ5IGRlc2lnbi4KCmVjaG8gIlJ1"
-    "bm5pbmcgUHlJbnN0YWxsZXIgLi4uIgoiJFZFTlZfUFkiIC1tIFB5SW5zdGFsbGVyIFwKICAgIC0t"
-    "b25lZmlsZSBcCiAgICAtLWNvbnNvbGUgXAogICAgLS1uYW1lICIkTkFNRSIgXAogICAgLS1jb2xs"
-    "ZWN0LXN1Ym1vZHVsZXMgbXV0YWdlbiBcCiAgICAtLWNvbGxlY3QtZGF0YSBjZXJ0aWZpIFwKICAg"
-    "IC0tbm9jb25maXJtIFwKICAgICIke0lDT05fQVJHU1tAXX0iIFwKICAgICIkU0NSSVBUIgoKT1VU"
-    "PSJkaXN0LyROQU1FIgppZiBbWyAtZiAiJE9VVCIgXV07IHRoZW4KICAgIFNJWkU9IiQoZHUgLWgg"
-    "IiRPVVQiIHwgY3V0IC1mMSkiCiAgICBlY2hvICIiCiAgICBlY2hvICJCdWlsdDogJE9VVCAgKCRT"
-    "SVpFKSIKICAgIGVjaG8gIlRlc3QgaXQ6ICAkT1VUIC0tdmVyc2lvbiIKICAgIGVjaG8gIiIKICAg"
-    "IGVjaG8gIkNvcHkgdGhhdCBzaW5nbGUgZmlsZSB0byBhbnkgc2FtZS1PUy9hcmNoIG1hY2hpbmUg"
-    "LSBubyBQeXRob24gbmVlZGVkLiIKZWxzZQogICAgZWNobyAiZXJyb3I6IGJ1aWxkIGZpbmlzaGVk"
-    "IGJ1dCAnJE9VVCcgd2FzIG5vdCBmb3VuZC4iID4mMgogICAgZXhpdCAxCmZpCg=="
+    "dW5rbm93biBvcHRpb246ICRhcmciID4mMjsgZXhpdCAyIDs7CiAgICBlc2FjCmRvbmUKCiMgQmVm"
+    "b3JlIDIuMC4wIHRoZSBzY3JpcHQgd2FzIHNhdmVkIGFzIGF1ZGlvYm9va190YWdnZXIucHkgLSBz"
+    "dGlsbCBhY2NlcHQgdGhhdC4KaWYgW1sgISAtZiAiJFNDUklQVCIgJiYgIiRTQ1JJUFQiID09ICJh"
+    "dWRpb2Jvb2stdGFnZ2VyLnB5IiAmJiAtZiAiYXVkaW9ib29rX3RhZ2dlci5weSIgXV07IHRoZW4K"
+    "ICAgIGVjaG8gIm5vdGU6IHVzaW5nIGF1ZGlvYm9va190YWdnZXIucHkgLSByZW5hbWUgaXQgdG8g"
+    "YXVkaW9ib29rLXRhZ2dlci5weSAodGhlIG5hbWUgc2luY2UgMi4wLjApLiIgPiYyCiAgICBTQ1JJ"
+    "UFQ9ImF1ZGlvYm9va190YWdnZXIucHkiCmZpCmlmIFtbICEgLWYgIiRTQ1JJUFQiIF1dOyB0aGVu"
+    "CiAgICBlY2hvICJlcnJvcjogc291cmNlIHNjcmlwdCAnJFNDUklQVCcgbm90IGZvdW5kIG5leHQg"
+    "dG8gdGhpcyBidWlsZCBzY3JpcHQuIiA+JjIKICAgIGV4aXQgMQpmaQoKIyAtLS0tIGZpbmQgcHl0"
+    "aG9uIC0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0t"
+    "LS0tLQpQWT0iIgpmb3IgYyBpbiBweXRob24zIHB5dGhvbjsgZG8KICAgIGlmIGNvbW1hbmQgLXYg"
+    "IiRjIiA+L2Rldi9udWxsIDI+JjE7IHRoZW4gUFk9IiRjIjsgYnJlYWs7IGZpCmRvbmUKaWYgW1sg"
+    "LXogIiRQWSIgXV07IHRoZW4KICAgIGVjaG8gImVycm9yOiBubyBweXRob24zIGZvdW5kLiBJbnN0"
+    "YWxsIFB5dGhvbiAzLjkrIGFuZCByZS1ydW4uIiA+JjIKICAgIGV4aXQgMQpmaQplY2hvICJVc2lu"
+    "ZyBQeXRob246ICQoIiRQWSIgLS12ZXJzaW9uIDI+JjEpIgoKaWYgW1sgIiRDTEVBTiIgPT0gIjEi"
+    "IF1dOyB0aGVuCiAgICBlY2hvICJDbGVhbmluZyBidWlsZC8gZGlzdC8gKi5zcGVjIC4uLiIKICAg"
+    "IHJtIC1yZiBidWlsZCBkaXN0IC4vKi5zcGVjCmZpCgojIC0tLS0gaXNvbGF0ZWQgYnVpbGQgdmVu"
+    "diAtLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tCmlmIFtb"
+    "ICEgLWQgIiRWRU5WIiBdXTsgdGhlbgogICAgZWNobyAiQ3JlYXRpbmcgYnVpbGQgdmVudiBpbiAk"
+    "VkVOViAuLi4iCiAgICAiJFBZIiAtbSB2ZW52ICIkVkVOViIKZmkKVkVOVl9QWT0iJFZFTlYvYmlu"
+    "L3B5dGhvbiIKCmVjaG8gIkluc3RhbGxpbmcgYnVpbGQgZGVwZW5kZW5jaWVzIC4uLiIKIiRWRU5W"
+    "X1BZIiAtbSBwaXAgaW5zdGFsbCAtLXVwZ3JhZGUgcGlwID4vZGV2L251bGwKIyBtdXRhZ2VuIGlz"
+    "IHRoZSBvbmx5IGhhcmQgZGVwZW5kZW5jeTsgdGhlIHJlc3QgbGlnaHQgdXAgb3B0aW9uYWwgZmVh"
+    "dHVyZXMuCiIkVkVOVl9QWSIgLW0gcGlwIGluc3RhbGwgbXV0YWdlbiByYXBpZGZ1enogUGlsbG93"
+    "IFB5WUFNTCBjZXJ0aWZpIHB5aW5zdGFsbGVyCgojIC0tLS0gYnVpbGQgLS0tLS0tLS0tLS0tLS0t"
+    "LS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tCklDT05fQVJH"
+    "Uz0oKQojIFB5SW5zdGFsbGVyIG9uIExpbnV4IGlnbm9yZXMgLS1pY29uIGZvciBFTEYgYmluYXJp"
+    "ZXM7IGxlZnQgb3V0IGJ5IGRlc2lnbi4KCmVjaG8gIlJ1bm5pbmcgUHlJbnN0YWxsZXIgLi4uIgoi"
+    "JFZFTlZfUFkiIC1tIFB5SW5zdGFsbGVyIFwKICAgIC0tb25lZmlsZSBcCiAgICAtLWNvbnNvbGUg"
+    "XAogICAgLS1uYW1lICIkTkFNRSIgXAogICAgLS1jb2xsZWN0LXN1Ym1vZHVsZXMgbXV0YWdlbiBc"
+    "CiAgICAtLWNvbGxlY3QtZGF0YSBjZXJ0aWZpIFwKICAgIC0tbm9jb25maXJtIFwKICAgICIke0lD"
+    "T05fQVJHU1tAXX0iIFwKICAgICIkU0NSSVBUIgoKT1VUPSJkaXN0LyROQU1FIgppZiBbWyAtZiAi"
+    "JE9VVCIgXV07IHRoZW4KICAgIFNJWkU9IiQoZHUgLWggIiRPVVQiIHwgY3V0IC1mMSkiCiAgICBl"
+    "Y2hvICIiCiAgICBlY2hvICJCdWlsdDogJE9VVCAgKCRTSVpFKSIKICAgIGVjaG8gIlRlc3QgaXQ6"
+    "ICAkT1VUIC0tdmVyc2lvbiIKICAgIGVjaG8gIiIKICAgIGVjaG8gIkNvcHkgdGhhdCBzaW5nbGUg"
+    "ZmlsZSB0byBhbnkgc2FtZS1PUy9hcmNoIG1hY2hpbmUgLSBubyBQeXRob24gbmVlZGVkLiIKZWxz"
+    "ZQogICAgZWNobyAiZXJyb3I6IGJ1aWxkIGZpbmlzaGVkIGJ1dCAnJE9VVCcgd2FzIG5vdCBmb3Vu"
+    "ZC4iID4mMgogICAgZXhpdCAxCmZpCg=="
 )
 
 _BUILD_PS1_B64 = (
@@ -4745,7 +4854,7 @@ _BUILD_PS1_B64 = (
     "CiAgICAgIHNlcGFyYXRlbHkga2VlcHMgdGhlbSBpbmRlcGVuZGVudCB3b3Jrcy4gRmluZSBmb3Ig"
     "cGVyc29uYWwgdXNlIGVpdGhlciB3YXkuCgouRVhBTVBMRQogICAgcG93ZXJzaGVsbCAtRXhlY3V0"
     "aW9uUG9saWN5IEJ5cGFzcyAtRmlsZSAuXGJ1aWxkLnBzMQojPgoKW0NtZGxldEJpbmRpbmcoKV0K"
-    "cGFyYW0oCiAgICBbc3RyaW5nXSRTY3JpcHQgID0gImF1ZGlvYm9va190YWdnZXIucHkiLCAgICMg"
+    "cGFyYW0oCiAgICBbc3RyaW5nXSRTY3JpcHQgID0gImF1ZGlvYm9vay10YWdnZXIucHkiLCAgICMg"
     "c291cmNlIHRvIGJ1bmRsZQogICAgW3N0cmluZ10kTmFtZSAgICA9ICJhdWRpb2Jvb2stdGFnZ2Vy"
     "IiwgICAgICAjIG91dHB1dCBleGUgbmFtZSAobm8gZXh0ZW5zaW9uKQogICAgW3N3aXRjaF0kQ29u"
     "c29sZSA9ICR0cnVlLCAgICAgICAgICAgICAgICAgICAjIGtlZXAgdGhlIGNvbnNvbGUgd2luZG93"
@@ -4759,47 +4868,53 @@ _BUILD_PS1_B64 = (
     "eUNvbnRpbnVlCiAgICAgICAgaWYgKCRjbWQpIHsKICAgICAgICAgICAgdHJ5IHsgJiAkYy5leGUg"
     "QCgkYy5hcmdzICsgIi0tdmVyc2lvbiIpICo+ICRudWxsOyByZXR1cm4gJGMgfSBjYXRjaCB7fQog"
     "ICAgICAgIH0KICAgIH0KICAgIHRocm93ICJObyBQeXRob24gZm91bmQuIEluc3RhbGwgUHl0aG9u"
-    "IDMuOSsgZnJvbSBodHRwczovL3B5dGhvbi5vcmcgYW5kIHJlLXJ1bi4iCn0KCmlmICgtbm90IChU"
-    "ZXN0LVBhdGggJFNjcmlwdCkpIHsKICAgIHRocm93ICJTb3VyY2Ugc2NyaXB0ICckU2NyaXB0JyBu"
-    "b3QgZm91bmQgbmV4dCB0byB0aGlzIGJ1aWxkIHNjcmlwdC4iCn0KCmlmICgkQ2xlYW4pIHsKICAg"
-    "IFdyaXRlLUhvc3QgIkNsZWFuaW5nIGJ1aWxkLyBkaXN0LyAqLnNwZWMgLi4uIiAtRm9yZWdyb3Vu"
-    "ZENvbG9yIFllbGxvdwogICAgUmVtb3ZlLUl0ZW0gLVJlY3Vyc2UgLUZvcmNlIGJ1aWxkLCBkaXN0"
-    "IC1FcnJvckFjdGlvbiBTaWxlbnRseUNvbnRpbnVlCiAgICBSZW1vdmUtSXRlbSAtRm9yY2UgKi5z"
-    "cGVjIC1FcnJvckFjdGlvbiBTaWxlbnRseUNvbnRpbnVlCn0KCiRweSA9IEZpbmQtUHl0aG9uCiRw"
-    "eUV4ZSA9ICRweS5leGUKJHB5QXJncyA9ICRweS5hcmdzCldyaXRlLUhvc3QgIlVzaW5nIFB5dGhv"
-    "bjogJHB5RXhlICQoJHB5QXJncyAtam9pbiAnICcpIiAtRm9yZWdyb3VuZENvbG9yIEN5YW4KCiMg"
-    "LS0tIGlzb2xhdGVkIGJ1aWxkIHZlbnYgKGtlZXBzIHlvdXIgc3lzdGVtIFB5dGhvbiBjbGVhbikg"
-    "LS0tLS0tLS0tLS0tLS0tLS0tCiR2ZW52ID0gSm9pbi1QYXRoICRQU1NjcmlwdFJvb3QgIi5idWls"
-    "ZC12ZW52IgppZiAoLW5vdCAoVGVzdC1QYXRoICR2ZW52KSkgewogICAgV3JpdGUtSG9zdCAiQ3Jl"
-    "YXRpbmcgYnVpbGQgdmVudiBpbiAkdmVudiAuLi4iIC1Gb3JlZ3JvdW5kQ29sb3IgQ3lhbgogICAg"
-    "JiAkcHlFeGUgQCgkcHlBcmdzICsgQCgiLW0iLCAidmVudiIsICR2ZW52KSkKfQokdmVudlB5ID0g"
-    "Sm9pbi1QYXRoICR2ZW52ICJTY3JpcHRzXHB5dGhvbi5leGUiCmlmICgtbm90IChUZXN0LVBhdGgg"
-    "JHZlbnZQeSkpIHsKICAgICMgbm9uLVdpbmRvd3MgdmVudiBsYXlvdXQgKGxldHMgdGhpcyBzY3Jp"
-    "cHQgYWxzbyBidWlsZCBvbiBMaW51eC9tYWNPUykKICAgICR2ZW52UHkgPSBKb2luLVBhdGggJHZl"
-    "bnYgImJpbi9weXRob24iCn0KCldyaXRlLUhvc3QgIkluc3RhbGxpbmcgYnVpbGQgZGVwZW5kZW5j"
-    "aWVzIC4uLiIgLUZvcmVncm91bmRDb2xvciBDeWFuCiYgJHZlbnZQeSAtbSBwaXAgaW5zdGFsbCAt"
-    "LXVwZ3JhZGUgcGlwICo+ICRudWxsCiMgbXV0YWdlbiBpcyB0aGUgb25seSBoYXJkIGRlcDsgdGhl"
-    "IHJlc3QgbGlnaHQgdXAgb3B0aW9uYWwgZmVhdHVyZXMKJiAkdmVudlB5IC1tIHBpcCBpbnN0YWxs"
-    "IG11dGFnZW4gcmFwaWRmdXp6IFBpbGxvdyBQeVlBTUwgY2VydGlmaSBweWluc3RhbGxlcgoKIyAt"
-    "LS0gYnVpbGQgLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0t"
-    "LS0tLS0tLS0tLS0tLS0tLS0KJGljb25BcmcgPSBAKCkKaWYgKFRlc3QtUGF0aCAiaWNvbi5pY28i"
-    "KSB7ICRpY29uQXJnID0gQCgiLS1pY29uIiwgImljb24uaWNvIikgfQoKJG1vZGUgPSBpZiAoJENv"
-    "bnNvbGUpIHsgIi0tY29uc29sZSIgfSBlbHNlIHsgIi0td2luZG93ZWQiIH0KCldyaXRlLUhvc3Qg"
-    "IlJ1bm5pbmcgUHlJbnN0YWxsZXIgLi4uIiAtRm9yZWdyb3VuZENvbG9yIEN5YW4KJiAkdmVudlB5"
-    "IC1tIFB5SW5zdGFsbGVyIGAKICAgIC0tb25lZmlsZSBgCiAgICAkbW9kZSBgCiAgICAtLW5hbWUg"
-    "JE5hbWUgYAogICAgLS1jb2xsZWN0LXN1Ym1vZHVsZXMgbXV0YWdlbiBgCiAgICAtLWNvbGxlY3Qt"
-    "ZGF0YSBjZXJ0aWZpIGAKICAgIC0tbm9jb25maXJtIGAKICAgIEBpY29uQXJnIGAKICAgICRTY3Jp"
-    "cHQKCiRvdXQgPSBKb2luLVBhdGggJFBTU2NyaXB0Um9vdCAiZGlzdFwkTmFtZS5leGUiCmlmICgt"
-    "bm90IChUZXN0LVBhdGggJG91dCkpIHsgJG91dCA9IEpvaW4tUGF0aCAkUFNTY3JpcHRSb290ICJk"
-    "aXN0LyROYW1lIiB9ICAjIG5vbi1XaW5kb3dzCgppZiAoVGVzdC1QYXRoICRvdXQpIHsKICAgICRz"
-    "aXplID0gInswOk4xfSBNQiIgLWYgKChHZXQtSXRlbSAkb3V0KS5MZW5ndGggLyAxTUIpCiAgICBX"
-    "cml0ZS1Ib3N0ICIiCiAgICBXcml0ZS1Ib3N0ICJCdWlsdDogJG91dCAgKCRzaXplKSIgLUZvcmVn"
-    "cm91bmRDb2xvciBHcmVlbgogICAgV3JpdGUtSG9zdCAiVGVzdCBpdDogICYgJyRvdXQnIC0tdmVy"
-    "c2lvbiIgLUZvcmVncm91bmRDb2xvciBHcmVlbgogICAgV3JpdGUtSG9zdCAiIgogICAgV3JpdGUt"
-    "SG9zdCAiQ29weSB0aGF0IHNpbmdsZSBmaWxlIGFueXdoZXJlIC0gbm8gUHl0aG9uIG5lZWRlZCB0"
-    "byBydW4gaXQuIiAtRm9yZWdyb3VuZENvbG9yIEdyZWVuCn0gZWxzZSB7CiAgICB0aHJvdyAiQnVp"
-    "bGQgZmluaXNoZWQgYnV0IHRoZSBleHBlY3RlZCBvdXRwdXQgd2FzIG5vdCBmb3VuZCB1bmRlciBk"
-    "aXN0XC4iCn0K"
+    "IDMuOSsgZnJvbSBodHRwczovL3B5dGhvbi5vcmcgYW5kIHJlLXJ1bi4iCn0KCiMgQmVmb3JlIDIu"
+    "MC4wIHRoZSBzY3JpcHQgd2FzIHNhdmVkIGFzIGF1ZGlvYm9va190YWdnZXIucHkgLSBzdGlsbCBh"
+    "Y2NlcHQgdGhhdC4KaWYgKC1ub3QgKFRlc3QtUGF0aCAkU2NyaXB0KSAtYW5kICRTY3JpcHQgLWVx"
+    "ICJhdWRpb2Jvb2stdGFnZ2VyLnB5IiAtYW5kIChUZXN0LVBhdGggImF1ZGlvYm9va190YWdnZXIu"
+    "cHkiKSkgewogICAgV3JpdGUtSG9zdCAiTm90ZTogdXNpbmcgYXVkaW9ib29rX3RhZ2dlci5weSAt"
+    "IHJlbmFtZSBpdCB0byBhdWRpb2Jvb2stdGFnZ2VyLnB5ICh0aGUgbmFtZSBzaW5jZSAyLjAuMCku"
+    "IiAtRm9yZWdyb3VuZENvbG9yIFllbGxvdwogICAgJFNjcmlwdCA9ICJhdWRpb2Jvb2tfdGFnZ2Vy"
+    "LnB5Igp9CmlmICgtbm90IChUZXN0LVBhdGggJFNjcmlwdCkpIHsKICAgIHRocm93ICJTb3VyY2Ug"
+    "c2NyaXB0ICckU2NyaXB0JyBub3QgZm91bmQgbmV4dCB0byB0aGlzIGJ1aWxkIHNjcmlwdC4iCn0K"
+    "CmlmICgkQ2xlYW4pIHsKICAgIFdyaXRlLUhvc3QgIkNsZWFuaW5nIGJ1aWxkLyBkaXN0LyAqLnNw"
+    "ZWMgLi4uIiAtRm9yZWdyb3VuZENvbG9yIFllbGxvdwogICAgUmVtb3ZlLUl0ZW0gLVJlY3Vyc2Ug"
+    "LUZvcmNlIGJ1aWxkLCBkaXN0IC1FcnJvckFjdGlvbiBTaWxlbnRseUNvbnRpbnVlCiAgICBSZW1v"
+    "dmUtSXRlbSAtRm9yY2UgKi5zcGVjIC1FcnJvckFjdGlvbiBTaWxlbnRseUNvbnRpbnVlCn0KCiRw"
+    "eSA9IEZpbmQtUHl0aG9uCiRweUV4ZSA9ICRweS5leGUKJHB5QXJncyA9ICRweS5hcmdzCldyaXRl"
+    "LUhvc3QgIlVzaW5nIFB5dGhvbjogJHB5RXhlICQoJHB5QXJncyAtam9pbiAnICcpIiAtRm9yZWdy"
+    "b3VuZENvbG9yIEN5YW4KCiMgLS0tIGlzb2xhdGVkIGJ1aWxkIHZlbnYgKGtlZXBzIHlvdXIgc3lz"
+    "dGVtIFB5dGhvbiBjbGVhbikgLS0tLS0tLS0tLS0tLS0tLS0tCiR2ZW52ID0gSm9pbi1QYXRoICRQ"
+    "U1NjcmlwdFJvb3QgIi5idWlsZC12ZW52IgppZiAoLW5vdCAoVGVzdC1QYXRoICR2ZW52KSkgewog"
+    "ICAgV3JpdGUtSG9zdCAiQ3JlYXRpbmcgYnVpbGQgdmVudiBpbiAkdmVudiAuLi4iIC1Gb3JlZ3Jv"
+    "dW5kQ29sb3IgQ3lhbgogICAgJiAkcHlFeGUgQCgkcHlBcmdzICsgQCgiLW0iLCAidmVudiIsICR2"
+    "ZW52KSkKfQokdmVudlB5ID0gSm9pbi1QYXRoICR2ZW52ICJTY3JpcHRzXHB5dGhvbi5leGUiCmlm"
+    "ICgtbm90IChUZXN0LVBhdGggJHZlbnZQeSkpIHsKICAgICMgbm9uLVdpbmRvd3MgdmVudiBsYXlv"
+    "dXQgKGxldHMgdGhpcyBzY3JpcHQgYWxzbyBidWlsZCBvbiBMaW51eC9tYWNPUykKICAgICR2ZW52"
+    "UHkgPSBKb2luLVBhdGggJHZlbnYgImJpbi9weXRob24iCn0KCldyaXRlLUhvc3QgIkluc3RhbGxp"
+    "bmcgYnVpbGQgZGVwZW5kZW5jaWVzIC4uLiIgLUZvcmVncm91bmRDb2xvciBDeWFuCiYgJHZlbnZQ"
+    "eSAtbSBwaXAgaW5zdGFsbCAtLXVwZ3JhZGUgcGlwICo+ICRudWxsCiMgbXV0YWdlbiBpcyB0aGUg"
+    "b25seSBoYXJkIGRlcDsgdGhlIHJlc3QgbGlnaHQgdXAgb3B0aW9uYWwgZmVhdHVyZXMKJiAkdmVu"
+    "dlB5IC1tIHBpcCBpbnN0YWxsIG11dGFnZW4gcmFwaWRmdXp6IFBpbGxvdyBQeVlBTUwgY2VydGlm"
+    "aSBweWluc3RhbGxlcgoKIyAtLS0gYnVpbGQgLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0t"
+    "LS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0KJGljb25BcmcgPSBAKCkKaWYgKFRl"
+    "c3QtUGF0aCAiaWNvbi5pY28iKSB7ICRpY29uQXJnID0gQCgiLS1pY29uIiwgImljb24uaWNvIikg"
+    "fQoKJG1vZGUgPSBpZiAoJENvbnNvbGUpIHsgIi0tY29uc29sZSIgfSBlbHNlIHsgIi0td2luZG93"
+    "ZWQiIH0KCldyaXRlLUhvc3QgIlJ1bm5pbmcgUHlJbnN0YWxsZXIgLi4uIiAtRm9yZWdyb3VuZENv"
+    "bG9yIEN5YW4KJiAkdmVudlB5IC1tIFB5SW5zdGFsbGVyIGAKICAgIC0tb25lZmlsZSBgCiAgICAk"
+    "bW9kZSBgCiAgICAtLW5hbWUgJE5hbWUgYAogICAgLS1jb2xsZWN0LXN1Ym1vZHVsZXMgbXV0YWdl"
+    "biBgCiAgICAtLWNvbGxlY3QtZGF0YSBjZXJ0aWZpIGAKICAgIC0tbm9jb25maXJtIGAKICAgIEBp"
+    "Y29uQXJnIGAKICAgICRTY3JpcHQKCiRvdXQgPSBKb2luLVBhdGggJFBTU2NyaXB0Um9vdCAiZGlz"
+    "dFwkTmFtZS5leGUiCmlmICgtbm90IChUZXN0LVBhdGggJG91dCkpIHsgJG91dCA9IEpvaW4tUGF0"
+    "aCAkUFNTY3JpcHRSb290ICJkaXN0LyROYW1lIiB9ICAjIG5vbi1XaW5kb3dzCgppZiAoVGVzdC1Q"
+    "YXRoICRvdXQpIHsKICAgICRzaXplID0gInswOk4xfSBNQiIgLWYgKChHZXQtSXRlbSAkb3V0KS5M"
+    "ZW5ndGggLyAxTUIpCiAgICBXcml0ZS1Ib3N0ICIiCiAgICBXcml0ZS1Ib3N0ICJCdWlsdDogJG91"
+    "dCAgKCRzaXplKSIgLUZvcmVncm91bmRDb2xvciBHcmVlbgogICAgV3JpdGUtSG9zdCAiVGVzdCBp"
+    "dDogICYgJyRvdXQnIC0tdmVyc2lvbiIgLUZvcmVncm91bmRDb2xvciBHcmVlbgogICAgV3JpdGUt"
+    "SG9zdCAiIgogICAgV3JpdGUtSG9zdCAiQ29weSB0aGF0IHNpbmdsZSBmaWxlIGFueXdoZXJlIC0g"
+    "bm8gUHl0aG9uIG5lZWRlZCB0byBydW4gaXQuIiAtRm9yZWdyb3VuZENvbG9yIEdyZWVuCn0gZWxz"
+    "ZSB7CiAgICB0aHJvdyAiQnVpbGQgZmluaXNoZWQgYnV0IHRoZSBleHBlY3RlZCBvdXRwdXQgd2Fz"
+    "IG5vdCBmb3VuZCB1bmRlciBkaXN0XC4iCn0K"
 )
 
 
@@ -4863,23 +4978,22 @@ def do_build(name: str = "audiobook-tagger") -> int:
     print("")
 
     try:
+        # Tell the build script which file to bundle: this one, whatever it is
+        # called (the scripts only guess a default name).
+        if is_windows:
+            cmd = ["powershell", "-ExecutionPolicy", "Bypass", "-File", str(script),
+                   "-Script", str(source)]
+        else:
+            cmd = ["bash", str(script)]
+        env = dict(os.environ, SCRIPT=str(source))
         if script.is_file():
-            if is_windows:
-                cmd = ["powershell", "-ExecutionPolicy", "Bypass", "-File", str(script)]
-            else:
-                cmd = ["bash", str(script)]
             print(f"  using build script: {script.name}")
-            rc = _subprocess.call(cmd, cwd=str(here))
+            rc = _subprocess.call(cmd, cwd=str(here), env=env)
         else:
             print(f"  {script.name} not found - creating it from the built-in copy ...")
             if _write_build_script(script, is_windows):
                 print(f"  wrote {script}")
-                if is_windows:
-                    cmd = ["powershell", "-ExecutionPolicy", "Bypass",
-                           "-File", str(script)]
-                else:
-                    cmd = ["bash", str(script)]
-                rc = _subprocess.call(cmd, cwd=str(here))
+                rc = _subprocess.call(cmd, cwd=str(here), env=env)
             else:
                 print("  could not create the build script - "
                       "building with PyInstaller directly instead.")
@@ -5306,8 +5420,22 @@ def build_parser() -> argparse.ArgumentParser:
                     help="search the disk for OpenAudible library JSON files and "
                          "report which fields each one actually contains")
 
-    common(sub.add_parser("organize", help="move folders into Author/Series/Book layout"))
-    common(sub.add_parser("rename", help="rename track files consistently"))
+    for name, text in (("organize", "move folders into Author/Series/Book layout"),
+                       ("rename", "rename track files consistently")):
+        sp = common(sub.add_parser(name, help=text))
+        sp.add_argument("--on-conflict", choices=("ask", "clean", "abort"), default="ask",
+                        help="when two items would land on the same destination: "
+                             "ask (default; -y aborts), clean = do only the "
+                             "non-conflicting ones, abort = change nothing")
+
+    sp = sub.add_parser("serve", help="run the web UI (review queue, jobs, rollback, "
+                                      "settings) - standard library only")
+    sp.add_argument("--host", help="listen address (default 0.0.0.0, or ABT_HOST)")
+    sp.add_argument("--port", type=int,
+                    help=f"listen port (default {WEB_DEFAULT_PORT}, or ABT_PORT)")
+    sp.add_argument("--library", action="append", metavar="PATH",
+                    help="a library root to offer (repeatable; default ABT_LIBRARY_ROOTS, "
+                         "then 'library' from the config, then /library)")
 
     sp = sub.add_parser("rollback", help="restore tags from a backup snapshot")
     sp.add_argument("snapshot", nargs="?",
@@ -6016,6 +6144,1185 @@ def run_menu() -> int:
             print("  Unrecognised choice.")
 
 
+# ==========================================================================
+# web UI - 'serve'
+# ==========================================================================
+#
+# A small single-user web front end over the same engine the CLI uses. Standard
+# library only (http.server); the page, its CSS and its JavaScript are embedded
+# below. One job runs at a time, in-process, by calling main() with an argv, so
+# a web run and a CLI run with the same flags do exactly the same thing.
+#
+#   * Books the CLI would prompt for are DEFERRED (Options.chooser) into a
+#     review queue persisted under ABT_CONFIG_DIR/web, which survives restarts.
+#   * Write buttons stay locked until a preview (dry run) ran with the same
+#     library, options and config (the "dry-run guard").
+#   * Cancel sets CANCEL, which run_parallel treats like Ctrl-C: the snapshot
+#     is flushed and the run can be rolled back.
+
+WEB_DEFAULT_PORT = 8585
+WEB_SESSION_HOURS = 12
+WEB_JOB_HISTORY = 30
+WEB_LOG_LINES = 5000
+
+# Tag options the page may send, mapped to the CLI flag each one adds. Nothing
+# else from the browser ever reaches an argv.
+WEB_TAG_FLAGS = {
+    "plex": "--plex", "force": "--force", "only_missing": "--only-missing",
+    "renumber": "--renumber", "abs": "--abs", "manual": "--manual",
+    "chapter_titles": "--chapter-titles", "write_cover_file": "--write-cover-file",
+    "no_backup": "--no-backup",
+}
+WEB_COVER_FLAGS = {"auto": None, "replace": "--replace-cover", "keep": "--keep-cover",
+                   "remove": "--remove-cover"}
+WEB_GUARDED = ("tag", "organize", "rename", "rollback")
+
+
+def _web_now() -> str:
+    return dt.datetime.now().isoformat(timespec="seconds")
+
+
+def _atomic_write_json(path: Path, data: Any) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(json.dumps(data, indent=1, default=str), encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def _read_json(path: Path, default: Any) -> Any:
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return default
+
+
+def _product_card(prod: Dict[str, Any], audible: "AudibleProvider",
+                  score: Optional[float] = None) -> Dict[str, Any]:
+    series = prod.get("series") or [{}]
+    first = series[0] if series and isinstance(series[0], dict) else {}
+    return {
+        "asin": str(prod.get("asin") or ""), "title": prod.get("title") or "",
+        "subtitle": prod.get("subtitle") or "",
+        "author": audible.names(prod, "authors") or "",
+        "narrator": audible.names(prod, "narrators") or "",
+        "release": prod.get("release_date") or "",
+        "series": first.get("title") or "", "sequence": first.get("sequence") or "",
+        "minutes": prod.get("runtime_length_min") or "",
+        "score": None if score is None else round(float(score), 1),
+    }
+
+
+class _JobLogHandler(logging.Handler):
+    """Copies every log record of the running job into that job's log."""
+
+    def __init__(self, app: "WebApp"):
+        super().__init__(logging.INFO)
+        self.app = app
+        self.setFormatter(logging.Formatter("%(levelname)-7s %(message)s"))
+
+    def emit(self, record: logging.LogRecord) -> None:
+        job = self.app.job
+        if job is not None and job.status == "running":
+            try:
+                job.add(self.format(record))
+            except Exception:  # noqa: BLE001
+                pass
+
+
+class _StdoutRouter:
+    """sys.stdout replacement: lines printed by the job thread go to its log,
+    everything else to the real stdout."""
+
+    def __init__(self, app: "WebApp", real):
+        self.app = app
+        self.real = real
+        self.buf = ""
+
+    def write(self, text: str) -> int:
+        job = self.app.job
+        if job is None or threading.current_thread() is not job.thread:
+            return self.real.write(text)
+        self.buf += text
+        while "\n" in self.buf:
+            line, self.buf = self.buf.split("\n", 1)
+            job.add(line)
+        return len(text)
+
+    def flush(self) -> None:
+        try:
+            self.real.flush()
+        except Exception:  # noqa: BLE001
+            pass
+
+    def __getattr__(self, name):
+        return getattr(self.real, name)
+
+
+class WebJob:
+    def __init__(self, app: "WebApp", kind: str, library: str, dry_run: bool,
+                 label: str, steps: List[Dict[str, Any]]):
+        self.app = app
+        self.id = dt.datetime.now().strftime("%Y%m%d-%H%M%S-") + os.urandom(2).hex()
+        self.kind = kind
+        self.library = library
+        self.dry_run = dry_run
+        self.label = label
+        self.steps = steps
+        self.status = "running"
+        self.rc: Optional[int] = None
+        self.started = _web_now()
+        self.ended = ""
+        self.lines: List[str] = []
+        self.dropped = 0
+        self.review: List[Dict[str, Any]] = []
+        self.result: Dict[str, Any] = {}
+        self.rows: List[Dict[str, Any]] = []      # rows of every step
+        self.conflicts = False
+        self.thread: Optional[threading.Thread] = None
+        self._log_path = app.web_dir / "jobs" / f"{self.id}.log"
+        self._log_path.parent.mkdir(parents=True, exist_ok=True)
+
+    def add(self, line: str) -> None:
+        if "would receive more than one item" in line or "have a conflict" in line:
+            self.conflicts = True
+        with self.app.lock:
+            self.lines.append(line)
+            if len(self.lines) > WEB_LOG_LINES:
+                cut = len(self.lines) - WEB_LOG_LINES
+                del self.lines[:cut]
+                self.dropped += cut
+        try:
+            with open(self._log_path, "a", encoding="utf-8") as fh:
+                fh.write(line + "\n")
+        except OSError:
+            pass
+
+    def brief(self) -> Dict[str, Any]:
+        return {"id": self.id, "kind": self.kind, "library": self.library,
+                "dry_run": self.dry_run, "label": self.label, "status": self.status,
+                "rc": self.rc, "started": self.started, "ended": self.ended,
+                "review": len(self.review), "conflicts": self.conflicts,
+                "summary": (self.result or {}).get("summary") or {}}
+
+
+class WebBusy(RuntimeError):
+    pass
+
+
+class WebApp:
+    def __init__(self, roots: List[Path], password: str, config_path: Path):
+        self.roots = roots
+        self.password = password
+        self.config_path = config_path
+        self.home = config_path.parent
+        self.web_dir = self.home / "web"
+        self.web_dir.mkdir(parents=True, exist_ok=True)
+        self.lock = threading.RLock()
+        self.job: Optional[WebJob] = None
+        self.jobs: List[WebJob] = []
+        self.sessions: Dict[str, float] = {}
+        self.queue_path = self.web_dir / "review-queue.json"
+        self.state_path = self.web_dir / "state.json"
+        self.history_path = self.web_dir / "jobs.json"
+        self.queue: List[Dict[str, Any]] = _read_json(self.queue_path, [])
+        self.state: Dict[str, Any] = _read_json(self.state_path, {})
+        self.state.setdefault("guards", {})
+        self.history: List[Dict[str, Any]] = _read_json(self.history_path, [])
+        for h in self.history:                     # a restart killed these
+            if h.get("status") == "running":
+                h["status"] = "interrupted"
+        self._audible_cache: Tuple[float, Optional["AudibleProvider"]] = (-1.0, None)
+
+    # ---------------------------------------------------------------- config
+    def raw_config(self) -> Dict[str, Any]:
+        """The config file as written (relative dirs stay relative)."""
+        cfg = dict(DEFAULT_CONFIG)
+        try:
+            raw = self.config_path.read_text(encoding="utf-8")
+            if self.config_path.suffix.lower() in (".yaml", ".yml") and HAVE_YAML:
+                data = yaml.safe_load(raw) or {}
+            else:
+                data = json.loads(raw)
+            cfg.update({k: v for k, v in data.items() if k in cfg})
+        except (OSError, ValueError):
+            pass
+        except Exception:  # noqa: BLE001  (yaml errors)
+            pass
+        return cfg
+
+    def effective_config(self) -> Dict[str, Any]:
+        return load_config(str(self.config_path))
+
+    def save_settings(self, values: Dict[str, Any]) -> List[str]:
+        cfg = self.raw_config()
+        errors: List[str] = []
+        for key, value in values.items():
+            if key not in DEFAULT_CONFIG:
+                errors.append(f"unknown key {key}")
+                continue
+            default = DEFAULT_CONFIG[key]
+            try:
+                if isinstance(default, bool):
+                    cfg[key] = bool(value) if not isinstance(value, str) else \
+                        value.strip().lower() in ("1", "true", "yes", "on", "y")
+                elif isinstance(default, list) or key == "openaudible_json":
+                    if isinstance(value, list):
+                        items = [str(x).strip() for x in value if str(x).strip()]
+                    else:
+                        items = [x.strip() for x in str(value).split(",") if x.strip()]
+                    cfg[key] = items if isinstance(default, list) or len(items) > 1 \
+                        else (items[0] if items else "")
+                elif isinstance(default, int):
+                    cfg[key] = int(float(value))
+                elif isinstance(default, float):
+                    cfg[key] = float(value)
+                else:
+                    cfg[key] = "" if value is None else str(value)
+            except (TypeError, ValueError):
+                errors.append(f"{key}: {value!r} is not valid")
+        if errors:
+            return errors
+        if save_config(cfg, self.config_path) is None:
+            return [f"could not write {self.config_path}"]
+        log.info("web: settings saved to %s", self.config_path)
+        return []
+
+    def config_digest(self) -> str:
+        data = json.dumps(self.raw_config(), sort_keys=True, default=str)
+        return hashlib.sha256(data.encode("utf-8")).hexdigest()
+
+    # ---------------------------------------------------------------- paths
+    def check_library(self, value: str) -> Path:
+        """A library must be one of the roots, or a folder inside one."""
+        if not value:
+            raise ValueError("no library given")
+        p = Path(value).expanduser()
+        try:
+            rp = p.resolve()
+        except OSError:
+            raise ValueError(f"cannot resolve {value}")
+        for root in self.roots:
+            try:
+                rp.relative_to(root.resolve())
+            except ValueError:
+                continue
+            if not rp.is_dir():
+                raise ValueError(f"{value} is not a folder")
+            return rp
+        raise ValueError(f"{value} is not inside a library root")
+
+    def library_list(self) -> List[Dict[str, Any]]:
+        out = []
+        for root in self.roots:
+            info = {"path": str(root), "name": root.name or str(root),
+                    "exists": root.is_dir(), "writable": False, "folders": []}
+            if root.is_dir():
+                info["writable"] = os.access(str(root), os.W_OK)
+                try:
+                    info["folders"] = sorted(d.name for d in root.iterdir()
+                                             if d.is_dir() and not d.name.startswith("."))[:500]
+                except OSError as exc:
+                    info["error"] = str(exc)
+            out.append(info)
+        return out
+
+    # ---------------------------------------------------------------- guard
+    def guard_key(self, kind: str, library: str, flags: Sequence[str]) -> str:
+        data = json.dumps([kind, library, sorted(flags), self.config_digest()])
+        return hashlib.sha256(data.encode("utf-8")).hexdigest()
+
+    def guard_ok(self, kind: str, library: str, flags: Sequence[str]) -> bool:
+        want = self.guard_key(kind, library, flags)
+        return self.state["guards"].get(f"{kind}|{library}") == want
+
+    def _save_state(self) -> None:
+        _atomic_write_json(self.state_path, self.state)
+
+    # ---------------------------------------------------------------- queue
+    def _save_queue(self) -> None:
+        _atomic_write_json(self.queue_path, self.queue)
+
+    def queue_add(self, entry: Dict[str, Any]) -> None:
+        with self.lock:
+            self.queue = [q for q in self.queue if q["key"] != entry["key"]]
+            self.queue.append(entry)
+            self._save_queue()
+
+    def queue_find(self, entry_id: str) -> Optional[Dict[str, Any]]:
+        for q in self.queue:
+            if q["id"] == entry_id:
+                return q
+        return None
+
+    def review_entry(self, book: Book, final: Meta, audible: Optional["AudibleProvider"],
+                     hint: Meta, flags: Sequence[str], job: WebJob,
+                     with_candidates: bool) -> Dict[str, Any]:
+        key = book_key(book)
+        header, reason = prompt_header(book)
+        cands: List[Dict[str, Any]] = []
+        lookup_error = ""
+        if with_candidates and audible is not None:
+            try:
+                cands = [_product_card(p, audible, s) for s, p in audible.candidates(hint)]
+            except Exception as exc:  # noqa: BLE001
+                lookup_error = str(exc)
+        names = [f.name for f in sorted(book.files, key=natural_key)]
+        return {
+            "id": hashlib.sha1(key.encode("utf-8")).hexdigest()[:12],
+            "key": key, "library": job.library, "folder": str(book.path),
+            "files": names[:40], "file_count": len(names),
+            "header": header, "reason": reason,
+            "score": None if book.match_score is None else round(book.match_score, 1),
+            "tags": {"album": book.existing.album or "", "artist": book.existing.author or ""},
+            "best": {"title": final.title or "", "author": final.author or "",
+                     "narrator": final.narrator or "", "asin": final.asin or ""},
+            "hint": {"title": hint.title or "", "author": hint.author or ""},
+            "candidates": cands, "lookup_error": lookup_error,
+            "flags": list(flags), "job": job.id, "created": _web_now(),
+            "decision": None, "error": "",
+        }
+
+    # ---------------------------------------------------------------- jobs
+    def base_argv(self) -> List[str]:
+        return ["-c", str(self.config_path)]
+
+    def start(self, kind: str, library: str, dry_run: bool, label: str,
+              steps: List[Dict[str, Any]], guard: Optional[Tuple[str, List[str]]] = None,
+              after=None) -> WebJob:
+        with self.lock:
+            if self.job is not None and self.job.status == "running":
+                raise WebBusy(f"job {self.job.id} is still running")
+            job = WebJob(self, kind, library, dry_run, label, steps)
+            self.job = job
+            self.jobs.insert(0, job)
+            del self.jobs[WEB_JOB_HISTORY:]
+            self.history.insert(0, job.brief())
+            del self.history[WEB_JOB_HISTORY:]
+            _atomic_write_json(self.history_path, self.history)
+            job.thread = threading.Thread(target=self._run, args=(job, guard, after),
+                                          name="abt-job", daemon=True)
+            job.thread.start()
+            return job
+
+    def _run(self, job: WebJob, guard, after) -> None:
+        global ONLY_BOOKS, WEB_CHOOSER
+        rc = 0
+        CANCEL.clear()
+        try:
+            for step in job.steps:
+                argv = step["argv"]
+                job.add(f"$ {PROGRAM} " + " ".join(_quote(a) for a in argv))
+                ONLY_BOOKS = step.get("only")
+                WEB_CHOOSER = step.get("chooser")
+                LAST_RUN.clear()
+                try:
+                    rc = main(argv)
+                except SystemExit as exc:
+                    code = exc.code
+                    if isinstance(code, int):
+                        rc = code
+                    else:
+                        job.add(f"ERROR   {code}")
+                        rc = 1
+                except Exception as exc:  # noqa: BLE001
+                    log.exception("web job failed")
+                    job.add(f"ERROR   {type(exc).__name__}: {exc}")
+                    rc = 1
+                if LAST_RUN:
+                    job.result = dict(LAST_RUN)
+                    job.rows.extend(LAST_RUN.get("rows") or [])
+                if rc not in (0, None) or CANCEL.is_set():
+                    break
+        finally:
+            ONLY_BOOKS = None
+            WEB_CHOOSER = None
+        job.rc = rc
+        job.status = ("cancelled" if CANCEL.is_set() or rc == 130 else
+                      "done" if rc == 0 else "failed")
+        job.ended = _web_now()
+        CANCEL.clear()
+        if job.status == "done" and guard is not None and job.dry_run:
+            kind, flags = guard
+            with self.lock:
+                self.state["guards"][f"{kind}|{job.library}"] = \
+                    self.guard_key(kind, job.library, flags)
+                self._save_state()
+        if after is not None:
+            try:
+                after(job)
+            except Exception as exc:  # noqa: BLE001
+                job.add(f"ERROR   post-processing: {exc}")
+        job.add(f"--- {job.status} (exit {rc}) ---")
+        with self.lock:
+            for i, h in enumerate(self.history):
+                if h["id"] == job.id:
+                    self.history[i] = job.brief()
+            _atomic_write_json(self.history_path, self.history)
+            try:
+                _atomic_write_json(self.web_dir / "jobs" / f"{job.id}.json",
+                                   {"brief": job.brief(), "result": job.result,
+                                    "review": job.review})
+            except OSError:
+                pass
+
+    def cancel(self) -> bool:
+        if self.job is not None and self.job.status == "running":
+            CANCEL.set()
+            self.job.add("WARNING cancel requested - stopping after the current book")
+            return True
+        return False
+
+    def find_job(self, job_id: str) -> Optional[WebJob]:
+        for j in self.jobs:
+            if j.id == job_id:
+                return j
+        return None
+
+    # ----------------------------------------------------------- job builders
+    def tag_flags(self, opts: Dict[str, Any]) -> List[str]:
+        flags = [flag for key, flag in WEB_TAG_FLAGS.items() if opts.get(key)]
+        cover = WEB_COVER_FLAGS.get(str(opts.get("cover") or "auto"))
+        if cover:
+            flags.append(cover)
+        fields_raw = str(opts.get("overwrite_fields") or "").strip()
+        if fields_raw:
+            clean = ",".join(x.strip() for x in fields_raw.split(",")
+                             if re.fullmatch(r"[a-z_]+", x.strip()))
+            if clean:
+                flags.extend(["--overwrite-fields", clean])
+        return flags
+
+    def start_tag(self, library: Path, opts: Dict[str, Any], dry_run: bool) -> WebJob:
+        flags = self.tag_flags(opts)
+        lib = str(library)
+        if not dry_run and not self.guard_ok("tag", lib, flags):
+            raise PermissionError("run a preview with these settings first")
+        job_holder: Dict[str, WebJob] = {}
+
+        def choose(book, final, audible, hint):
+            job = job_holder["job"]
+            entry = self.review_entry(book, final, audible, hint, flags, job,
+                                      with_candidates=not dry_run)
+            with self.lock:
+                job.review.append(entry)
+            if not dry_run:
+                self.queue_add(entry)
+            return "DEFER"
+
+        argv = self.base_argv() + ["-y", "tag", lib] + flags + (["-n"] if dry_run else [])
+        job = self.start("tag", lib, dry_run,
+                         ("Preview tag" if dry_run else "Tag") + (" " + " ".join(flags) if flags else ""),
+                         [{"argv": argv, "chooser": choose}], guard=("tag", flags))
+        job_holder["job"] = job
+        return job
+
+    def start_simple(self, kind: str, library: Path, dry_run: bool,
+                     on_conflict: str = "abort") -> WebJob:
+        lib = str(library)
+        flags: List[str] = []
+        if kind in ("organize", "rename"):
+            flags = ["--on-conflict", on_conflict if on_conflict in ("clean", "abort") else "abort"]
+            if not dry_run and not self.guard_ok(kind, lib, []):
+                raise PermissionError("run a preview first")
+        argv = self.base_argv() + ["-y", kind, lib] + flags + (["-n"] if dry_run else [])
+        if kind in ("verify", "report", "match"):
+            argv = self.base_argv() + [kind, lib, "--report", "none"]
+            dry_run = True
+        label = {"report": "Scan", "verify": "Verify", "match": "Match preview"}.get(
+            kind, ("Preview " if dry_run else "") + kind)
+        if kind in ("organize", "rename") and not dry_run:
+            label += f" (on conflict: {flags[1]})"
+        return self.start(kind, lib, dry_run, label, [{"argv": argv}],
+                          guard=(kind, []) if kind in ("organize", "rename") else None)
+
+    def start_rollback(self, name: str, dry_run: bool) -> WebJob:
+        names = {s["name"] for s in self.snapshots()}
+        if name not in names:
+            raise ValueError("unknown snapshot")
+        if not dry_run and not self.guard_ok("rollback", name, []):
+            raise PermissionError("preview this rollback first")
+        argv = self.base_argv() + ["rollback", name] + (["-n"] if dry_run else [])
+        job = self.start("rollback", name, dry_run,
+                         ("Preview rollback " if dry_run else "Rollback ") + name,
+                         [{"argv": argv}], guard=("rollback", []))
+        return job
+
+    def start_resolve(self) -> WebJob:
+        decided = [q for q in self.queue if q.get("decision")]
+        writes = [q for q in decided if q["decision"]["action"] in ("asin", "accept")]
+        if not writes:
+            raise ValueError("nothing decided yet")
+        groups: Dict[Tuple[str, Tuple[str, ...]], List[Dict[str, Any]]] = {}
+        for q in writes:
+            groups.setdefault((q["library"], tuple(q.get("flags") or [])), []).append(q)
+        steps = []
+        for (lib, flags), entries in groups.items():
+            picks = {q["key"]: (q["decision"].get("asin") if q["decision"]["action"] == "asin"
+                                else None) for q in entries}
+
+            def choose(book, final, audible, hint, _picks=picks):
+                return _picks.get(book_key(book), "DEFER")
+
+            argv = self.base_argv() + ["-y", "tag", lib, "--manual"] + \
+                [f for f in flags if f != "--manual"]
+            steps.append({"argv": argv, "only": set(picks), "chooser": choose})
+        return self.start("resolve", ", ".join(sorted({g[0] for g in groups})), False,
+                          f"Write {len(writes)} reviewed book(s)", steps,
+                          after=lambda j: self._after_resolve(j, writes))
+
+    def _after_resolve(self, job: WebJob, writes: List[Dict[str, Any]]) -> None:
+        rows = {r.get("key"): r for r in job.rows}
+        done = set()
+        for q in writes:
+            row = rows.get(q["key"])
+            if row and row.get("status") in ("updated", "ok", "skipped"):
+                done.add(q["id"])
+                job.add(f"INFO    review: {q['folder']} -> {row.get('title')} "
+                        f"[{row.get('status')}]")
+            else:
+                q["error"] = ("not written: " + (row.get("status") + " " + (row.get("error") or "")
+                                                  if row else "book not found - moved or renamed?"))
+                q["decision"] = None
+        with self.lock:
+            self.queue = [q for q in self.queue if q["id"] not in done]
+            self._save_queue()
+
+    # ---------------------------------------------------------------- lookups
+    def audible(self) -> "AudibleProvider":
+        try:
+            stamp = self.config_path.stat().st_mtime
+        except OSError:
+            stamp = 0.0
+        with self.lock:
+            if self._audible_cache[0] != stamp or self._audible_cache[1] is None:
+                self._audible_cache = (stamp, AudibleProvider(self.effective_config()))
+            return self._audible_cache[1]
+
+    def search(self, title: str, author: str) -> List[Dict[str, Any]]:
+        audible = self.audible()
+        hint = Meta(source="web")
+        hint.title = title
+        hint.author = author or None
+        return [_product_card(p, audible, s) for s, p in audible.candidates(hint, top=12)]
+
+    def lookup_asin(self, text: str) -> Optional[Dict[str, Any]]:
+        asin = find_asin(text) or (text.strip().upper() if re.fullmatch(
+            r"[A-Za-z0-9]{10}", text.strip()) else None)
+        if not asin:
+            return None
+        audible = self.audible()
+        prod = audible.fetch_by_asin(asin)
+        return _product_card(prod, audible) if prod else None
+
+    def snapshots(self) -> List[Dict[str, Any]]:
+        base = Path(self.effective_config()["backup_dir"])
+        out = []
+        if base.is_dir():
+            for d in sorted((d for d in base.iterdir() if d.is_dir()), reverse=True):
+                complete = (d / "snapshot.json").is_file()
+                partial = (d / "snapshot.jsonl").is_file()
+                if not complete and not partial:
+                    continue
+                try:
+                    _, entries = load_snapshot(d)
+                    count = len(entries)
+                except (SystemExit, Exception):  # noqa: BLE001
+                    count = -1
+                out.append({"name": d.name, "files": count, "complete": complete})
+        return out
+
+
+# ---------------------------------------------------------------------- HTTP
+
+def _web_handler_class(app: WebApp):
+    from http.server import BaseHTTPRequestHandler
+    import hmac
+    import secrets
+
+    class Handler(BaseHTTPRequestHandler):
+        server_version = f"{PROGRAM}/{__version__}"
+
+        def log_message(self, fmt, *args):  # noqa: N802
+            log.debug("web %s - " + fmt, self.client_address[0], *args)
+
+        # ------------------------------------------------------------ helpers
+        def _send(self, code: int, body: bytes, ctype: str,
+                  headers: Optional[Dict[str, str]] = None) -> None:
+            self.send_response(code)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("X-Frame-Options", "DENY")
+            self.send_header("Referrer-Policy", "no-referrer")
+            self.send_header("Content-Security-Policy",
+                             "default-src 'self'; script-src 'unsafe-inline'; "
+                             "style-src 'unsafe-inline'; img-src 'self' data: "
+                             "https://m.media-amazon.com; frame-ancestors 'none'")
+            for k, v in (headers or {}).items():
+                self.send_header(k, v)
+            self.end_headers()
+            if self.command != "HEAD":
+                self.wfile.write(body)
+
+        def _json(self, data: Any, code: int = 200) -> None:
+            self._send(code, json.dumps(data, default=str).encode("utf-8"),
+                       "application/json; charset=utf-8")
+
+        def _error(self, code: int, message: str) -> None:
+            self._json({"error": message}, code)
+
+        def _body(self) -> Dict[str, Any]:
+            length = int(self.headers.get("Content-Length") or 0)
+            if length > 1_000_000:
+                raise ValueError("request too large")
+            raw = self.rfile.read(length) if length else b""
+            ctype = self.headers.get("Content-Type") or ""
+            if "application/json" in ctype:
+                data = json.loads(raw.decode("utf-8") or "{}")
+                return data if isinstance(data, dict) else {}
+            return {k: v[0] for k, v in urllib.parse.parse_qs(raw.decode("utf-8")).items()}
+
+        def _token(self) -> str:
+            for part in (self.headers.get("Cookie") or "").split(";"):
+                name, _, value = part.strip().partition("=")
+                if name == "abt_session":
+                    return value
+            return ""
+
+        def _authed(self) -> bool:
+            if not app.password:
+                return True
+            token = self._token()
+            expiry = app.sessions.get(token)
+            if not token or expiry is None:
+                return False
+            if expiry < time.time():
+                app.sessions.pop(token, None)
+                return False
+            return True
+
+        def _secure(self) -> bool:
+            return (self.headers.get("X-Forwarded-Proto") or "").lower() == "https"
+
+        # ------------------------------------------------------------ routing
+        def do_HEAD(self):  # noqa: N802
+            self.do_GET()
+
+        def do_GET(self):  # noqa: N802
+            url = urllib.parse.urlparse(self.path)
+            q = {k: v[0] for k, v in urllib.parse.parse_qs(url.query).items()}
+            path = url.path
+            if path == "/login":
+                return self._send(200, WEB_LOGIN_HTML.encode("utf-8"),
+                                  "text/html; charset=utf-8")
+            if path == "/healthz":
+                return self._send(200, b"ok", "text/plain")
+            if not self._authed():
+                if path.startswith("/api/"):
+                    return self._error(401, "login required")
+                return self._send(303, b"", "text/plain", {"Location": "/login"})
+            try:
+                if path == "/":
+                    return self._send(200, WEB_APP_HTML.replace(
+                        "%%VERSION%%", __version__).encode("utf-8"),
+                        "text/html; charset=utf-8")
+                if path == "/api/status":
+                    job = app.job
+                    return self._json({
+                        "version": __version__, "job": job.brief() if job else None,
+                        "queue": len(app.queue),
+                        "decided": sum(1 for x in app.queue if x.get("decision")),
+                        "ctime_supported": CREATION_TIME_SUPPORTED,
+                        "ctime_note": CREATION_TIME_NOTE, "auth": bool(app.password)})
+                if path == "/api/libraries":
+                    return self._json({"roots": app.library_list()})
+                if path == "/api/guard":
+                    lib = str(app.check_library(q.get("library", "")))
+                    kind = q.get("kind", "tag")
+                    opts = json.loads(q.get("opts") or "{}")
+                    flags = app.tag_flags(opts) if kind == "tag" else []
+                    return self._json({"ok": app.guard_ok(kind, lib, flags)})
+                if path == "/api/jobs":
+                    live = {j.id: j.brief() for j in app.jobs}
+                    return self._json({"jobs": [live.get(h["id"], h) for h in app.history]})
+                if path.startswith("/api/jobs/"):
+                    job_id = path.rsplit("/", 1)[-1]
+                    job = app.find_job(job_id)
+                    since = int(q.get("since") or 0)
+                    if job is None:
+                        saved = _read_json(app.web_dir / "jobs" / f"{job_id}.json", None)
+                        if not re.fullmatch(r"[0-9a-f-]+", job_id) or saved is None:
+                            return self._error(404, "no such job")
+                        try:
+                            lines = (app.web_dir / "jobs" / f"{job_id}.log").read_text(
+                                encoding="utf-8").splitlines()
+                        except OSError:
+                            lines = []
+                        return self._json({"job": saved["brief"], "lines": lines[since:],
+                                           "next": len(lines), "result": saved.get("result"),
+                                           "review": saved.get("review")})
+                    with app.lock:
+                        base = job.dropped
+                        start = max(0, since - base)
+                        lines = job.lines[start:]
+                        nxt = base + len(job.lines)
+                    return self._json({"job": job.brief(), "lines": lines, "next": nxt,
+                                       "result": job.result if job.status != "running" else None,
+                                       "review": job.review if job.status != "running" else None})
+                if path == "/api/queue":
+                    return self._json({"queue": app.queue})
+                if path == "/api/search":
+                    return self._json({"results": app.search(q.get("q", ""), q.get("author", ""))})
+                if path == "/api/asin":
+                    card = app.lookup_asin(q.get("asin", ""))
+                    return self._json({"product": card}) if card else \
+                        self._error(404, "no Audible product for that ASIN")
+                if path == "/api/snapshots":
+                    return self._json({"snapshots": app.snapshots()})
+                if path == "/api/config":
+                    raw = app.raw_config()
+                    return self._json({"path": str(app.config_path), "values": raw,
+                                       "defaults": DEFAULT_CONFIG,
+                                       "ctime_supported": CREATION_TIME_SUPPORTED,
+                                       "ctime_note": CREATION_TIME_NOTE})
+                return self._error(404, "not found")
+            except (ValueError, KeyError) as exc:
+                return self._error(400, str(exc))
+            except Exception as exc:  # noqa: BLE001
+                log.exception("web GET %s", path)
+                return self._error(500, f"{type(exc).__name__}: {exc}")
+
+        def do_POST(self):  # noqa: N802
+            path = urllib.parse.urlparse(self.path).path
+            if path == "/login":
+                data = self._body()
+                given = str(data.get("password") or "")
+                if app.password and hmac.compare_digest(given.encode("utf-8"),
+                                                        app.password.encode("utf-8")):
+                    token = secrets.token_urlsafe(32)
+                    app.sessions[token] = time.time() + WEB_SESSION_HOURS * 3600
+                    cookie = (f"abt_session={token}; Path=/; HttpOnly; SameSite=Strict; "
+                              f"Max-Age={WEB_SESSION_HOURS * 3600}"
+                              + ("; Secure" if self._secure() else ""))
+                    return self._send(303, b"", "text/plain",
+                                      {"Location": "/", "Set-Cookie": cookie})
+                time.sleep(1.0)                      # slow down guessing
+                log.warning("web: failed login from %s", self.client_address[0])
+                return self._send(303, b"", "text/plain", {"Location": "/login?failed=1"})
+            if not self._authed():
+                return self._error(401, "login required")
+            # every API write carries this header; a cross-site form cannot set it
+            if self.headers.get("X-ABT") != "1":
+                return self._error(403, "missing X-ABT header")
+            try:
+                data = self._body()
+                if path == "/api/logout":
+                    app.sessions.pop(self._token(), None)
+                    return self._json({"ok": True}, 200)
+                if path == "/api/run":
+                    kind = str(data.get("kind") or "")
+                    dry = bool(data.get("dry_run"))
+                    if kind == "rollback":
+                        job = app.start_rollback(str(data.get("snapshot") or ""), dry)
+                    else:
+                        lib = app.check_library(str(data.get("library") or ""))
+                        if kind == "tag":
+                            job = app.start_tag(lib, data.get("opts") or {}, dry)
+                        elif kind in ("organize", "rename", "verify", "report", "match"):
+                            job = app.start_simple(kind, lib, dry,
+                                                   str(data.get("on_conflict") or "abort"))
+                        else:
+                            return self._error(400, f"unknown job kind {kind!r}")
+                    return self._json({"job": job.brief()})
+                if path == "/api/cancel":
+                    return self._json({"cancelled": app.cancel()})
+                if path.startswith("/api/queue/"):
+                    entry = app.queue_find(path.rsplit("/", 1)[-1])
+                    if entry is None:
+                        return self._error(404, "no such review item")
+                    action = str(data.get("action") or "")
+                    with app.lock:
+                        if action == "asin":
+                            asin = find_asin(str(data.get("asin") or "")) or \
+                                str(data.get("asin") or "").strip().upper()
+                            if not re.fullmatch(r"[A-Z0-9]{10}", asin):
+                                return self._error(400, "not an ASIN")
+                            entry["decision"] = {"action": "asin", "asin": asin,
+                                                 "title": str(data.get("title") or "")}
+                        elif action == "accept":
+                            entry["decision"] = {"action": "accept", "asin": entry["best"]["asin"],
+                                                 "title": entry["best"]["title"]}
+                        elif action == "undo":
+                            entry["decision"] = None
+                        elif action == "skip":
+                            app.queue = [x for x in app.queue if x["id"] != entry["id"]]
+                            log.info("web: review skipped %s", entry["folder"])
+                        else:
+                            return self._error(400, "unknown action")
+                        entry["error"] = ""
+                        app._save_queue()
+                    return self._json({"ok": True})
+                if path == "/api/apply":
+                    return self._json({"job": app.start_resolve().brief()})
+                if path == "/api/config":
+                    errors = app.save_settings(data.get("values") or {})
+                    return self._json({"ok": not errors, "errors": errors},
+                                      400 if errors else 200)
+                return self._error(404, "not found")
+            except WebBusy as exc:
+                return self._error(409, str(exc))
+            except PermissionError as exc:
+                return self._error(423, str(exc))
+            except (ValueError, KeyError, TypeError) as exc:
+                return self._error(400, str(exc))
+            except Exception as exc:  # noqa: BLE001
+                log.exception("web POST %s", path)
+                return self._error(500, f"{type(exc).__name__}: {exc}")
+
+    return Handler
+
+
+def web_library_roots(args_roots: Sequence[str], cfg: Dict[str, Any]) -> List[Path]:
+    raw: List[str] = list(args_roots or [])
+    env = os.environ.get("ABT_LIBRARY_ROOTS", "").strip()
+    if not raw and env:
+        sep = ";" if ";" in env else os.pathsep
+        raw = [x for x in env.split(sep) if x.strip()]
+    if not raw and cfg.get("library"):
+        raw = [str(cfg["library"])]
+    if not raw and Path("/library").is_dir():
+        raw = ["/library"]
+    roots: List[Path] = []
+    for item in raw:
+        p = Path(item.strip()).expanduser()
+        if p not in roots:
+            roots.append(p)
+    return roots
+
+
+def do_serve(args, cfg: Dict[str, Any]) -> int:
+    from http.server import ThreadingHTTPServer
+
+    host = args.host or os.environ.get("ABT_HOST") or "0.0.0.0"
+    port = args.port or int(os.environ.get("ABT_PORT") or WEB_DEFAULT_PORT)
+    password = os.environ.get("ABT_WEB_PASSWORD", "")
+    loopback = host in ("127.0.0.1", "localhost", "::1")
+    if not password and not loopback:
+        log.error("serve: set ABT_WEB_PASSWORD (or listen on 127.0.0.1 only with "
+                  "--host 127.0.0.1) - refusing to start an open web UI on %s", host)
+        return 2
+
+    config_path = Path(args.config).expanduser() if args.config else default_config_path()
+    if not config_path.exists():
+        save_config(dict(DEFAULT_CONFIG), config_path)
+        log.info("serve: wrote default config to %s", config_path)
+    roots = web_library_roots(args.library or [], cfg)
+    if not roots:
+        log.warning("serve: no library roots - pass --library, set ABT_LIBRARY_ROOTS, "
+                    "or set 'library' in the config")
+    app = WebApp(roots, password, config_path.resolve())
+    EXTRA_LOG_HANDLERS.append(_JobLogHandler(app))
+    log.addHandler(EXTRA_LOG_HANDLERS[-1])
+    sys.stdout = _StdoutRouter(app, sys.stdout)
+
+    httpd = ThreadingHTTPServer((host, port), _web_handler_class(app))
+    httpd.daemon_threads = True
+    log.info("%s %s web UI on http://%s:%d/  (config %s; libraries: %s)", PROGRAM,
+             __version__, host, port, config_path,
+             ", ".join(str(r) for r in roots) or "none")
+    if not CREATION_TIME_SUPPORTED:
+        log.info("note: %s", CREATION_TIME_NOTE)
+    try:
+        httpd.serve_forever()
+    except KeyboardInterrupt:
+        log.info("serve: stopping")
+        app.cancel()
+    finally:
+        httpd.server_close()
+    return 0
+
+
+WEB_CSS = r"""
+:root{--bg:#f6f5f2;--panel:#fff;--ink:#1d1d1b;--mute:#6b6a66;--line:#e2e0da;
+--acc:#2f5d8a;--acc-ink:#fff;--ok:#2e7d4f;--warn:#a5660b;--bad:#b3261e;--chip:#efede8}
+@media (prefers-color-scheme:dark){:root{--bg:#161615;--panel:#1f1f1d;--ink:#ecebe7;
+--mute:#9d9b95;--line:#34332f;--acc:#7fa8d6;--acc-ink:#0f1a26;--ok:#6cc48f;--warn:#e0a548;
+--bad:#ef7b72;--chip:#2a2a27}}
+*{box-sizing:border-box}html,body{margin:0;background:var(--bg);color:var(--ink);
+font:14px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+a{color:var(--acc)}code,.mono{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:12.5px}
+header{display:flex;align-items:center;gap:16px;padding:10px 20px;border-bottom:1px solid var(--line);
+background:var(--panel);position:sticky;top:0;z-index:5;flex-wrap:wrap}
+header h1{font-size:15px;margin:0;font-weight:650;letter-spacing:.2px}
+header .ver{color:var(--mute);font-size:12px}
+nav{display:flex;gap:2px;flex-wrap:wrap}nav a{padding:6px 10px;border-radius:6px;text-decoration:none;
+color:var(--ink)}nav a.on{background:var(--chip);font-weight:600}
+.badge{display:inline-block;min-width:18px;padding:0 6px;border-radius:9px;background:var(--warn);
+color:#fff;font-size:11px;text-align:center;margin-left:4px}
+.spacer{flex:1}#jobpill{font-size:12px;color:var(--mute)}
+main{max-width:1180px;margin:0 auto;padding:18px 20px 60px}
+h2{font-size:18px;margin:6px 0 14px}h3{font-size:14px;margin:0 0 8px}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:14px 16px;margin:0 0 14px}
+.row{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+.muted{color:var(--mute)}.small{font-size:12px}
+button,.btn{font:inherit;padding:6px 12px;border-radius:7px;border:1px solid var(--line);
+background:var(--panel);color:var(--ink);cursor:pointer}
+button.primary{background:var(--acc);border-color:var(--acc);color:var(--acc-ink)}
+button.danger{border-color:var(--bad);color:var(--bad)}
+button:disabled{opacity:.45;cursor:not-allowed}
+input[type=text],input[type=password],input[type=number],select{font:inherit;padding:5px 8px;
+border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--ink)}
+label.chk{display:inline-flex;gap:5px;align-items:center;margin-right:12px}
+table{width:100%;border-collapse:collapse}th,td{text-align:left;padding:6px 8px;
+border-bottom:1px solid var(--line);vertical-align:top}th{font-size:12px;color:var(--mute);font-weight:600}
+.st{font-size:11px;padding:1px 7px;border-radius:9px;background:var(--chip);white-space:nowrap}
+.st.updated,.st.done,.st.ok{color:var(--ok)}.st.review,.st.running,.st.cancelled,.st.interrupted{color:var(--warn)}
+.st.failed,.st.unknown{color:var(--bad)}
+pre.log{background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:10px;
+max-height:60vh;overflow:auto;white-space:pre-wrap;margin:0;font-size:12px}
+.note{border-left:3px solid var(--warn);padding:6px 10px;background:var(--chip);border-radius:4px}
+.cand{display:flex;gap:8px;padding:6px 8px;border:1px solid var(--line);border-radius:7px;margin:4px 0;
+cursor:pointer;align-items:flex-start}.cand:hover{border-color:var(--acc)}
+.cand.sel{border-color:var(--acc);box-shadow:0 0 0 1px var(--acc) inset}
+.cand .sc{min-width:44px;font-variant-numeric:tabular-nums;color:var(--mute)}
+.grid2{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+@media (max-width:760px){.grid2{grid-template-columns:1fr}header{padding:10px 16px}main{padding:14px 16px}}
+.kv{display:grid;grid-template-columns:110px 1fr;gap:2px 10px;font-size:13px}
+.kv div:nth-child(odd){color:var(--mute)}
+.set{display:grid;grid-template-columns:240px 1fr;gap:6px 14px;align-items:center}
+@media (max-width:760px){.set{grid-template-columns:1fr}}
+.set input[type=text]{width:100%}
+.toast{position:fixed;bottom:16px;right:16px;background:var(--ink);color:var(--bg);padding:8px 14px;
+border-radius:8px;opacity:0;transition:opacity .2s;max-width:80vw}.toast.on{opacity:.95}
+.tblwrap{overflow-x:auto}
+"""
+
+WEB_LOGIN_HTML = r"""<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Audiobook Tagger</title><style>""" + WEB_CSS + r"""
+.box{max-width:340px;margin:12vh auto;padding:0 16px}.box input{width:100%;margin:8px 0 12px}
+</style></head><body><div class="box"><div class="card"><h2>Audiobook Tagger</h2>
+<form method="post" action="/login"><label for="pw">Password</label>
+<input id="pw" type="password" name="password" autofocus autocomplete="current-password">
+<button class="primary" type="submit">Sign in</button>
+<p class="small muted" id="msg"></p></form></div></div>
+<script>if(location.search.indexOf('failed')>=0)document.getElementById('msg').textContent='Wrong password.';</script>
+</body></html>"""
+
+WEB_APP_HTML = r"""<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Audiobook Tagger</title><style>""" + WEB_CSS + r"""</style></head><body>
+<header><h1>Audiobook Tagger <span class="ver">%%VERSION%%</span></h1>
+<nav id="nav"></nav><span class="spacer"></span><span id="jobpill"></span>
+<button id="logout" class="small">Sign out</button></header>
+<main id="main"></main><div class="toast" id="toast"></div>
+<script>
+"use strict";
+const PAGES=[["libraries","Libraries"],["books","Books"],["review","Review"],["jobs","Jobs"],
+["organize","Organize / Rename"],["rollback","Rollback"],["settings","Settings"]];
+const S={status:null,libs:[],lib:"",opts:{cover:"auto"},jobId:null,since:0,timer:null,
+search:{},sel:{}};
+const $=s=>document.querySelector(s);
+function esc(v){return String(v==null?"":v).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",
+">":"&gt;",'"':"&quot;","'":"&#39;"}[c]))}
+function toast(t){const e=$("#toast");e.textContent=t;e.classList.add("on");
+clearTimeout(toast.t);toast.t=setTimeout(()=>e.classList.remove("on"),3500)}
+async function api(path,body){const o={headers:{"X-ABT":"1"}};
+if(body!==undefined){o.method="POST";o.headers["Content-Type"]="application/json";o.body=JSON.stringify(body)}
+const r=await fetch(path,o);if(r.status===401){location.href="/login";throw new Error("login")}
+let d={};try{d=await r.json()}catch(e){}
+if(!r.ok)throw new Error(d.error||("HTTP "+r.status));return d}
+function st(s){return '<span class="st '+esc(s)+'">'+esc(s)+'</span>'}
+function page(){return (location.hash||"#libraries").slice(1).split("/")[0]}
+function renderNav(){const p=page(),q=S.status?S.status.queue:0;
+$("#nav").innerHTML=PAGES.map(([k,t])=>'<a href="#'+k+'" class="'+(k===p?"on":"")+'">'+t+
+(k==="review"&&q?'<span class="badge">'+q+'</span>':"")+'</a>').join("")}
+async function refreshStatus(){try{S.status=await api("/api/status")}catch(e){return}
+const j=S.status.job;$("#jobpill").innerHTML=j&&j.status==="running"?
+'Running: <a href="#jobs/'+esc(j.id)+'">'+esc(j.label)+'</a>':"";renderNav()}
+setInterval(refreshStatus,3000);
+$("#logout").onclick=async()=>{await api("/api/logout",{});location.href="/login"};
+async function run(body){try{const d=await api("/api/run",body);toast("Started: "+d.job.label);
+location.hash="#jobs/"+d.job.id}catch(e){toast(e.message)}}
+function ctimeNote(){return S.status&&!S.status.ctime_supported?
+'<p class="note small">'+esc(S.status.ctime_note)+'</p>':""}
+
+/* ---------------- libraries */
+const OPTS=[["plex","Plex mapping"],["abs","Audiobookshelf sidecars"],["force","Overwrite all fields"],
+["only_missing","Only books missing tags"],["renumber","Renumber tracks"],["chapter_titles","Chapter titles from filenames"],
+["write_cover_file","Save cover.jpg"],["manual","Send every book to review"],["no_backup","No backup (cannot roll back)"]];
+async function pgLibraries(){const d=await api("/api/libraries");S.libs=d.roots;
+if(!S.lib&&S.libs.length)S.lib=S.libs[0].path;
+let h='<h2>Libraries</h2>';
+if(!S.libs.length)h+='<div class="card">No library folders are configured. Mount one at /library, '+
+'set ABT_LIBRARY_ROOTS, or set <code>library</code> in Settings.</div>';
+h+='<div class="card"><h3>Library</h3><div class="row"><select id="lib">'+
+S.libs.map(r=>'<option value="'+esc(r.path)+'"'+(r.path===S.lib?" selected":"")+'>'+esc(r.path)+
+(r.exists?"":" (missing)")+(r.exists&&!r.writable?" (read-only)":"")+'</option>').join("")+
+'</select><select id="sub"><option value="">(whole library)</option></select></div>'+
+'<p class="small muted">Shares and folders are managed in docker-dashboard; every mounted folder appears here.</p></div>';
+h+='<div class="card"><h3>Tag options</h3><div>'+OPTS.map(([k,t])=>'<label class="chk"><input type="checkbox" data-o="'+k+'"'+
+(S.opts[k]?" checked":"")+'>'+t+'</label>').join("")+'</div><div class="row" style="margin-top:8px">'+
+'<label>Cover <select id="cover">'+["auto","replace","keep","remove"].map(c=>'<option'+(S.opts.cover===c?" selected":"")+'>'+c+'</option>').join("")+
+'</select></label><label>Overwrite only fields <input type="text" id="ofields" placeholder="e.g. title,album" value="'+esc(S.opts.overwrite_fields||"")+'"></label></div></div>';
+h+='<div class="card"><h3>Run</h3><div class="row">'+
+'<button id="b-scan">Scan (no lookups)</button><button id="b-verify">Verify</button>'+
+'<button id="b-prev" class="primary">Preview tag</button><button id="b-tag" disabled>Write tags</button>'+
+'<span id="guard" class="small muted"></span></div>'+
+'<p class="small muted">Write stays locked until a preview ran with exactly these options, library and settings. '+
+'Certain matches are written; every book that would need a decision waits in Review.</p>'+ctimeNote()+'</div>';
+$("#main").innerHTML=h;
+const lib=$("#lib");if(lib){lib.onchange=()=>{S.lib=lib.value;fillSub();checkGuard()};fillSub()}
+$("#sub").onchange=checkGuard;
+document.querySelectorAll("[data-o]").forEach(c=>c.onchange=()=>{S.opts[c.dataset.o]=c.checked;checkGuard()});
+$("#cover").onchange=e=>{S.opts.cover=e.target.value;checkGuard()};
+$("#ofields").oninput=e=>{S.opts.overwrite_fields=e.target.value;clearTimeout(S.gt);S.gt=setTimeout(checkGuard,400)};
+$("#b-scan").onclick=()=>run({kind:"report",library:target()});
+$("#b-verify").onclick=()=>run({kind:"verify",library:target()});
+$("#b-prev").onclick=()=>run({kind:"tag",library:target(),dry_run:true,opts:S.opts});
+$("#b-tag").onclick=()=>{if(confirm("Write tags to "+target()+"?"))run({kind:"tag",library:target(),dry_run:false,opts:S.opts})};
+checkGuard()}
+function fillSub(){const r=S.libs.find(x=>x.path===S.lib),s=$("#sub");if(!s)return;
+s.innerHTML='<option value="">(whole library)</option>'+(r?r.folders:[]).map(f=>'<option>'+esc(f)+'</option>').join("")}
+function target(){const s=$("#sub");return S.lib+(s&&s.value?"/"+s.value:"")}
+async function checkGuard(){const b=$("#b-tag");if(!b||!S.lib)return;
+try{const d=await api("/api/guard?kind=tag&library="+encodeURIComponent(target())+"&opts="+encodeURIComponent(JSON.stringify(S.opts)));
+b.disabled=!d.ok;$("#guard").textContent=d.ok?"Preview matches - write unlocked":"Run a preview with these options first"}catch(e){b.disabled=true}}
+
+/* ---------------- books */
+async function pgBooks(){const d=await api("/api/jobs");
+const withRows=d.jobs.filter(j=>["tag","report","verify","match","resolve"].includes(j.kind)&&j.status!=="running");
+let h='<h2>Books</h2>';if(!withRows.length){$("#main").innerHTML=h+'<div class="card">No results yet - run a Scan or Preview from Libraries.</div>';return}
+const id=S.booksJob&&withRows.find(j=>j.id===S.booksJob)?S.booksJob:withRows[0].id;
+h+='<div class="card row"><label>Run <select id="bj">'+withRows.map(j=>'<option value="'+j.id+'"'+(j.id===id?" selected":"")+'>'+
+esc(j.started+"  "+j.label+"  "+j.library)+'</option>').join("")+'</select></label>'+
+'<input type="text" id="bf" placeholder="filter" value="'+esc(S.bf||"")+'"><select id="bs"><option value="">all statuses</option>'+
+["updated","ok","review","skipped","unknown","failed","issues"].map(s=>'<option'+(S.bs===s?" selected":"")+'>'+s+'</option>').join("")+'</select></div><div id="btab" class="card tblwrap">Loading...</div>';
+$("#main").innerHTML=h;$("#bj").onchange=e=>{S.booksJob=e.target.value;pgBooks()};
+const jd=await api("/api/jobs/"+id+"?since=999999999");const rows=(jd.result&&jd.result.rows)||[];
+const draw=()=>{const f=(S.bf||"").toLowerCase();const r=rows.filter(x=>(!S.bs||x.status===S.bs)&&
+(!f||(x.path+" "+x.title+" "+x.author+" "+x.series).toLowerCase().includes(f)));
+$("#btab").innerHTML='<p class="small muted">'+r.length+' of '+rows.length+' book(s)</p><table><tr><th>Status</th><th>Title</th><th>Author</th><th>Series</th><th>ASIN</th><th>Score</th><th>Folder</th><th>Notes</th></tr>'+
+r.slice(0,2000).map(x=>'<tr><td>'+st(x.status)+'</td><td>'+esc(x.title)+'</td><td>'+esc(x.author)+'</td><td>'+esc(x.series)+
+(x.series_index?" #"+esc(x.series_index):"")+'</td><td class="mono">'+esc(x.asin)+'</td><td>'+esc(x.score)+'</td><td class="small mono">'+esc(x.path)+
+'</td><td class="small">'+esc([x.notes,x.issues,x.error].filter(Boolean).join("; "))+'</td></tr>').join("")+'</table>'};
+$("#bf").oninput=e=>{S.bf=e.target.value;draw()};$("#bs").onchange=e=>{S.bs=e.target.value;draw()};draw()}
+
+/* ---------------- review */
+function candHtml(qid,c){const sel=S.sel[qid]===c.asin;return '<div class="cand'+(sel?" sel":"")+'" data-q="'+qid+'" data-a="'+esc(c.asin)+'" data-t="'+esc(c.title)+'">'+
+'<span class="sc">'+(c.score==null?"":esc(c.score))+'</span><div><b>'+esc(c.title)+'</b>'+(c.subtitle?' <span class="muted">- '+esc(c.subtitle)+'</span>':"")+
+'<div class="small">'+esc(c.author)+(c.narrator?' &middot; read by '+esc(c.narrator):"")+(c.series?' &middot; '+esc(c.series)+(c.sequence?' #'+esc(c.sequence):""):"")+
+(c.release?' &middot; '+esc(c.release):"")+' &middot; <span class="mono">'+esc(c.asin)+'</span></div></div></div>'}
+async function pgReview(){const d=await api("/api/queue");const q=d.queue;
+const decided=q.filter(x=>x.decision&&x.decision.action!=="skip").length;
+let h='<h2>Review queue</h2><div class="card row"><span>'+q.length+' book(s) waiting, '+decided+' decided.</span><span class="spacer"></span>'+
+'<button class="primary" id="apply"'+(decided?"":" disabled")+'>Write '+decided+' decided book(s)</button></div>';
+if(!q.length)h+='<div class="card">Nothing to review. Books that need a decision appear here after a Write run.</div>';
+for(const e of q){const cands=(e.candidates||[]).concat(S.search[e.id]||[]);
+h+='<div class="card" id="q-'+e.id+'"><div class="row"><b>'+esc(e.header)+'</b><span class="spacer"></span>'+
+(e.decision?'<span class="st updated">'+esc(e.decision.action==="accept"?"accept best":"ASIN "+e.decision.asin)+'</span><button data-act="undo" data-q="'+e.id+'">Undo</button>':"")+'</div>'+
+(e.reason?'<p class="small muted">'+esc(e.reason)+'</p>':"")+(e.error?'<p class="note small">'+esc(e.error)+'</p>':"")+
+'<div class="grid2"><div class="kv"><div>Folder</div><div class="mono small">'+esc(e.folder)+'</div><div>Files</div><div class="small">'+
+e.files.slice(0,8).map(esc).join("<br>")+(e.file_count>8?"<br>... and "+(e.file_count-8)+" more":"")+'</div><div>Tags now</div><div class="small">'+
+esc(e.tags.album)+' / '+esc(e.tags.artist)+'</div><div>Best guess</div><div class="small">'+esc(e.best.title)+' / '+esc(e.best.author)+
+(e.best.asin?' <span class="mono">'+esc(e.best.asin)+'</span>':"")+(e.score!=null?' ('+esc(e.score)+'%)':"")+'</div></div><div>'+
+(cands.length?cands.map(c=>candHtml(e.id,c)).join(""):'<p class="small muted">No Audible candidates'+(e.lookup_error?': '+esc(e.lookup_error):"")+'.</p>')+
+'</div></div><div class="row" style="margin-top:8px"><input type="text" placeholder="search title" data-sq="'+e.id+'" value="'+esc(e.hint.title)+'">'+
+'<input type="text" placeholder="author" data-sa="'+e.id+'" value="'+esc(e.hint.author)+'"><button data-act="search" data-q="'+e.id+'">Search Audible</button>'+
+'<input type="text" placeholder="ASIN or audible URL" data-asin="'+e.id+'" size="16"><button data-act="asin" data-q="'+e.id+'">Look up</button></div>'+
+'<div class="row" style="margin-top:8px"><button class="primary" data-act="use" data-q="'+e.id+'">Use selected</button>'+
+(e.best.title?'<button data-act="accept" data-q="'+e.id+'">Accept best guess</button>':"")+
+'<button class="danger" data-act="skip" data-q="'+e.id+'">Skip (leave untouched)</button></div></div>'}
+$("#main").innerHTML=h;
+const ap=$("#apply");if(ap)ap.onclick=async()=>{try{const r=await api("/api/apply",{});location.hash="#jobs/"+r.job.id}catch(e){toast(e.message)}};
+document.querySelectorAll(".cand").forEach(c=>c.onclick=()=>{S.sel[c.dataset.q]=c.dataset.a;S.selT=S.selT||{};S.selT[c.dataset.q]=c.dataset.t;
+document.querySelectorAll('.cand[data-q="'+c.dataset.q+'"]').forEach(x=>x.classList.toggle("sel",x===c))});
+document.querySelectorAll("[data-act]").forEach(b=>b.onclick=()=>reviewAct(b.dataset.act,b.dataset.q))}
+async function reviewAct(act,id){try{
+if(act==="search"){const qv=document.querySelector('[data-sq="'+id+'"]').value,av=document.querySelector('[data-sa="'+id+'"]').value;
+toast("Searching...");const r=await api("/api/search?q="+encodeURIComponent(qv)+"&author="+encodeURIComponent(av));
+S.search[id]=r.results;if(!r.results.length)toast("No results");return pgReview()}
+if(act==="asin"){const v=document.querySelector('[data-asin="'+id+'"]').value;const r=await api("/api/asin?asin="+encodeURIComponent(v));
+S.search[id]=[r.product].concat(S.search[id]||[]);S.sel[id]=r.product.asin;return pgReview()}
+if(act==="use"){if(!S.sel[id])return toast("Pick a candidate first");
+await api("/api/queue/"+id,{action:"asin",asin:S.sel[id],title:(S.selT||{})[id]||""})}
+else await api("/api/queue/"+id,{action:act});
+refreshStatus();pgReview()}catch(e){toast(e.message)}}
+
+/* ---------------- jobs */
+async function pgJobs(){const id=(location.hash.split("/")[1])||"";
+if(id)return jobDetail(id);const d=await api("/api/jobs");
+$("#main").innerHTML='<h2>Jobs</h2><div class="card tblwrap"><table><tr><th>Started</th><th>Job</th><th>Target</th><th>Status</th><th>Review</th></tr>'+
+d.jobs.map(j=>'<tr><td class="small">'+esc(j.started)+'</td><td><a href="#jobs/'+esc(j.id)+'">'+esc(j.label)+'</a></td><td class="small mono">'+
+esc(j.library)+'</td><td>'+st(j.status)+'</td><td>'+(j.review||"")+'</td></tr>').join("")+'</table>'+(d.jobs.length?"":"<p class='muted'>No jobs yet.</p>")+'</div>'}
+async function jobDetail(id){if(S.jobId!==id){S.jobId=id;S.since=0}
+$("#main").innerHTML='<h2 id="jt">Job</h2><div class="card"><div class="row" id="jh"></div></div><div class="card" id="jsum" style="display:none"></div>'+
+'<div class="card"><pre class="log" id="jl"></pre></div>';S.since=0;await poll()}
+async function poll(){clearTimeout(S.timer);if(page()!=="jobs"||!S.jobId)return;
+let d;try{d=await api("/api/jobs/"+S.jobId+"?since="+S.since)}catch(e){$("#jl").textContent=e.message;return}
+const j=d.job,l=$("#jl");if(!l)return;const atEnd=l.scrollTop+l.clientHeight>=l.scrollHeight-20;
+l.textContent+=d.lines.join("\n")+(d.lines.length?"\n":"");S.since=d.next;if(atEnd)l.scrollTop=l.scrollHeight;
+$("#jt").textContent=j.label;$("#jh").innerHTML=st(j.status)+'<span class="small mono">'+esc(j.library)+'</span><span class="small muted">'+esc(j.started)+
+(j.ended?" - "+esc(j.ended):"")+'</span><span class="spacer"></span>'+(j.status==="running"?'<button class="danger" id="cancel">Cancel</button>':"")+
+(j.status!=="running"&&j.dry_run&&["tag","organize","rename","rollback"].includes(j.kind)?'<span class="small muted">Preview finished - the matching Write is now unlocked.</span>':"");
+const c=$("#cancel");if(c)c.onclick=async()=>{await api("/api/cancel",{});toast("Cancel requested")};
+if(j.status!=="running"){const s=j.summary||{},rv=d.review||[];const box=$("#jsum");
+const keys=Object.keys(s).filter(k=>k.startsWith("books_")&&s[k]);
+if(keys.length||rv.length){box.style.display="";box.innerHTML='<div class="row">'+keys.map(k=>'<span class="st">'+esc(k.slice(6).replace(/_/g," "))+": "+s[k]+'</span>').join("")+'</div>'+
+(rv.length?'<h3 style="margin-top:10px">'+(j.dry_run?"Would need review":"Sent to review")+' ('+rv.length+')</h3><ul class="small">'+
+rv.map(e=>'<li><b>'+esc(e.header)+'</b> - '+esc(e.files[0])+' <span class="muted">('+esc(e.folder)+')</span></li>').join("")+'</ul>'+
+(j.dry_run?"":'<a href="#review">Open the review queue</a>'):"")+(j.conflicts?'<p class="note small">Conflicts were found - see the plan above.</p>':"")}
+refreshStatus();return}
+S.timer=setTimeout(poll,1000)}
+
+/* ---------------- organize */
+async function pgOrganize(){const d=await api("/api/libraries");S.libs=d.roots;if(!S.lib&&S.libs.length)S.lib=S.libs[0].path;
+let h='<h2>Organize / Rename</h2><div class="card"><div class="row"><select id="lib">'+S.libs.map(r=>'<option value="'+esc(r.path)+'"'+(r.path===S.lib?" selected":"")+'>'+esc(r.path)+'</option>').join("")+
+'</select><select id="sub"></select></div><p class="small muted">The templates live in Settings (organize_template, rename_template). A preview logs the full plan; '+
+'if two books would land on the same destination you can write the clean ones only, or abort.</p></div>';
+for(const k of ["organize","rename"])h+='<div class="card"><h3>'+(k==="organize"?"Organize folders (Author/Series/Book)":"Rename track files")+'</h3><div class="row">'+
+'<button data-k="'+k+'" data-m="prev" class="primary">Preview '+k+'</button><button data-k="'+k+'" data-m="abort" disabled>Write (abort on any conflict)</button>'+
+'<button data-k="'+k+'" data-m="clean" disabled>Write clean ones only</button><span class="small muted" id="g-'+k+'"></span></div></div>';
+$("#main").innerHTML=h;fillSub();$("#lib").onchange=e=>{S.lib=e.target.value;fillSub();og()};$("#sub").onchange=og;
+document.querySelectorAll("[data-k]").forEach(b=>b.onclick=()=>{const k=b.dataset.k,m=b.dataset.m;
+if(m==="prev")return run({kind:k,library:target(),dry_run:true});if(confirm(k+" "+target()+" now?"))run({kind:k,library:target(),dry_run:false,on_conflict:m})});og()}
+async function og(){for(const k of ["organize","rename"]){try{const d=await api("/api/guard?kind="+k+"&library="+encodeURIComponent(target()));
+document.querySelectorAll('[data-k="'+k+'"]:not([data-m="prev"])').forEach(b=>b.disabled=!d.ok);
+$("#g-"+k).textContent=d.ok?"Preview done - write unlocked":"Preview first"}catch(e){}}}
+
+/* ---------------- rollback */
+async function pgRollback(){const d=await api("/api/snapshots");
+$("#main").innerHTML='<h2>Rollback</h2><div class="card"><p class="small muted">Every write run takes a snapshot of the tags it changed. Restoring puts those tags back. '+
+'Preview a rollback first; that unlocks Restore for that snapshot.</p>'+ctimeNote()+'</div><div class="card tblwrap"><table><tr><th>Snapshot</th><th>Files</th><th>State</th><th></th></tr>'+
+d.snapshots.map(s=>'<tr><td class="mono">'+esc(s.name)+'</td><td>'+esc(s.files)+'</td><td>'+(s.complete?"complete":"<span class='st review'>interrupted run</span>")+
+'</td><td><button data-s="'+esc(s.name)+'" data-d="1">Preview</button> <button class="danger" data-s="'+esc(s.name)+'" data-d="0">Restore</button></td></tr>').join("")+
+'</table>'+(d.snapshots.length?"":"<p class='muted'>No snapshots yet.</p>")+'</div>';
+document.querySelectorAll("[data-s]").forEach(b=>b.onclick=()=>{const dry=b.dataset.d==="1";
+if(!dry&&!confirm("Restore tags from "+b.dataset.s+"?"))return;run({kind:"rollback",snapshot:b.dataset.s,dry_run:dry})})}
+
+/* ---------------- settings */
+async function pgSettings(){const d=await api("/api/config");const v=d.values,df=d.defaults;
+let h='<h2>Settings</h2><div class="card"><p class="small muted">Saved to <code>'+esc(d.path)+'</code>. The CLI reads the same file. '+
+'Changing a setting re-locks Write until you preview again.</p>'+ctimeNote()+'</div><div class="card"><div class="set">';
+for(const k of Object.keys(df)){const dv=df[k],cv=v[k];let inp;
+if(typeof dv==="boolean")inp='<input type="checkbox" data-k="'+k+'"'+(cv?" checked":"")+'>';
+else if(typeof dv==="number")inp='<input type="number" step="any" data-k="'+k+'" value="'+esc(cv)+'">';
+else if(Array.isArray(dv)||Array.isArray(cv))inp='<input type="text" data-k="'+k+'" data-list="1" value="'+esc((cv||[]).join?cv.join(", "):cv)+'">';
+else inp='<input type="'+(k.indexOf("api_key")>=0?"password":"text")+'" data-k="'+k+'" value="'+esc(cv)+'">';
+h+='<label class="mono" for="s-'+k+'">'+esc(k)+'</label><div>'+inp.replace("data-k=","id=\"s-"+k+"\" data-k=")+'</div>'}
+h+='</div><div class="row" style="margin-top:14px"><button class="primary" id="save">Save settings</button></div></div>';
+$("#main").innerHTML=h;$("#save").onclick=async()=>{const out={};document.querySelectorAll("[data-k]").forEach(i=>{
+out[i.dataset.k]=i.type==="checkbox"?i.checked:(i.type==="number"?Number(i.value):(i.dataset.list?i.value.split(",").map(x=>x.trim()).filter(Boolean):i.value))});
+try{await api("/api/config",{values:out});toast("Saved")}catch(e){toast(e.message)}}}
+
+const ROUTES={libraries:pgLibraries,books:pgBooks,review:pgReview,jobs:pgJobs,organize:pgOrganize,rollback:pgRollback,settings:pgSettings};
+async function route(){renderNav();clearTimeout(S.timer);if(page()!=="jobs")S.jobId=null;
+try{await (ROUTES[page()]||pgLibraries)()}catch(e){if(e.message!=="login")$("#main").innerHTML='<div class="card">'+esc(e.message)+'</div>'}}
+window.onhashchange=route;refreshStatus().then(route);
+</script></body></html>"""
+
+
 def main(argv: Optional[Sequence[str]] = None) -> int:
     args = build_parser().parse_args(argv)
     cfg = load_config(args.config)
@@ -6032,7 +7339,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     _SERIES_STYLE[0] = str(cfg.get("series_frames") or "both")
     setup_logging(cfg, args.verbose, args.quiet)
 
-    if not args.config and CONFIG_SOURCE.startswith("built-in"):
+    # serve writes its own default config (libraries come from ABT_LIBRARY_ROOTS)
+    if not args.config and CONFIG_SOURCE.startswith("built-in") and args.command != "serve":
         lib = getattr(args, "library", None) or cfg["library"] or ""
         created = write_default_config(lib)
         if created:
@@ -6048,6 +7356,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
     if args.command == "fields":
         return do_fields()
+
+    if args.command == "serve":
+        return do_serve(args, cfg)
 
     if args.command == "build":
         return do_build()
@@ -6072,6 +7383,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
     root = resolve_library(args, cfg)
     books = scan_library(root, cfg)
+    if ONLY_BOOKS is not None:
+        books = [b for b in books if book_key(b) in ONLY_BOOKS]
     if not books:
         log.warning("no audio files found under %s", root)
         return 0
@@ -6111,8 +7424,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                         and not getattr(args, "no_preserve_mtime", False)),
         non_interactive=getattr(args, "yes", False),
         ask_below=float(cfg["ask_below"]),
+        chooser=WEB_CHOOSER,
     )
-    if opts.ask_asin and opts.non_interactive:
+    if opts.ask_asin and opts.non_interactive and opts.chooser is None:
         log.info("--yes overrides --ask-asin/--manual: no prompts will be shown")
     if opts.ask_asin and not opts.non_interactive and cfg["workers"] != 1:
         log.info("--ask-asin: running single-threaded so prompts stay readable")
@@ -6207,7 +7521,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             return b
         books = run_parallel(books, _prep, cfg["workers"])
         moved = do_organize(books, root, cfg, opts.dry_run,
-                             non_interactive=opts.non_interactive)
+                             non_interactive=opts.non_interactive,
+                             on_conflict=getattr(args, "on_conflict", "ask"))
         return 0
     elif args.command == "rename":
         def _prep2(b: Book) -> Book:
@@ -6216,7 +7531,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             return b
         books = run_parallel(books, _prep2, cfg["workers"])
         renamed = do_rename(books, cfg, opts.dry_run,
-                            non_interactive=opts.non_interactive)
+                            non_interactive=opts.non_interactive,
+                            on_conflict=getattr(args, "on_conflict", "ask"))
         log.info("rename: %d file(s) %s", renamed, "planned" if opts.dry_run else "renamed")
         return 0
 
@@ -6227,6 +7543,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
     dupes = find_duplicates(books)
     summary = build_summary(books, dupes)
+    LAST_RUN.clear()
+    LAST_RUN.update(command=args.command, library=str(root), dry_run=opts.dry_run,
+                    summary=summary,
+                    rows=[dict(r, key=book_key(b)) for b, r in zip(books, rows_for(books))])
     fmts = getattr(args, "report", "none")
     if fmts and fmts.lower() != "none":
         write_reports(books, dupes, cfg, [f.strip() for f in fmts.split(",") if f.strip()])
@@ -6238,6 +7558,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
               "books_issues", "books_unknown", "books_failed", "books_with_issues",
               "books_with_notes", "books_below_100_match", "duplicate_groups"):
         print(f"  {k.replace('_', ' '):<20} {summary.get(k, 0)}")
+        if k == "books_failed" and summary.get("books_review"):
+            print(f"  {'books review':<20} {summary['books_review']}")
     print(f"  {'elapsed':<20} {elapsed:.1f}s")
     return 1 if summary["books_failed"] else 0
 
