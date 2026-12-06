@@ -96,6 +96,7 @@ py audiobook-tagger.py
   13. Find library JSON files on disk
   14. Inspect  - dump raw tag frames for a file or folder
   15. Search   - query Audible directly and see what comes back
+  16. Convert  - .mp4 to .m4b (Plex treats .mp4 as video)
 
   SETTINGS
    L. Library path        T. Tag options        M. Matching and prompts
@@ -121,7 +122,8 @@ command-line only. The settings screens cover:
 
 Actions **14** and **15** are the `inspect` and `search` commands: dump the raw
 tag frames of a file or folder, and show what each Audible search strategy
-returns for a title.
+returns for a title. **16** is `convert` (see
+[.mp4 audiobooks and Plex](#mp4-audiobooks-and-plex)); it offers a dry run first.
 
 Each action prints the exact command line it is about to run, so the menu
 doubles as a way to learn the CLI.
@@ -151,6 +153,7 @@ py audiobook-tagger.py [global options] <command> [library] [command options]
 | `normalize` | Rewrite existing tags consistently, no lookups. |
 | `organize` | Move folders into `Author/Series/Book NN - Title`. |
 | `rename` | Rename track files consistently. |
+| `convert` | Turn `.mp4` audiobooks into `.m4b` so Plex treats them as audio. See [.mp4 audiobooks and Plex](#mp4-audiobooks-and-plex). |
 | `rollback` | Restore tags from a backup snapshot. |
 | `menu` | Interactive menu; also the default with no arguments. |
 | `inspect` | Dump every raw tag frame in a file or folder, plus how the tool reads them. |
@@ -345,9 +348,53 @@ question up front (the web UI uses this after showing you the preview):
 ```
 py audiobook-tagger.py -y organize D:\Audiobooks --on-conflict clean
 ```
+
+`organize --convert` first converts any `.mp4` audiobooks to `.m4b` (see
+below), in the same run and the same snapshot, then plans the moves.
  Conflicts usually mean two books were grouped together or resolved to
 the same title — give each its own subfolder, or tag them so their albums
 differ.
+
+### .mp4 audiobooks and Plex
+
+Plex decides by extension: a `.mp4` is a video, even when it holds nothing but
+an audiobook, so it won't stay in an audiobook library. `.m4b` is the same MP4
+container marked as an audiobook. `convert` fixes that:
+
+```
+py audiobook-tagger.py convert D:\Audiobooks -n     # the plan, nothing changed
+py audiobook-tagger.py convert D:\Audiobooks
+```
+
+It reads each `.mp4`'s own track table (pure Python, no ffmpeg needed for this)
+and does the least that works:
+
+| The `.mp4` has | What happens | Needs |
+|---|---|---|
+| Only AAC (or ALAC) audio | Renamed to `.m4b`. The bytes, tags, chapters and cover don't change | nothing |
+| A video track too (often the cover stored as video) | Remuxed without it: the audio is copied, not re-encoded. Tags are carried over, and if the cover only existed as that video frame it becomes the embedded cover | ffmpeg |
+| Other audio (AC-3, MP3-in-MP4, ...) | Re-encoded to AAC at the source bitrate (48k-128k; `convert_bitrate` to fix it) | ffmpeg |
+| No audio at all | Left alone - it really is a video | |
+
+Rules it keeps:
+
+- **Never overwrites.** If `Book.m4b` already exists, `Book.mp4` is skipped.
+- **Verified before swapping in.** A remuxed or re-encoded file must have audio,
+  no video, and the same length (within 1%, or 2 seconds) before it replaces
+  the original. Otherwise the original stays and the run reports the failure.
+- **Undoable.** Every conversion is recorded in the snapshot before it
+  happens. A rename is undone by renaming back. For a remux or re-encode, the
+  original `.mp4` is moved into the snapshot folder (`originals/`), and
+  `rollback` puts it back and removes the `.m4b`. That copy takes space in
+  `backup_dir`, so a conversion is skipped if there isn't room. `--no-backup`
+  deletes the original once the `.m4b` is verified instead (no undo).
+- **Timestamps** of the original are put on the `.m4b` (`preserve_mtime`).
+- **ffmpeg** is found on `PATH`, or set `ffmpeg` in the config. Without it,
+  renames still happen and the other cases are listed as skipped.
+
+In the menu it is action **16**; in the web UI, **Convert .mp4 -> .m4b** on any
+folder in Libraries, or the *Convert .mp4 to .m4b first* box on Organize. The
+browser marks `.mp4` files and says how many a folder holds.
 
 ### Placeholder tags
 
@@ -425,15 +472,28 @@ mutagen is still the only hard dependency. The CLI and menu are unchanged.
 
 Pages:
 
-- **Libraries** — pick a root (or one folder inside it), set tag options, then
-  **Scan**, **Verify**, **Preview tag** or **Write tags**.
+- **Libraries** — a folder browser. Click down from a library through
+  Author / Series / Book with clickable breadcrumbs; it reopens where you last
+  were. Each folder lists its subfolders (with a filter when there are many)
+  and its audio files with their current title, album, author, series, ASIN,
+  length and size (tags are read only for the folder you open, the first 300
+  files). In a book folder it also lists the book(s) a tag run would see there,
+  marking any already waiting in Review. From any folder you can:
+  - **Scan**, **Verify**, **Preview tag** or **Write tags** on just that folder
+    (the preview lock applies per folder), and Organize / Rename it;
+  - **Inspect** the folder, a book or one file: the same raw tag dump as the
+    `inspect` command (up to 50 files);
+  - **Find on Audible** for a book: search with its title/author or paste an
+    ASIN or audible.com URL, then **Write this**. Only that book is written
+    (other books sharing the folder are left alone), with your tag options,
+    and it leaves the review queue if it was in it.
 - **Books** — the results of any finished run, filterable by status and text.
 - **Review** — the review queue (below).
 - **Jobs** — every run with its live log. **Cancel** stops after the current
   book exactly like Ctrl-C: the snapshot is flushed, so the run can be rolled
   back.
-- **Organize / Rename** — preview shows the full plan; write with
-  *abort on any conflict* or *clean ones only*.
+- **Organize / Rename** — for the folder you are on in Libraries. Preview
+  shows the full plan; write with *abort on any conflict* or *clean ones only*.
 - **Rollback** — the snapshot list; preview, then restore.
 - **Settings** — every config key, saved to the same file the CLI reads.
 
@@ -460,7 +520,7 @@ browser must be inside a configured root, and only whitelisted options ever reac
 the command line. Put it behind your reverse proxy for TLS.
 
 **Docker.** docker-dashboard's *Audiobooks* app builds an image from this file
-(python:3.12-slim + mutagen, certifi, rapidfuzz, PyYAML, Pillow), runs `serve`
+(python:3.12-slim + ffmpeg, mutagen, certifi, rapidfuzz, PyYAML, Pillow), runs `serve`
 as your UID/GID with `ABT_CONFIG_DIR=/config`, and mounts your shares under
 `/library`.
 
@@ -497,6 +557,8 @@ genre: "Audiobook"
 match_threshold: 82
 title_only_threshold: 90
 ask_below: 100
+ffmpeg: ""              # path to ffmpeg for 'convert'; empty = find it on PATH
+convert_bitrate: ""     # AAC bitrate when 'convert' re-encodes; empty = match the source
 ```
 
 **`provider_order` is precedence.** The first provider to supply a field wins;
@@ -633,7 +695,9 @@ Ctrl-C during a run stops cleanly rather than aborting mid-file, and prints the
 rollback command for that run.
 
 Rollback restores the fields this tool manages. It does not restore foreign
-frames it never read.
+frames it never read. It also undoes `convert`: renamed files get their `.mp4`
+name back, and remuxed or re-encoded ones get their original `.mp4` back from
+the snapshot.
 
 Backup directories are relative to the working directory by default — set
 `backup_dir` to an absolute path if you run from more than one place, or
@@ -717,6 +781,8 @@ See [CHANGELOG.md](CHANGELOG.md).
 ## Plex and Audiobookshelf
 
 **Plex** reads embedded tags, so a normal `--plex` tag run needs nothing extra.
+It treats `.mp4` files as video, though: run `convert` first (see
+[.mp4 audiobooks and Plex](#mp4-audiobooks-and-plex)).
 Set the library to **Album sorting: By Name** for series grouping, and
 `--write-cover-file` if you want a `cover.jpg` in each folder as well as the
 embedded art.
