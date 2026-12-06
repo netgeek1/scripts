@@ -66,7 +66,8 @@ Apps that work on files can use folders on this host or SMB shares on a NAS. The
 ### Audiobooks in five steps
 
 1. **Pin the source.** The image is built on this host from `audiobook-tagger.py` in `netgeek1/scripts`. The script
-   ships with a pinned commit (`AUDIOBOOKS_REF_DEFAULT`). If that is empty, set one in **Apps → Audiobooks**:
+   ships pinned to a known-good commit (`AUDIOBOOKS_REF_DEFAULT`), so usually there is nothing to do. To run a newer
+   audiobook-tagger, set in **Apps → Audiobooks**:
    - `AUDIOBOOKS_REF`: a commit that has `audiobook-tagger/audiobook-tagger.py` 2.0.0 or later, or
    - `AUDIOBOOKS_SOURCE`: the path of a local copy.
 2. **Turn it on:** **Apps → T → Audiobooks**. Keep the name `audiobooks`. Leave the port empty when you have a
@@ -83,13 +84,17 @@ Apps that work on files can use folders on this host or SMB shares on a NAS. The
 
 Then, in the web UI:
 
-1. **Libraries → Preview tag.** This writes nothing and shows what would happen.
+1. **Libraries.** Click down to the folder you want to work on (a whole library, an author, or one book); it
+   lists the files with their current tags. **Preview tag** writes nothing and shows what would happen.
 2. **Write tags.** It unlocks only after a preview with the same options and settings.
    - Certain matches are written.
    - Everything else goes to **Review**.
 3. **Review.** For each book, pick the right Audible edition, search, paste an ASIN, or skip it. Then choose
    **Write N decided book(s)**.
-4. **Rollback.** Undoes any run.
+4. **One book by hand:** open its folder, **Find on Audible**, pick the right edition, **Write this**.
+5. **`.mp4` files:** Plex treats them as video. On their folder (or the whole library), **Preview convert**, then
+   **Convert** turns them into `.m4b` (needs audiobook-tagger 2.1.0 or later).
+6. **Rollback.** Undoes any run, conversions included.
 
 Settings, backups and the review queue are kept in `/opt/stacks/audiobooks/config`. They survive restarts,
 updates, and an export/import to a new host.
