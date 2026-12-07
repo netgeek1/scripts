@@ -25,7 +25,7 @@
 set -Eeuo pipefail
 umask 022
 
-readonly SCRIPT_VERSION="3.3.2"
+readonly SCRIPT_VERSION="3.4.0"
 readonly SCRIPT_NAME="docker-dashboard"
 SCRIPT_PATH="$(readlink -f "${BASH_SOURCE[0]}")"
 readonly SCRIPT_PATH
@@ -109,12 +109,12 @@ CONF_KEYS=( DASH_MODE DASH_TITLE DOMAIN DASH_SUBDOMAIN HOST_ADDR EXTRA_NAMES HTT
             GUAC_DB_NAME GUAC_DB_USER
             APP_MESHCENTRAL MESHCENTRAL_IMAGE MESHCENTRAL_SUBDOMAIN MESHCENTRAL_PORT
             APP_GVM GVM_SUBDOMAIN GVM_COMPOSE_URL
-            APP_FILEBOT FILEBOT_VARIANT FILEBOT_IMAGE FILEBOT_SUBDOMAIN FILEBOT_WEB_PORT FILEBOT_WEB_USER FILEBOT_UID FILEBOT_GID
+            APP_FILEBOT FILEBOT_VARIANT FILEBOT_IMAGE FILEBOT_SUBDOMAIN FILEBOT_WEB_PORT FILEBOT_WEB_USER FILEBOT_NO_PASSWORD FILEBOT_UID FILEBOT_GID
             FILEBOT_MOUNTS FILEBOT_SMB_USER FILEBOT_SMB_DOMAIN FILEBOT_SMB_VERS FILEBOT_SMB_OPTS FILEBOT_EXTRA_ENV
             APP_NETBOOT NETBOOT_IMAGE NETBOOT_SUBDOMAIN NETBOOT_ACCESS NETBOOT_WEB_PORT NETBOOT_WEB_USER NETBOOT_ASSETS_PORT
             NETBOOT_TFTP_PORT NETBOOT_MENU_VERSION NETBOOT_UID NETBOOT_GID
             NETBOOT_MOUNTS NETBOOT_SMB_USER NETBOOT_SMB_DOMAIN NETBOOT_SMB_VERS NETBOOT_SMB_OPTS NETBOOT_EXTRA_ENV
-            APP_AUDIOBOOKS AUDIOBOOKS_SUBDOMAIN AUDIOBOOKS_WEB_PORT AUDIOBOOKS_UID AUDIOBOOKS_GID AUDIOBOOKS_REF AUDIOBOOKS_SOURCE
+            APP_AUDIOBOOKS AUDIOBOOKS_SUBDOMAIN AUDIOBOOKS_WEB_PORT AUDIOBOOKS_NO_PASSWORD AUDIOBOOKS_UID AUDIOBOOKS_GID AUDIOBOOKS_REF AUDIOBOOKS_SOURCE
             AUDIOBOOKS_MOUNTS AUDIOBOOKS_SMB_USER AUDIOBOOKS_SMB_DOMAIN AUDIOBOOKS_SMB_VERS AUDIOBOOKS_SMB_OPTS AUDIOBOOKS_EXTRA_ENV )
 declare -A CFG=()
 declare -A SECRETS=()
@@ -467,6 +467,7 @@ set_default_config() {
         [FILEBOT_SUBDOMAIN]="filebot"
         [FILEBOT_WEB_PORT]=""
         [FILEBOT_WEB_USER]="admin"
+        [FILEBOT_NO_PASSWORD]="no"
         [FILEBOT_UID]="1000"
         [FILEBOT_GID]="1000"
         [FILEBOT_MOUNTS]="volume1=./media"
@@ -495,6 +496,7 @@ set_default_config() {
         [APP_AUDIOBOOKS]="no"
         [AUDIOBOOKS_SUBDOMAIN]="audiobooks"
         [AUDIOBOOKS_WEB_PORT]=""
+        [AUDIOBOOKS_NO_PASSWORD]="no"
         [AUDIOBOOKS_UID]="1000"
         [AUDIOBOOKS_GID]="1000"
         [AUDIOBOOKS_REF]=""
@@ -642,6 +644,10 @@ save_secrets() {
 }
 
 secret_is_set() { [[ -n "${SECRETS[$1]:-}" ]]; }
+# Logins that may be turned off on purpose: secret -> the yes/no setting that does it
+declare -A NOPASS_KEY=( [PIHOLE_PASSWORD]=PIHOLE_NO_PASSWORD [FILEBOT_WEB_PASSWORD]=FILEBOT_NO_PASSWORD
+                        [AUDIOBOOKS_WEB_PASSWORD]=AUDIOBOOKS_NO_PASSWORD )
+nopass() { local k=${NOPASS_KEY[$1]:-}; [[ -n "$k" && "${CFG[$k]:-no}" == yes ]]; }   # nopass SECRET
 gen_password()  { openssl rand -base64 24 | tr -d '/+=\n' | cut -c1-24; }
 
 # ensure_app_secrets -- generate whatever an enabled app needs and isn't set yet
@@ -653,7 +659,7 @@ ensure_app_secrets() {
             secret_is_set "$k" && continue
             # an existing Pi-hole keeps the password in its pihole.toml
             [[ "$k" == PIHOLE_PASSWORD && -f "$(app_dir pihole)/etc-pihole/pihole.toml" ]] && continue
-            [[ "$k" == PIHOLE_PASSWORD && "${CFG[PIHOLE_NO_PASSWORD]}" == yes ]] && continue
+            nopass "$k" && continue                     # that login is turned off
             SECRETS[$k]=$(gen_password); changed=1
             log_ok "Generated $k (view it in the Secrets menu: K)"
         done
@@ -1514,21 +1520,29 @@ render_app_filebot() {
         jlesage)
             printf '      USER_ID: "%s"\n      GROUP_ID: "%s"\n' "${CFG[FILEBOT_UID]}" "${CFG[FILEBOT_GID]}"
             # HTTPS inside the container lets the login page work without "allow insecure"; the proxy talks TLS to it
-            printf '      SECURE_CONNECTION: "1"\n      WEB_AUTHENTICATION: "1"\n'
-            printf '      WEB_AUTHENTICATION_USERNAME: %s\n' "$(yaml_str "${CFG[FILEBOT_WEB_USER]}")"
-            printf '      WEB_AUTHENTICATION_PASSWORD: "${FILEBOT_WEB_PASSWORD:?err}"\n'
+            if nopass FILEBOT_WEB_PASSWORD; then printf '      SECURE_CONNECTION: "1"\n      WEB_AUTHENTICATION: "0"\n'
+            else
+                printf '      SECURE_CONNECTION: "1"\n      WEB_AUTHENTICATION: "1"\n'
+                printf '      WEB_AUTHENTICATION_USERNAME: %s\n' "$(yaml_str "${CFG[FILEBOT_WEB_USER]}")"
+                printf '      WEB_AUTHENTICATION_PASSWORD: "${FILEBOT_WEB_PASSWORD:?err}"\n'
+            fi
             printf '      VNC_LISTENING_PORT: "-1"\n      KEEP_APP_RUNNING: "1"\n      AMC_ENABLED: "0"\n' ;;
         node)
             printf '      PUID: "%s"\n      PGID: "%s"\n' "${CFG[FILEBOT_UID]}" "${CFG[FILEBOT_GID]}"
-            printf '      FILEBOT_NODE_AUTH: "BASIC"\n'
-            printf '      FILEBOT_NODE_AUTH_USER: %s\n' "$(yaml_str "${CFG[FILEBOT_WEB_USER]}")"
-            printf '      FILEBOT_NODE_AUTH_PASS: "${FILEBOT_WEB_PASSWORD:?err}"\n' ;;
+            if nopass FILEBOT_WEB_PASSWORD; then :     # the image's login is opt-in (FILEBOT_NODE_AUTH=BASIC): leave it out
+            else
+                printf '      FILEBOT_NODE_AUTH: "BASIC"\n'
+                printf '      FILEBOT_NODE_AUTH_USER: %s\n' "$(yaml_str "${CFG[FILEBOT_WEB_USER]}")"
+                printf '      FILEBOT_NODE_AUTH_PASS: "${FILEBOT_WEB_PASSWORD:?err}"\n'
+            fi ;;
         *)
             printf '      PUID: "%s"\n      PGID: "%s"\n' "${CFG[FILEBOT_UID]}" "${CFG[FILEBOT_GID]}"
-            printf '      XPRA_AUTH: "password:value=${FILEBOT_WEB_PASSWORD:?err}"\n' ;;
+            # xpra: XPRA_AUTH=none is the image's documented "no login" (e.g. behind a proxy)
+            if nopass FILEBOT_WEB_PASSWORD; then printf '      XPRA_AUTH: "none"\n'
+            else printf '      XPRA_AUTH: "password:value=${FILEBOT_WEB_PASSWORD:?err}"\n'; fi ;;
     esac
     while IFS=$'\t' read -r k v; do
-        [[ "$k" =~ ^(TZ|USER_ID|GROUP_ID|PUID|PGID|WEB_AUTHENTICATION_PASSWORD|FILEBOT_NODE_AUTH_PASS|XPRA_AUTH)$ ]] && continue
+        [[ "$k" =~ ^(TZ|USER_ID|GROUP_ID|PUID|PGID|WEB_AUTHENTICATION|WEB_AUTHENTICATION_PASSWORD|FILEBOT_NODE_AUTH|FILEBOT_NODE_AUTH_PASS|XPRA_AUTH)$ ]] && continue
         printf '      %s: %s\n' "$k" "$(yaml_str "$v")"
     done < <(kv_pairs "${CFG[FILEBOT_EXTRA_ENV]}")
     if [[ "$variant" == jlesage ]]; then printf '    volumes:\n      - "./config:/config"\n'
@@ -1671,6 +1685,17 @@ audiobooks_fetch() {   # audiobooks_fetch BUILD_DIR -- put audiobook-tagger.py t
     printf 'ref:%s\n' "$ref" >"$d/.source"
     log_ok "Audiobooks: audiobook-tagger.py $v @ ${ref:0:7}"
 }
+audiobooks_auth_check() {   # no login needs a script that can run without one (2.3.0+)
+    local f=$1 v
+    nopass AUDIOBOOKS_WEB_PASSWORD || return 0
+    [[ -f "$f" ]] || return 0                   # dry run: nothing downloaded to check
+    v=$(sed -n 's/^__version__ = "\(.*\)"/\1/p' "$f" | head -1)
+    if [[ "$(printf '%s\n' 2.3.0 "$v" | sort -V | head -1)" != 2.3.0 ]]; then
+        log_error "Audiobooks: AUDIOBOOKS_NO_PASSWORD=yes needs audiobook-tagger 2.3.0 or later; this source is $v."
+        log_error "  Pin a newer commit (AUDIOBOOKS_REF), or set a password: --set-secret AUDIOBOOKS_WEB_PASSWORD"
+        return 1
+    fi
+}
 audiobooks_image() {   # dd-audiobooks:<hash of Dockerfile + script>
     local f; f="$(app_dir audiobooks)/build/audiobook-tagger.py"
     if [[ -s "$f" ]]; then printf '%s:%s' "$AUDIOBOOKS_IMAGE_REPO" "$({ audiobooks_dockerfile; cat "$f"; } | sha256sum | cut -c1-12)"
@@ -1696,10 +1721,11 @@ render_app_audiobooks() {
     [[ -n "$wp" ]] && { printf '    ports:\n'; render_port "$wp" "$AUDIOBOOKS_PORT"; }
     printf '    environment:\n      TZ: %s\n' "$(yaml_str "${CFG[TIMEZONE]}")"
     printf '      ABT_CONFIG_DIR: "/config"\n      ABT_PORT: "%s"\n' "$AUDIOBOOKS_PORT"
-    printf '      ABT_WEB_PASSWORD: "${AUDIOBOOKS_WEB_PASSWORD:?err}"\n'
+    if nopass AUDIOBOOKS_WEB_PASSWORD; then printf '      ABT_WEB_AUTH: "off"\n'      # needs audiobook-tagger 2.3.0+
+    else printf '      ABT_WEB_PASSWORD: "${AUDIOBOOKS_WEB_PASSWORD:?err}"\n'; fi
     roots=$(audiobooks_roots || true); [[ -n "$roots" ]] && printf '      ABT_LIBRARY_ROOTS: %s\n' "$(yaml_str "$roots")"
     while IFS=$'\t' read -r k v; do
-        [[ "$k" =~ ^(TZ|ABT_CONFIG_DIR|ABT_PORT|ABT_WEB_PASSWORD|ABT_LIBRARY_ROOTS)$ ]] && continue
+        [[ "$k" =~ ^(TZ|ABT_CONFIG_DIR|ABT_PORT|ABT_WEB_PASSWORD|ABT_WEB_AUTH|ABT_LIBRARY_ROOTS)$ ]] && continue
         printf '      %s: %s\n' "$k" "$(yaml_str "$v")"
     done < <(kv_pairs "${CFG[AUDIOBOOKS_EXTRA_ENV]}")
     printf '    volumes:\n      - "./config:/config"\n'
@@ -1898,6 +1924,7 @@ JSON
             share_prepare_local audiobooks
             share_smb_check audiobooks || return 1
             audiobooks_fetch "$d/build" || return 1
+            audiobooks_auth_check "$d/build/audiobook-tagger.py" || return 1
             audiobooks_dockerfile | write_file "$d/build/Dockerfile" 644 root:root ;;
         gvm)
             if [[ ! -f "$d/compose.yaml" ]]; then
@@ -5060,8 +5087,11 @@ cfg_app() {   # per-app settings
             ask_valid FILEBOT_IMAGE "Image" v_image_opt
             ask_valid FILEBOT_SUBDOMAIN "Name (-> $(fqdn "${CFG[FILEBOT_SUBDOMAIN]}"))" v_sub
             ask_valid FILEBOT_WEB_PORT "Direct port on the host (- for proxy only)" v_port_opt
-            [[ "$(filebot_variant)" == xpra ]] && log_info "Login: password only (vault FILEBOT_WEB_PASSWORD)." \
-                || ask_valid FILEBOT_WEB_USER "Web login user" v_user
+            ask_valid FILEBOT_NO_PASSWORD "Web login WITHOUT a password (yes/no) - only on a network you trust" v_yesno
+            if [[ "${CFG[FILEBOT_NO_PASSWORD]}" != yes ]]; then
+                [[ "$(filebot_variant)" == xpra ]] && log_info "Login: password only (vault FILEBOT_WEB_PASSWORD)." \
+                    || ask_valid FILEBOT_WEB_USER "Web login user" v_user
+            else log_warn "FileBot: no login - anyone who can reach it can rename and move your files."; fi
             ask_valid FILEBOT_UID "Run as user ID (file owner on local folders and SMB mounts)" v_num
             ask_valid FILEBOT_GID "Run as group ID" v_num
             ask_valid FILEBOT_EXTRA_ENV "Extra settings, K=V;K=V (- to clear)" v_kv
@@ -5098,7 +5128,10 @@ cfg_app() {   # per-app settings
             ask_valid AUDIOBOOKS_SOURCE "Build from a local audiobook-tagger.py instead (absolute path; - for none)" v_abs_file_opt
             ask_valid AUDIOBOOKS_SUBDOMAIN "Name (-> $(fqdn "${CFG[AUDIOBOOKS_SUBDOMAIN]}"))" v_sub
             ask_valid AUDIOBOOKS_WEB_PORT "Direct port on the host (- for proxy only; needed without a domain, else $AUDIOBOOKS_PORT)" v_port_opt
-            log_info "Login: password only (vault AUDIOBOOKS_WEB_PASSWORD, generated on first apply)."
+            ask_valid AUDIOBOOKS_NO_PASSWORD "Web login WITHOUT a password (yes/no) - only on a network you trust" v_yesno
+            if [[ "${CFG[AUDIOBOOKS_NO_PASSWORD]}" != yes ]]; then
+                log_info "Login: password only (vault AUDIOBOOKS_WEB_PASSWORD, generated on first apply)."
+            else log_warn "Audiobooks: no login - anyone who can reach it can tag, convert, organize and roll back (needs audiobook-tagger 2.3.0+)."; fi
             ask_valid AUDIOBOOKS_UID "Run as user ID (file owner on local folders and SMB mounts)" v_num
             ask_valid AUDIOBOOKS_GID "Run as group ID" v_num
             ask_valid AUDIOBOOKS_EXTRA_ENV "Extra settings, K=V;K=V (- to clear)" v_kv
@@ -5221,24 +5254,24 @@ menu_apps() {
 }
 
 secret_state() {   # what the Secrets menu shows for NAME
-    if [[ "$1" == PIHOLE_PASSWORD && "${CFG[PIHOLE_NO_PASSWORD]}" == yes ]]; then printf 'none (login without a password)'
+    if nopass "$1"; then printf 'none (login without a password)'
     elif secret_is_set "$1"; then printf 'set'
     elif [[ "$1" == PIHOLE_PASSWORD && -f "$(app_dir pihole)/etc-pihole/pihole.toml" ]]; then printf "%snot managed (Pi-hole's own pihole.toml password)%s" "$D" "$NC"
     else printf '%snot set%s' "$D" "$NC"; fi
 }
 
-# secret_change NAME VALUE -- VALUE "" = generate; for PIHOLE_PASSWORD, "-" = no password at all
+# secret_change NAME VALUE -- VALUE "" = generate; "-" = no password at all (only for the logins in NOPASS_KEY)
 secret_change() {
     local k=$1 v=$2
     in_list "$k" "${SECRET_KEYS[@]}" || die "Unknown secret '$k' (one of: ${SECRET_KEYS[*]})."
     load_secrets
-    if [[ "$k" == PIHOLE_PASSWORD && "$v" == - ]]; then
-        CFG[PIHOLE_NO_PASSWORD]=yes; save_config
+    if [[ "$v" == - && -n "${NOPASS_KEY[$k]:-}" ]]; then
+        CFG[${NOPASS_KEY[$k]}]=yes; save_config
         unset "SECRETS[$k]"; save_secrets
-        log_ok "Pi-hole will have no web password (takes effect on apply)"
+        log_ok "$k: no password - that login is off (takes effect on apply)"
         return 0
     fi
-    [[ "$v" == - ]] && die "'-' (no password) is only allowed for PIHOLE_PASSWORD."
+    [[ "$v" == - ]] && die "'-' (no password) is only allowed for: ${!NOPASS_KEY[*]}."
     [[ "$k" == *_SMB_PASSWORD && -z "$v" ]] && die "Enter the SMB share's password (it can't be generated)."
     [[ "$k" == FILEBOT_WEB_PASSWORD && "$v" == *[,\$\"]* ]] && die "FILEBOT_WEB_PASSWORD may not contain , \$ or \" (xpra's login option syntax)."
     v=${v:-$(gen_password)}
@@ -5247,7 +5280,7 @@ secret_change() {
             || die "Could not change the password in PostgreSQL; vault not changed."
         log_ok "PostgreSQL user password changed (apply restarts Guacamole with it)"
     fi
-    if [[ "$k" == PIHOLE_PASSWORD && "${CFG[PIHOLE_NO_PASSWORD]}" == yes ]]; then CFG[PIHOLE_NO_PASSWORD]=no; save_config; fi
+    if nopass "$k"; then CFG[${NOPASS_KEY[$k]}]=no; save_config; fi      # a password turns the login back on
     SECRETS[$k]=$v; save_secrets
     case "$k" in
         PIHOLE_PASSWORD|GUAC_DB_PASSWORD) log_info "Takes effect on the next apply (menu 5, or --apply)." ;;
@@ -5262,7 +5295,7 @@ show_secret() {   # --show-secret NAME
     local k=$1
     in_list "$k" "${SECRET_KEYS[@]}" || die "Unknown secret '$k' (one of: ${SECRET_KEYS[*]})."
     load_secrets
-    if [[ "$k" == PIHOLE_PASSWORD && "${CFG[PIHOLE_NO_PASSWORD]}" == yes ]]; then echo "(none: Pi-hole login has no password)"; return 0; fi
+    if nopass "$k"; then echo "(none: that login is turned off)"; return 0; fi
     if secret_is_set "$k"; then printf '%s\n' "${SECRETS[$k]}"; return 0; fi
     if [[ "$k" == PIHOLE_PASSWORD ]]; then
         log_info "Not managed here: Pi-hole uses the password in its own pihole.toml (carried over from the old host)."
@@ -5285,7 +5318,7 @@ menu_secrets() {
             r) read -rp "  Name: " k || continue; in_list "$k" "${SECRET_KEYS[@]}" || { log_warn "Unknown"; continue; }
                ( show_secret "$k" ) | sed 's/^/  /' || true ;;
             c) read -rp "  Name: " k || continue; in_list "$k" "${SECRET_KEYS[@]}" || { log_warn "Unknown"; continue; }
-               [[ "$k" == PIHOLE_PASSWORD ]] && log_info "Enter - for NO password (Pi-hole login without one)."
+               [[ -n "${NOPASS_KEY[$k]:-}" ]] && log_info "Enter - for NO password (that login turned off)."
                read -rsp "  New value (empty = generate): " v || true; echo
                menu_action secret_change "$k" "$v"
                load_config; SECRETS_LOADED=0; load_secrets     # it ran in a subshell: pick up what it saved
@@ -5501,6 +5534,12 @@ self_test() {
     st "audiobooks: pinned source + local file" '( set_default_config; DRY_RUN=0; STACKS_DIR="$t/ab2"; d="$t/ab2/audiobooks/build"; mkdir -p "$d"; [[ $(audiobooks_ref) == "$AUDIOBOOKS_REF_DEFAULT" && "$AUDIOBOOKS_REF_DEFAULT" =~ ^[0-9a-f]{40}$ ]] && ! DD_AUDIOBOOKS_URL="file://$t/missing" audiobooks_fetch "$d" 2>/dev/null && CFG[AUDIOBOOKS_REF]=abc1234 && DD_AUDIOBOOKS_URL="file://$t/abt.py" audiobooks_fetch "$d" && [[ "$(cat "$d/.source")" == ref:abc1234 ]] && i1=$(audiobooks_image) && [[ "$i1" == dd-audiobooks:????????????  ]] && DD_AUDIOBOOKS_URL="file://$t/missing" audiobooks_fetch "$d" && echo "# changed" >>"$t/abt.py" && CFG[AUDIOBOOKS_SOURCE]="$t/abt.py" && audiobooks_fetch "$d" && [[ "$(audiobooks_image)" != "$i1" ]] && CFG[AUDIOBOOKS_SOURCE]="$t/notabt.py" && ! audiobooks_fetch "$d" 2>/dev/null && CFG[AUDIOBOOKS_SOURCE]="$t/old.py" && ! audiobooks_fetch "$d" 2>/dev/null )'
     st "audiobooks: new ref downloads again" '( set_default_config; DRY_RUN=0; d="$t/ab3"; mkdir -p "$d"; CFG[AUDIOBOOKS_REF]=aaa1111; DD_AUDIOBOOKS_URL="file://$t/abt.py" audiobooks_fetch "$d" && CFG[AUDIOBOOKS_REF]=bbb2222 && ! DD_AUDIOBOOKS_URL="file://$t/notabt.py" audiobooks_fetch "$d" 2>/dev/null && [[ "$(cat "$d/.source")" == ref:aaa1111 ]] )'
     st "audiobooks: dockerfile"             '( d=$(audiobooks_dockerfile); [[ "$d" == *"FROM python:3.12-slim"* && "$d" == *"apt-get install -y --no-install-recommends ffmpeg"* && "$d" == *"pip install --no-cache-dir mutagen certifi rapidfuzz PyYAML Pillow"* && "$d" == *"ABT_CONFIG_DIR=/config"* && "$d" == *"CMD [\"serve\"]"* ]] )'
+    st "no password: filebot xpra"          '( allcfg; CFG[APP_FILEBOT]=yes; CFG[FILEBOT_MOUNTS]="volume1=./m"; CFG[FILEBOT_NO_PASSWORD]=yes; c=$(render_app_filebot); [[ "$c" == *"XPRA_AUTH: \"none\""* && "$c" != *FILEBOT_WEB_PASSWORD* ]] )'
+    st "no password: filebot node + jlesage" '( allcfg; CFG[APP_FILEBOT]=yes; CFG[FILEBOT_MOUNTS]="volume1=./m"; CFG[FILEBOT_NO_PASSWORD]=yes; CFG[FILEBOT_VARIANT]=node; c=$(render_app_filebot); [[ "$c" != *FILEBOT_NODE_AUTH* && "$c" != *FILEBOT_WEB_PASSWORD* ]] && CFG[FILEBOT_VARIANT]=jlesage && c=$(render_app_filebot) && [[ "$c" == *"WEB_AUTHENTICATION: \"0\""* && "$c" != *WEB_AUTHENTICATION_PASSWORD* && "$c" != *FILEBOT_WEB_PASSWORD* ]] && CFG[FILEBOT_EXTRA_ENV]="WEB_AUTHENTICATION=1" && [[ "$(render_app_filebot)" != *"WEB_AUTHENTICATION: \"1\""* ]] )'
+    st "no password: filebot default keeps login" '( allcfg; CFG[APP_FILEBOT]=yes; CFG[FILEBOT_MOUNTS]="volume1=./m"; [[ "$(render_app_filebot)" == *"XPRA_AUTH: \"password:value=\${FILEBOT_WEB_PASSWORD:?err}\""* ]] )'
+    st "no password: audiobooks"            '( allcfg; STACKS_DIR="$t/ab4"; CFG[APP_AUDIOBOOKS]=yes; CFG[AUDIOBOOKS_NO_PASSWORD]=yes; c=$(render_app_audiobooks); [[ "$c" == *"ABT_WEB_AUTH: \"off\""* && "$c" != *AUDIOBOOKS_WEB_PASSWORD* ]] && CFG[AUDIOBOOKS_NO_PASSWORD]=no && [[ "$(render_app_audiobooks)" == *"ABT_WEB_PASSWORD: \"\${AUDIOBOOKS_WEB_PASSWORD:?err}\""* ]] )'
+    st "no password: audiobooks needs 2.3.0" '( set_default_config; CFG[AUDIOBOOKS_NO_PASSWORD]=yes; printf "__version__ = \"2.2.0\"\n" >"$t/v22.py"; printf "__version__ = \"2.3.0\"\n" >"$t/v23.py"; printf "__version__ = \"2.10.1\"\n" >"$t/v210.py"; ! audiobooks_auth_check "$t/v22.py" 2>/dev/null && audiobooks_auth_check "$t/v23.py" && audiobooks_auth_check "$t/v210.py" && CFG[AUDIOBOOKS_NO_PASSWORD]=no && audiobooks_auth_check "$t/v22.py" )'
+    st "no password: vault + secret handling" '( set_default_config; CONF_FILE="$t/np.conf"; save_config() { :; }; save_secrets() { :; }; load_secrets() { :; }; SECRETS=(); CFG[AUDIOBOOKS_NO_PASSWORD]=yes; CFG[APP_AUDIOBOOKS]=yes; CFG[APP_FILEBOT]=yes; CFG[FILEBOT_NO_PASSWORD]=yes; ensure_app_secrets >/dev/null; [[ -z "${SECRETS[AUDIOBOOKS_WEB_PASSWORD]:-}" && -z "${SECRETS[FILEBOT_WEB_PASSWORD]:-}" && "$(secret_state FILEBOT_WEB_PASSWORD)" == none* ]] && CFG[FILEBOT_NO_PASSWORD]=no && secret_change FILEBOT_WEB_PASSWORD - >/dev/null && [[ "${CFG[FILEBOT_NO_PASSWORD]}" == yes ]] && secret_change AUDIOBOOKS_WEB_PASSWORD abc >/dev/null && [[ "${CFG[AUDIOBOOKS_NO_PASSWORD]}" == no && "${SECRETS[AUDIOBOOKS_WEB_PASSWORD]}" == abc ]] && ! ( secret_change GRAFANA_ADMIN_PASSWORD - ) 2>/dev/null )'
     st "urls: every app, proxy + direct"   '( allcfg; CONFIG_LOADED=1; detect_network() { :; }; load_services() { :; }; CFG[APP_NETBOOT]=yes; STACKS_DIR="$t/u"; ss() { :; }; o=$(show_urls 2>&1); [[ "$o" == *"https://netboot.example.net/   (login)"* && "$o" == *"69/udp"*"netboot.xyz TFTP"* && "$o" == *"8080/tcp"*"netboot.xyz assets"* && "$o" == *"direct   http://192.168.0.190:8081/admin/"* ]] )'
     st "nginx: pihole card clicks pass"     '( allcfg; c=$(render_nginx); p=$(sed -n "/server_name pihole/,/^}/p" <<<"$c"); g=$(sed -n "/server_name grafana/,/^}/p" <<<"$c"); [[ "$c" == *"map \"\$request_method:\$http_sec_fetch_site\" \$dd_fetch_site"* && "$p" == *"Sec-Fetch-Site \$dd_fetch_site"* && "$g" != *Sec-Fetch-Site* ]] )'
     st "nginx: pihole / -> /admin/"         '( allcfg; c=$(render_nginx | sed -n "/server_name pihole/,/^}/p"); [[ "$c" == *"location = / { return 302 /admin/; }"* ]] )'
@@ -5725,7 +5764,8 @@ Actions (default: interactive menu)
   --urls (or --ports)        Every address (proxy name and direct link) and every published port, with what is listening
   --change-ip NEW_IP         Point every name, link and Pi-hole record at a new host address, then apply
   --show-secret NAME         Print one stored password (e.g. PIHOLE_PASSWORD)
-  --set-secret NAME          Change one (prompted, or first line of stdin; empty = generate; - = no Pi-hole password)
+  --set-secret NAME          Change one (prompted, or first line of stdin; empty = generate; - = no password
+                             for PIHOLE_PASSWORD, FILEBOT_WEB_PASSWORD or AUDIOBOOKS_WEB_PASSWORD)
   --cert-receive             Push mode: read cert chain + key (PEM) on stdin, validate, deploy (forced SSH command)
   --cert-push-setup [FILE|-] Push mode: create the push user, its forced-command key and the sudoers rule
   --gvm-password             Set the Greenbone admin password from the vault
