@@ -6,6 +6,27 @@ All notable changes to audiobook-tagger. Format loosely follows
 
 ---
 
+## [2.3.0] - 2026-12-06
+
+### Added
+- **`serve --no-auth` / `ABT_WEB_AUTH=off`: the web UI without a login.**
+  Until now `serve` refused to start without `ABT_WEB_PASSWORD` unless it
+  listened on 127.0.0.1 only, so there was no way to run it open on a trusted
+  network or behind a proxy that does its own login. Reproduced: with no
+  password on 0.0.0.0 it logs "refusing to start an open web UI" and stops.
+  - With either switch it starts on any address with no login, and logs a
+    `NO LOGIN` warning saying what anyone who can reach it can do.
+  - `ABT_WEB_AUTH=off` wins over `ABT_WEB_PASSWORD`, so the setting is never
+    ambiguous.
+  - The default is unchanged: no password and no switch still refuses.
+  - With no login, `/login` redirects to the app and **Sign out** is hidden.
+    The `X-ABT` header check on API writes stays on.
+  - Tested by starting the server for real: refused by default; open with
+    `--no-auth`, with `ABT_WEB_AUTH=off`, and with `ABT_WEB_AUTH=off` next to
+    a password. A password alone still locks the API (401).
+
+---
+
 ## [2.2.0] - 2026-12-06
 
 ### Added
