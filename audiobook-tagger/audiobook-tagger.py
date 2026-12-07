@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-audiobook-tagger 2.2.0
+audiobook-tagger 2.3.0
 
 Scan, identify, tag, verify and report on an audiobook library, writing
 Plex- / Audiobookshelf-friendly tags across MP3, M4B/M4A/MP4, FLAC and OGG.
@@ -44,7 +44,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
-__version__ = "2.2.0"
+__version__ = "2.3.0"
 PROGRAM = "audiobook-tagger"
 
 # --------------------------------------------------------------------------
@@ -5965,6 +5965,9 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--host", help="listen address (default 0.0.0.0, or ABT_HOST)")
     sp.add_argument("--port", type=int,
                     help=f"listen port (default {WEB_DEFAULT_PORT}, or ABT_PORT)")
+    sp.add_argument("--no-auth", action="store_true",
+                    help="no login at all, on any address (or ABT_WEB_AUTH=off); for a "
+                         "trusted network or behind a proxy that does its own login")
     sp.add_argument("--library", action="append", metavar="PATH",
                     help="a library root to offer (repeatable; default ABT_LIBRARY_ROOTS, "
                          "then 'library' from the config, then /library)")
@@ -7497,6 +7500,8 @@ def _web_handler_class(app: WebApp):
             q = {k: v[0] for k, v in urllib.parse.parse_qs(url.query).items()}
             path = url.path
             if path == "/login":
+                if not app.password:          # login turned off: nothing to sign in to
+                    return self._send(303, b"", "text/plain", {"Location": "/"})
                 return self._send(200, WEB_LOGIN_HTML.encode("utf-8"),
                                   "text/html; charset=utf-8")
             if path == "/healthz":
@@ -7705,12 +7710,18 @@ def do_serve(args, cfg: Dict[str, Any]) -> int:
 
     host = args.host or os.environ.get("ABT_HOST") or "0.0.0.0"
     port = args.port or int(os.environ.get("ABT_PORT") or WEB_DEFAULT_PORT)
-    password = os.environ.get("ABT_WEB_PASSWORD", "")
+    no_auth = bool(getattr(args, "no_auth", False)) or \
+        os.environ.get("ABT_WEB_AUTH", "").strip().lower() in ("off", "no", "none", "0", "false")
+    password = "" if no_auth else os.environ.get("ABT_WEB_PASSWORD", "")
     loopback = host in ("127.0.0.1", "localhost", "::1")
-    if not password and not loopback:
-        log.error("serve: set ABT_WEB_PASSWORD (or listen on 127.0.0.1 only with "
-                  "--host 127.0.0.1) - refusing to start an open web UI on %s", host)
+    if not password and not loopback and not no_auth:
+        log.error("serve: set ABT_WEB_PASSWORD, or turn the login off on purpose with --no-auth "
+                  "(ABT_WEB_AUTH=off), or listen on 127.0.0.1 only - refusing to start an open "
+                  "web UI on %s", host)
         return 2
+    if no_auth and not loopback:
+        log.warning("serve: NO LOGIN - anyone who can reach %s:%d can tag, convert, organize "
+                    "and roll back this library", host, port)
 
     config_path = Path(args.config).expanduser() if args.config else default_config_path()
     if not config_path.exists():
@@ -7846,6 +7857,7 @@ const j=S.status.job;$("#jobpill").innerHTML=j&&j.status==="running"?
 'Running: <a href="#jobs/'+esc(j.id)+'">'+esc(j.label)+'</a>':"";renderNav()}
 setInterval(refreshStatus,3000);
 $("#logout").onclick=async()=>{await api("/api/logout",{});location.href="/login"};
+refreshStatus().then(()=>{if(S.status&&!S.status.auth)$("#logout").style.display="none"});
 async function run(body){try{const d=await api("/api/run",body);toast("Started: "+d.job.label);
 location.hash="#jobs/"+d.job.id}catch(e){toast(e.message)}}
 function ctimeNote(){return S.status&&!S.status.ctime_supported?
