@@ -492,7 +492,8 @@ mutagen is still the only hard dependency. The CLI and menu are unchanged.
 |---|---|
 | `--port` / `ABT_PORT` | Listen port, default **8585**. |
 | `--host` / `ABT_HOST` | Listen address, default `0.0.0.0`. |
-| `ABT_WEB_PASSWORD` | Single-user password. Required unless `--host 127.0.0.1`. |
+| `ABT_WEB_PASSWORD` | Single-user password. Required unless `--host 127.0.0.1` or the login is turned off. |
+| `--no-auth` / `ABT_WEB_AUTH=off` | No login at all, on any address. For a network you trust, or behind a proxy that does its own login. It logs a `NO LOGIN` warning at start and overrides `ABT_WEB_PASSWORD`. |
 | `--library PATH` (repeatable) / `ABT_LIBRARY_ROOTS` | Library roots offered in the UI (`:`-separated on Linux). Falls back to `library` in the config, then `/library`. |
 | `ABT_CONFIG_DIR` | Where config, logs, backups, reports and the review queue live. |
 
@@ -544,6 +545,11 @@ behind an HTTPS proxy that sends `X-Forwarded-Proto`), and every API write must
 carry an `X-ABT` header a cross-site form cannot set. Library paths sent by the
 browser must be inside a configured root, and only whitelisted options ever reach
 the command line. Put it behind your reverse proxy for TLS.
+
+Without a password and without `--no-auth`, `serve` refuses to listen on
+anything but 127.0.0.1, so an open web UI is always a choice you made. With no
+login the **Sign out** button is hidden and `/login` goes straight to the app.
+The `X-ABT` header check on API writes stays on either way.
 
 **Docker.** docker-dashboard's *Audiobooks* app builds an image from this file
 (python:3.12-slim + ffmpeg, mutagen, certifi, rapidfuzz, PyYAML, Pillow), runs `serve`
