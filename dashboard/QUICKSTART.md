@@ -80,7 +80,9 @@ Apps that work on files can use folders on this host or SMB shares on a NAS. The
    - More shares become `/library2`, `/library3`, ...
 4. **Apply:** **A**. It downloads the script, builds the image, mounts the shares and starts it.
 5. **Sign in:** open `https://audiobooks.domain.com`. The password is shown by
-   `sudo docker-dashboard --show-secret AUDIOBOOKS_WEB_PASSWORD`.
+   `sudo docker-dashboard --show-secret AUDIOBOOKS_WEB_PASSWORD`. On a network you trust you can drop the login:
+   answer **yes** to "Web login WITHOUT a password" in Apps → Audiobooks (FileBot asks the same). For Audiobooks
+   that needs audiobook-tagger 2.3.0 or later.
 
 Then, in the web UI:
 
