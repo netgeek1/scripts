@@ -354,6 +354,11 @@ Without the menu: `sudo docker-dashboard --filebot-add-share 'volume1=//192.168.
 
 - **Address:** `https://filebot.<domain>`. The password is generated into the vault
   (`--show-secret FILEBOT_WEB_PASSWORD`). For `xpra`, a password you set yourself can't contain `,`, `$` or `"`.
+- **No login:** set `FILEBOT_NO_PASSWORD=yes` (Apps → FileBot asks), or `--set-secret FILEBOT_WEB_PASSWORD` with `-`,
+  then apply. Each image gets its own documented way to turn the login off: `xpra` gets `XPRA_AUTH=none`, `node`
+  leaves out its opt-in `FILEBOT_NODE_AUTH`, and `jlesage` gets `WEB_AUTHENTICATION=0`. Anyone who can reach FileBot
+  can then rename and move your files, so only do this on a network you trust. Setting a password turns the login
+  back on.
 - **License:** official images read `/opt/stacks/filebot/data/filebot/license.txt`. Copy your `.psm` there, owned
   by `FILEBOT_UID`, or use the license button in the GUI. For `jlesage`, put the `.psm` in
   `/opt/stacks/filebot/config/`.
@@ -422,7 +427,9 @@ run. Its Libraries page is a folder browser: drill down Author / Series / Book, 
 inspect or look up any folder or book on its own. Turn it on in **Apps → T**; it asks for the settings below and for its libraries.
 
 - **Address:** `https://audiobooks.<domain>`. One password, generated into the vault on the first apply
-  (`--show-secret AUDIOBOOKS_WEB_PASSWORD`). Without a domain or without the proxy it gets the direct port
+  (`--show-secret AUDIOBOOKS_WEB_PASSWORD`). `AUDIOBOOKS_NO_PASSWORD=yes` (or `--set-secret AUDIOBOOKS_WEB_PASSWORD`
+  with `-`) turns the login off: the container gets `ABT_WEB_AUTH=off`. That needs audiobook-tagger 2.3.0 or later;
+  with an older pinned source, apply stops and says so. Without a domain or without the proxy it gets the direct port
   `8585` (or `AUDIOBOOKS_WEB_PORT`).
 - **Libraries:** **Apps → B** (or `--audiobooks-shares`; `--audiobooks-add-share 'library=//server/share'` without
   the menu) works exactly like FileBot's shares, with its own SMB login (`AUDIOBOOKS_SMB_*`, password
@@ -453,6 +460,7 @@ Plex treats `.mp4` as video). The image tag is a hash of the Dockerfile and the 
 | `AUDIOBOOKS_SOURCE` | empty | Build from a local `audiobook-tagger.py` instead (absolute path). It must be 2.0.0 or later (it needs `serve`) |
 | `AUDIOBOOKS_SUBDOMAIN` | `audiobooks` | Proxy name |
 | `AUDIOBOOKS_WEB_PORT` | empty | Direct port on the host. Needed without a proxy name; then it defaults to `8585` |
+| `AUDIOBOOKS_NO_PASSWORD` | `no` | `yes` = web UI without a login (audiobook-tagger 2.3.0+) |
 | `AUDIOBOOKS_MOUNTS` | `library=./library` | Libraries: `NAME=SOURCE;...` like `FILEBOT_MOUNTS` (`library` or an absolute path such as `/library2`) |
 | `AUDIOBOOKS_UID`, `AUDIOBOOKS_GID` | `1000`, `1000` | Runs as, and owns files on SMB mounts as |
 | `AUDIOBOOKS_EXTRA_ENV` | empty | Extra settings `K=V;K=V`, e.g. `ABT_HOST=0.0.0.0` |
@@ -659,7 +667,10 @@ sudo docker-dashboard --apply                           # Pi-hole and Guacamole 
 
 Or use the menu: **K → C**. It offers to apply right away.
 
-**Pi-hole with no password:** enter `-` as the new value (menu or `--set-secret`), then apply. This sets
+**No password (Pi-hole, FileBot, Audiobooks):** for `PIHOLE_PASSWORD`, `FILEBOT_WEB_PASSWORD` or
+`AUDIOBOOKS_WEB_PASSWORD`, enter `-` as the new value (menu or `--set-secret`), then apply. This sets
+`PIHOLE_NO_PASSWORD`, `FILEBOT_NO_PASSWORD` or `AUDIOBOOKS_NO_PASSWORD` to `yes`, the stored password is dropped, and
+none is generated while it stays that way. Setting any value turns the login back on. For Pi-hole: This sets
 `PIHOLE_NO_PASSWORD=yes`, and the container gets `FTLCONF_webserver_api_password: ''`, which is Pi-hole's documented
 way to turn the login off. To turn it back on, set any value. An empty password set inside the container with
 `pihole setpassword` does not survive a container restart; this setting does.
@@ -722,6 +733,7 @@ All settings live in `/etc/docker-dashboard/dashboard.conf` (0600). Use the menu
 | `<APP>_*_PORT` | Direct ports. Blank = not published |
 | `PIHOLE_EXTRA_ENV`, `GRAFANA_EXTRA_ENV` | Extra settings as `K=V;K=V` |
 | `PIHOLE_NO_PASSWORD` | `yes` = Pi-hole web login without a password. Default `no` |
+| `FILEBOT_NO_PASSWORD` | `yes` = FileBot web UI without a login. Default `no` |
 | `FILEBOT_VARIANT`, `FILEBOT_IMAGE` | `xpra`, empty. Variant `xpra`/`node`/`jlesage`; the image only to pin a tag |
 | `DASH_MODE` | `full`. `full`, `proxy` (no landing page) or `none` (no nginx) |
 | `GUACAMOLE_HTTP_PORT` | empty. Direct HTTP port for Guacamole, e.g. without the proxy |
@@ -767,7 +779,7 @@ never touched.
 ## Testing
 
 ```bash
-./docker-dashboard.sh --self-test      # 139 checks, no root or Docker needed
+./docker-dashboard.sh --self-test      # 145 checks, no root or Docker needed
 ```
 
 The self-test covers the compose file and nginx config of every app (YAML-validated), the page JSON, endpoint
