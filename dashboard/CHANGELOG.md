@@ -3,6 +3,29 @@
 All notable changes to **docker-dashboard.sh**. Newest first.
 `SCRIPT_VERSION` in the script is the authoritative version string. Versions follow `MAJOR.MINOR.PATCH`.
 
+## v3.4.0 — 2026-12-06 — FileBot and Audiobooks without a login
+
+### Added
+- **`FILEBOT_NO_PASSWORD` and `AUDIOBOOKS_NO_PASSWORD`** (`yes`/`no`, default `no`). This is the same switch Pi-hole
+  already had (`PIHOLE_NO_PASSWORD`). Apps → FileBot / Audiobooks asks "Web login WITHOUT a password", and warns
+  that anyone who can reach the app can change your files.
+  - **FileBot** gets each image's documented way to turn its login off: `xpra` gets `XPRA_AUTH=none`, `node`
+    leaves out its opt-in `FILEBOT_NODE_AUTH`, and `jlesage` gets `WEB_AUTHENTICATION=0` with no user or password.
+    `FILEBOT_EXTRA_ENV` can't switch it back on behind your back.
+  - **Audiobooks** gets `ABT_WEB_AUTH=off` instead of `ABT_WEB_PASSWORD`. That needs audiobook-tagger 2.3.0, so
+    apply checks the downloaded source's version. With an older pin it stops and says to pin a newer commit or set
+    a password, rather than starting a container that would refuse to run.
+
+### Changed
+- **One no-password mechanism for every login that allows it** (`NOPASS_KEY`), instead of Pi-hole-only checks.
+  - While a login is off, its password is not generated and the Secrets menu shows "none".
+  - `--set-secret <NAME>` with `-` turns it off for `PIHOLE_PASSWORD`, `FILEBOT_WEB_PASSWORD` and
+    `AUDIOBOOKS_WEB_PASSWORD`. Setting any value turns it back on.
+  - Pi-hole behaves exactly as before.
+- Self-test: 145 checks (6 new). They cover each FileBot variant, the Audiobooks compose, the 2.3.0 version gate
+  (including 2.10.1 sorting above 2.3.0), and the vault and `--set-secret` handling. Each was mutation-checked.
+  Both no-login compose files pass `docker compose config`.
+
 ## v3.3.2 — 2026-12-06 — Audiobooks pinned to audiobook-tagger 2.1.0
 
 ### Changed
