@@ -30,8 +30,12 @@ Do this before rooting. Google sign-in on an emulator works best on an unmodifie
 ## 4. Trust the mitmproxy CA (system)
 
 1. Dashboard → **Install CA (system)**.
-2. A Magisk **Superuser request** for *Shell* appears on the screen. Tap **Grant**. You can choose "Forever" to skip this next time.
-3. The device reboots. Status shows **CA (system): yes**.
+2. A Magisk **Superuser request** for *Shell* appears on the screen. Tap **Grant** and choose **Forever**, so the CA can be re-applied
+   after reboots without you.
+3. No reboot is needed. Status shows **CA (system): active**. If an app was already open, force-stop and reopen it.
+
+If the action fails, its output under **Activity** ends with diagnostics. Status shows *re-applying…* briefly after each boot while the
+dashboard puts the CA back.
 
 ## 5. Choose how traffic reaches mitmproxy
 
@@ -87,4 +91,4 @@ sudo android-mitm --apply                 # the emulator cold-boots with the new
 ```
 
 `AVD_DISK_MB` takes effect only after a **Factory reset**. A factory reset keeps root, because the patched ramdisk is in the system image copy.
-It removes the Google sign-in, the apps and the CA module. Repeat steps 2, 4 and 6 afterwards.
+It removes the Google sign-in, the apps and the CA setup. Repeat steps 2, 4 and 6 afterwards.
