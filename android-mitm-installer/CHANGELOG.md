@@ -7,6 +7,29 @@ All notable changes, newest first. There are two components, versioned separatel
 
 Versions follow `MAJOR.MINOR.PATCH`.
 
+## installer v1.0.1 / app v1.1.0 — 2026-12-08
+
+### Fixed
+- **Image build failed** at the SDK step with `Error on ZipFile unknown archive`. sdkmanager is gone: a new build-time helper,
+  `app/tools/sdk-fetch.py`, downloads the emulator and the Google Play system image straight from Google's SDK repository.
+  - It picks the newest stable archive and retries failed downloads.
+  - It checks the size and checksum and tests the zip before unpacking.
+  - When a download keeps arriving corrupted, it says so and names the usual cause (firewall antivirus/web filter/TLS inspection).
+  - New build args `EMULATOR_URL` and `SYSIMG_URL` point the build at a mirror.
+  - Java is no longer needed in the build.
+- **Install CA (system) reported success, but the CA never became active.** The Magisk-module method did not apply on the rootAVD
+  emulator, and the action did not check the result. It now:
+  - mounts a tmpfs over `/system/etc/security/cacerts` as root (`su -mm`, global mount namespace) with the stock CAs plus mitmproxy's;
+  - takes effect immediately, with no reboot;
+  - verifies the certificate is visible before reporting success, and prints diagnostics when it is not;
+  - registers a Magisk `service.d` boot script to re-apply it, and the dashboard re-applies it after each boot as a backstop;
+  - marks the old `mitmproxy_ca` module for removal.
+
+### Changed
+- The dashboard shows *CA (system)* as **active**, **re-applying…** or **no**.
+- Installer self-test: 45 checks (adds the embedded SDK fetcher). App unit tests: 20 (adds SDK manifest parsing and the device CA scripts).
+- README and QUICKSTART updated for the new CA method and the build-download troubleshooting.
+
 ## installer v1.0.0 / app v1.0.0 — 2026-12-08 — first release
 
 ### Installer 1.0.0
