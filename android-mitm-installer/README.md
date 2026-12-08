@@ -17,7 +17,7 @@ Author: netgeek1 & Claude (Anthropic) · License: MIT
 
 | Piece | What it is | Default access |
 |---|---|---|
-| **Emulator** | Android 11 (API 30), `google_apis_playstore` x86_64, KVM-accelerated, headless | runs inside the `android` container |
+| **Emulator** | Android 11 (API 30), `google_apis_playstore` x86_64, KVM-accelerated, headless. Downloaded at build time straight from Google's SDK repository, checksum-verified | runs inside the `android` container |
 | **Screen** | [ws-scrcpy](https://github.com/NetrisTV/ws-scrcpy) v0.8.1 for screen, touch and keyboard in the browser | `http://<host>:8000/` (login) |
 | **Dashboard** | Status and one-click actions (see below) | `http://<host>:8090/` (login) |
 | **mitmweb** | mitmproxy 12.2.3 web UI with two modes: `regular@8080` (explicit proxy) and `wireguard@51820` | `http://<host>:8081/` (mitmweb password) |
@@ -29,8 +29,9 @@ Author: netgeek1 & Claude (Anthropic) · License: MIT
 - **Emulator:** start, stop, cold-boot restart, reboot Android, factory reset.
 - **Baseline:** **Save clean baseline** and **Reset to baseline**, using a named emulator snapshot.
 - **Root:** **Root with Magisk** runs [rootAVD](https://gitlab.com/newbit/rootAVD) and patches the persistent copy of the system image.
-- **Install CA (system):** adds mitmproxy's CA to `/system/etc/security/cacerts` through a minimal Magisk module, so *all* apps trust it.
-  **Install CA (user)** is also available.
+- **Install CA (system):** adds mitmproxy's CA to `/system/etc/security/cacerts`, so *all* apps trust it. As root, it overlays that
+  folder with a tmpfs holding the stock CAs plus mitmproxy's. It takes effect at once (no reboot) and is checked before the action reports
+  success. A Magisk boot script re-applies it after every boot, and the dashboard does too as a backstop. **Install CA (user)** is also available.
 - **Explicit proxy:** on/off. This sets `10.0.2.2:8080` as Android's global HTTP proxy.
 - **WireGuard:**
   - opens the WireGuard app's page in the Play Store
@@ -53,9 +54,10 @@ Google Play images are production builds, so `adb root` does not work on them. A
 To get full HTTPS interception with the Play Store kept, the installer does three things:
 
 1. It roots the image with **Magisk via rootAVD**. The patched ramdisk lives in a persistent copy of the system image under `DATA_DIR/system-images`.
-2. It installs the mitmproxy CA as a **system** CA through a tiny Magisk module (`/data/adb/modules/mitmproxy_ca`).
+2. It installs the mitmproxy CA as a **system** CA by mounting a tmpfs over `/system/etc/security/cacerts` as root. The certificate and
+   script live in `/data/adb/ami-ca`, and `/data/adb/service.d/ami-ca.sh` re-applies them at boot.
 3. It uses **API 30 (Android 11)**. That version still reads system CAs from `/system/etc/security/cacerts`. From Android 14 (API 34) on,
-   CAs come from the Conscrypt APEX module, and the module method is not enough.
+   CAs come from the Conscrypt APEX module, and this overlay is not enough.
 
 Apps that use **certificate pinning** still refuse mitmproxy's certificate. That needs per-app work, for example Frida, which is out of scope here.
 
@@ -180,7 +182,14 @@ Backups contain the CA private key, so keep them private.
   the dashboard (Emulator log) and in menu 9 → 6.
 - **mitmproxy is down after restarting only the android container:** mitmproxy shares its network namespace. Always restart the whole stack with
   `--restart`, never `docker restart` on one container.
-- **Apps still fail TLS:** confirm Status shows *CA (system): yes*. If it does, the app probably pins its certificate.
+- **Apps still fail TLS:** confirm Status shows *CA (system): active*. If it does, force-stop and reopen the app; if it still fails, the app
+  probably pins its certificate.
+- **Install CA (system) fails:** the action prints diagnostics (Magisk version, mounts, files). The usual cause is that Shell has no root:
+  open Magisk → Superuser and allow Shell, then retry.
+- **Build fails downloading the emulator or system image:** the image build fetches them from dl.google.com and verifies size and
+  checksum. If the log says the download keeps arriving corrupted, something on the path is altering it. A firewall's antivirus, web filter
+  or TLS inspection is the usual cause, so exempt dl.google.com. You can also point the build at a mirror with `--build-arg EMULATOR_URL=`
+  or `SYSIMG_URL=`.
 - **Explicit proxy and WireGuard together:** don't use both. Turn the proxy off while the WireGuard tunnel is on.
 - **Root with Magisk** prints rootAVD's own output in Activity. After the automatic cold boot, open Magisk on the screen and accept
   *Additional setup* if it asks. Root actions from the dashboard prompt a **Superuser request** for *Shell*: tap Grant.
