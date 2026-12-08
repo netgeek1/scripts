@@ -1,0 +1,103 @@
+# Changelog
+
+All notable changes, newest first. Two components are versioned separately:
+
+- **installer**: `SCRIPT_VERSION` in `plex-listsync-installer.sh`
+- **app**: `__version__` in `app/app.py`, which is also the image tag
+
+Versions follow `MAJOR.MINOR.PATCH`.
+
+## installer v1.1.0 / app v1.1.0 — 2026-12-08 — streaming services
+
+### App 1.1.0
+- New **Streaming service** source for 15 services (Netflix, HBO Max, Paramount+, Tubi, Apple TV+, Peacock, Pluto
+  TV, Hulu, Prime Video, Disney+, The Roku Channel, Fandango at Home, YouTube, Movies Anywhere, Shudder). List kinds:
+  - **Catalog slices:** new arrivals, leaving soon, top rated, and a filtered slice (genre, years, rating). No
+    full catalogs.
+  - **Top 10 and trending.**
+  - **Your account:** My List, history, purchased library.
+- Each kind tries its methods in a fixed order: **public data**, then **your sessions**, then **Younify via
+  Trakt**. Skipped methods are reported in the run log.
+  - Public data: TMDb watch providers and discover, JustWatch (popular, trending, new titles, expiring), Netflix's
+    official Top 10, FlixPatrol.
+  - TMDb provider IDs and JustWatch codes are looked up per region, cached for a day, and can be overridden.
+- Catalog kinds default to "collections only" (missing titles ignored); Seerr and Radarr/Sonarr remain options.
+- New **Sessions** tab:
+  - Opens the built-in browser through the app, saves each service's session (cookies encrypted with the app key)
+    and restores it after a browser restart.
+  - **Test** and **Debug** (address, raw and cleaned titles, screenshot).
+  - **cookies.txt** upload.
+  - Per-service ID overrides and a region setting.
+  - JSON adapter overrides, to fix or add services without a release.
+- Session adapters (experimental): Netflix My List and viewing history, HBO Max My Stuff, Paramount+ My List,
+  Movies Anywhere library. They detect sign-in redirects ("sign in again"), scroll lazy-loaded grids, press "Show
+  more", and drop UI labels and episode rows.
+- The web UI login now covers every path except `/healthz`, including the noVNC proxy and its websocket.
+- New dependencies: flask-sock, simple-websocket, websocket-client. Gunicorn threads raised to 16 for the browser
+  websocket.
+- 34 unit tests: streaming chain order, TMDb discover parameters, fallbacks, cookies.txt, title cleanup, adapter
+  overrides, routes with the browser off.
+
+### Installer 1.1.0
+- Third container, **browser**: built locally from `browser/` (Debian bookworm-slim with Debian's chromium, Xvfb,
+  x11vnc, noVNC/websockify, socat).
+  - No published ports.
+  - Non-root, read-only root, all capabilities dropped, `no-new-privileges`, memory limit, health check on DevTools.
+- New keys:
+  - `BROWSER_ENABLED` (yes)
+  - `BROWSER_PROFILE` (memory: tmpfs; disk: `DATA_DIR/browser`)
+  - `BROWSER_BASE_IMAGE`
+  - `BROWSER_MEM_LIMIT` (1536m)
+- The app gets `LS_BROWSER_CDP` and `LS_BROWSER_VNC_HOST` when the browser is on.
+- Backups leave out the browser profile. Uninstall removes the browser image. Logs menu: 6) browser container.
+  The wizard asks the browser questions.
+- Self-test: 39 checks (browser service hardening, no ports, memory vs disk profile, browser off, browser build).
+
+## installer v1.0.0 / app v1.0.0 — 2026-12-07 — first release
+
+### Installer 1.0.0
+- Self-contained, menu-driven installer on the standard pattern (docker-base-install.sh / switch-dashboard /
+  gmail-filter-editor). The app source and the Kometa runner are embedded as a checksummed payload, and
+  `--build-standalone` regenerates it from a checkout.
+- Two containers in one compose project:
+  - **app**: built locally; read-only root, all capabilities dropped, `no-new-privileges`, memory limit.
+  - **kometa**: the official `kometateam/kometa` image, pinned to `v2.5.4` and overridable with `KOMETA_IMAGE`.
+    Its entrypoint is replaced by `kometa/kometa-runner.sh` (mounted read-only), which runs Kometa once per request
+    from the app and reports through a state file, a heartbeat (also its health check) and the last run's log.
+- Both run as the `plexlistsync` system account (nologin, not in the docker group).
+- The vault (`systemd-creds`/TPM or OpenSSL) holds the web UI password and a generated **app encryption key**.
+  Both are injected at start and never written to the compose file.
+- docker-dashboard integration: when it's installed, writes `/opt/stacks/custom/plex-listsync/app.conf`
+  (`MANAGED='no'`, subdomain `lists`) and leaves the file alone once you edit it by hand. Removed on uninstall.
+- New actions: `--sync` (one foreground run), `--kometa-log [N]`, `--dashboard`. The Logs menu covers the app, the
+  last Kometa run and the runner.
+- Backups (host-bound tar.gz or portable `.plsbak`) include the app key and skip Kometa's logs and any pending
+  secrets file.
+- Dry-run mode, typed confirmations, run logs (20 kept), lock file.
+- Self-test: 34 checks (compose with both services, secrets never in compose, runner wiring, healthcheck escaping,
+  pinned Kometa tag, dashboard entry).
+
+### App 1.0.0
+- Web UI (Dashboard, Lists, Profiles, Connections, Kometa & schedule) with basic auth.
+- Sources plex-listsync resolves itself, all completed to TMDb IDs:
+  - Plex watchlist RSS
+  - Trakt list, chart, watchlist, recommendations (device-code authorization per profile, token refresh,
+    paginated requests)
+  - TMDb chart and list
+  - Netflix official Top 10 (global or per country)
+  - JustWatch popular/trending per service (unofficial API; retries without IDs if its schema changes)
+  - FlixPatrol (experimental scrape)
+  - fixed IDs
+- Sources passed to Kometa: IMDb chart, list and award, Letterboxd, MDBList, the owner's Plex watchlist, custom
+  builder YAML, and Kometa's built-in collections per library.
+- Outputs per list: collection (order, Home / shared Home visibility, `plex-listsync` label), playlist shared with
+  profiles or all users, Plex watchlist adds for the owner and Plex Home users, and missing titles to
+  Radarr/Sonarr (through Kometa) or to Overseerr/Jellyseerr requests.
+- Runs: resolve → write Kometa files → run Kometa → Seerr → watchlists. Each list and each step is isolated, and a
+  failed list keeps its last good items. Runs use an in-process and on-disk lock, a history of 40 runs, and per-run
+  caps for watchlist adds and Seerr requests.
+- Scheduler: every N hours and/or at fixed times. A fixed time missed during a restart runs on start-up.
+- Secrets (API keys, tokens, PINs) are encrypted at rest and masked in the browser. Kometa's `config.yml` uses
+  `!env_var` references, with values handed over in a 0600 file that is deleted as soon as Kometa starts.
+- List export/import (JSON, no secrets), preview of any list with "in library / missing" marks, connection tests.
+- 24 unit tests, all offline.
