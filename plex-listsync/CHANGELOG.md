@@ -7,6 +7,22 @@ All notable changes, newest first. Two components are versioned separately:
 
 Versions follow `MAJOR.MINOR.PATCH`.
 
+## installer v1.1.1 / app v1.1.1 — 2026-12-08 — Netflix My List fix
+
+### App 1.1.1
+- **Fixed:** Netflix My List found no titles. `/browse/my-list` now opens the "My Netflix" page (rows: My List,
+  Watch It Again, Liked, ...), and the reader picked up the hover preview's "Play" button and stopped there.
+  - The reader now reads **only the "My List" row**, pages through its slider until no new titles appear (Netflix
+    sliders wrap around), and ignores hover previews.
+  - It falls back to the old full-page gallery where Netflix still shows it.
+- Adapters gained `scope`, `scope_text`, `scope_fallback` and `skip`. Every selector is now tried, and the first
+  that yields real titles after cleanup wins, instead of the first that matched anything.
+- When the section is missing, the error names the sections that were on the page (e.g. an empty My List).
+- Debug now shows the sections seen, the selector used and the counts per selector.
+
+### Installer 1.1.1
+- Version bump only (carries app 1.1.1).
+
 ## installer v1.1.0 / app v1.1.0 — 2026-12-08 — streaming services
 
 ### App 1.1.0
