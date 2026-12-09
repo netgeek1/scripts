@@ -7,6 +7,26 @@ All notable changes, newest first. Two components are versioned separately:
 
 Versions follow `MAJOR.MINOR.PATCH`.
 
+## installer v1.1.4 / app v1.1.4 — 2026-12-09 — better TMDb matching
+
+### App 1.1.4
+- **TMDb matching is more forgiving.** Before searching, titles are cleaned: invisible characters (zero-width,
+  direction marks), non-breaking spaces and curly quotes are removed or straightened. When a search finds no
+  exact match, it retries:
+  - without the year
+  - with "&" written as "and"
+  - without a subtitle after ":" or " - "
+  Comparison also ignores accents and "&" vs "and".
+- **Mixed pages (My List, history):** each title is checked as both a movie and a show. When both exist, the far
+  more popular one on TMDb decides, so series no longer land in Movies collections as same-name films. The other
+  type is reported as "skipped in this Movies/TV list" instead of "not found".
+- **"Not found" now says why** for each title: TMDb returned nothing, or the closest result it did return.
+- TMDb rate limiting is retried up to three times with back-off.
+- "See previous titles" and similar slider buttons are no longer read as titles.
+
+### Installer 1.1.4
+- Version bump only (carries app 1.1.4).
+
 ## installer v1.1.3 / app v1.1.3 — 2026-12-08 — Netflix profiles and the 2025 row layout
 
 ### App 1.1.3
