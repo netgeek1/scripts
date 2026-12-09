@@ -7,6 +7,33 @@ All notable changes, newest first. Two components are versioned separately:
 
 Versions follow `MAJOR.MINOR.PATCH`.
 
+## installer v1.1.5 / app v1.1.5 — 2026-12-09 — first full-run fixes
+
+### App 1.1.5
+- **HBO Max labels:** poster labels carry hidden bidi characters plus "Row 1 of 4, Column 2 of 4", "Released in
+  2021" and "Top Ten". These are now stripped, and the release year is used for matching.
+- **Paramount+:** "Previous slide", "Next slide" and similar slider buttons are no longer read as titles.
+- **Movies Anywhere and edition names:** edition tags are dropped before searching ("(Restored Version)",
+  "(Unrated)", "(Special Edition)", "(Director's Cut)", "Extended Edition", ...). A year in the name is used
+  ("Ghostbusters (2016) Extended Edition"). Studio and author prefixes are tried without ("Marvel Studios'",
+  "Anne Rice's", "Genndy Tartakovsky's"). Both halves of "Title: Subtitle" are tried ("Half Bad: The Bastard Son
+  & The Devil Himself").
+- **Alternative titles:** when the closest TMDb result doesn't match by name, its alternative titles are checked
+  (Harry Potter and the Sorcerer's Stone = Philosopher's Stone). Leading "The/A/An" is ignored ("Hudsucker
+  Proxy").
+- **Fixed:** in mixed lists, a film could be moved to the TV list because a series matched only part of its title
+  ("Spider-Man: Homecoming" vs the "Spider-Man" series). The other type now has to match the full title and be
+  more than twice as popular. A purchased-movie library (Movies Anywhere) is no longer treated as mixed.
+- **Run log:**
+  - Plex not configured: one clear line at the start, and the Kometa, Seerr and watchlist steps are skipped,
+    instead of an error per list.
+  - The Kometa step always says why it was skipped.
+- **Copy** buttons on the live log, the Kometa log box and the Debug text (they also work over plain http on the
+  LAN).
+
+### Installer 1.1.5
+- Version bump only (carries app 1.1.5).
+
 ## installer v1.1.4 / app v1.1.4 — 2026-12-09 — better TMDb matching
 
 ### App 1.1.4
