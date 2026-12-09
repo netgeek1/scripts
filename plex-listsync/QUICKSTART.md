@@ -66,16 +66,27 @@ Press **Preview** in the list dialog before saving. It shows the matched titles 
 Then press **OK** and **Save**. In *Kometa & schedule* you can tick built-in collections such as `oscars` or
 `emmy`.
 
-## 7. Run it
+## 7. Plan, test, then run
 
-**Dashboard → Run now.** The live log shows each step. The first Kometa run takes longest, because it builds its
-cache. Afterwards the schedule takes over (every 6 hours by default; change it under *Kometa & schedule*).
+1. **Dashboard → Plan (dry run).** Then open **Plan & changes**: it shows, list by list, every collection,
+   playlist, Radarr/Sonarr add, Seerr request and watchlist add a run would make. Nothing is changed.
+2. **Lists → Test** on one list. Kometa builds only that list's collection. Check it in Plex.
+3. Not right? **Plan & changes → Undo...** on that run puts it back (type `UNDO` to confirm). Media files are
+   never deleted.
+4. **Dashboard → Run now.** The live log shows each step. The first Kometa run takes longest, because it builds its
+   cache. Afterwards the schedule takes over (every 6 hours by default; change it under *Kometa & schedule*).
+   Every run's changes are recorded and can be undone.
+
+Something wrong? **Dashboard → Diagnostics report** (keys and tokens removed), and send it to me.
 
 From the shell:
 
 ```sh
+sudo plex-listsync --plan            # what a run would change; changes nothing
 sudo plex-listsync --sync            # one full run in the foreground
+sudo plex-listsync --journal         # what recent runs changed
 sudo plex-listsync --kometa-log 200  # what Kometa did
+sudo plex-listsync --diag            # diagnostics report to /var/log/plex-listsync/
 sudo plex-listsync --status
 ```
 
