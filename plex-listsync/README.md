@@ -112,7 +112,8 @@ service sends the browser to a sign-in page, the list fails with "sign in again"
 - **cookies.txt**: instead of the browser, export cookies (Netscape format) from your own browser with an extension
   and upload them per service. They're stored encrypted and loaded into the built-in browser. Reading pages still
   needs the browser container.
-- **Adapters** (page URL, "show more" button, CSS selectors) are built in for Netflix My List and viewing history,
+- **Adapters** (page URL, "show more" button, CSS selectors, and optionally a `scope` and `scope_text` that limit
+  reading to one section, such as Netflix's "My List" row on the My Netflix page) are built in for Netflix My List and viewing history,
   HBO Max My Stuff, Paramount+ My List and the Movies Anywhere library. **These are experimental:** service sites
   change. Fix one, or add another service, under Sessions → *Advanced: adapter overrides (JSON)* without a new
   release. *Show built-in adapters* shows the format.
