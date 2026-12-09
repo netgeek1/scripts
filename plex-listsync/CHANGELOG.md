@@ -7,6 +7,66 @@ All notable changes, newest first. Two components are versioned separately:
 
 Versions follow `MAJOR.MINOR.PATCH`.
 
+## installer v1.2.0 / app v1.2.0 — 2026-12-09 — Plan, Test one list, change journal + Undo, Diagnostics
+
+### App 1.2.0
+- **Plan (dry run):** Dashboard, Lists (per list) and `--plan`.
+  - Reads the lists and compares them with Plex, Radarr/Sonarr and the run memory.
+  - Shows per list: collections to create, titles to add or remove, playlists, Radarr/Sonarr adds, Seerr requests
+    and watchlist adds, each with its titles.
+  - Warns when a collection of yours already has a list's name.
+  - Changes nothing, not even the saved list results.
+- **Test one list:** Lists → Test.
+  - Runs one saved list, even when it's switched off.
+  - Kometa runs with `--run-collections` / `--run-libraries`, so it builds only that list's collection (and
+    Radarr/Sonarr adds). Its Seerr and watchlist outputs run too.
+  - The names reach Kometa as single quoted arguments, from their own files.
+- **Change journal:** new tab *Plan & changes* and `--journal`. Every run records what it changed:
+  - Kometa's part: Plex collections (both libraries, built-ins included) and the owner's playlists are read before
+    and after Kometa runs. Radarr/Sonarr titles that appear with your tag are recorded too.
+  - plex-listsync's own part: Seerr requests (with request IDs) and watchlist adds.
+- **Undo:**
+  - Shows every step first and needs `UNDO` typed.
+  - Reverses each change: deletes created collections and playlists, takes added titles out, puts removed ones
+    back, removes Radarr/Sonarr adds (files kept; downloaded titles left alone), deletes Seerr requests, and takes
+    titles off watchlists.
+  - Skips what is no longer needed.
+  - By default turns off the lists involved so the next run doesn't redo them.
+  - Never deletes media files.
+- **Diagnostics report:** Dashboard button and `app.py diag`. One text report with versions, connection tests,
+  lists and their last results and warnings, sessions, recent runs, the change journal, Kometa's config and log tail
+  and the last run log. Keys, tokens, PINs, token URL parameters and Plex RSS IDs are removed; cookies are never
+  included.
+- **HBO Max:**
+  - Poster labels like "The Gilded Age. 1 of 20" and bare "Slide 4 of 9" are cleaned up.
+  - My List is read from the "My List" section of My Stuff when it's there, otherwise from the whole page as before.
+- Seerr requests now keep the request ID Seerr returns (for Undo).
+- 12 new tests: a mock Plex/Radarr/Seerr and a fake Kometa runner cover snapshot → diff → undo round trips, Plan
+  being read-only, Test limiting Kometa, and report redaction.
+
+### Installer 1.2.0
+- Main menu **P) Plan (dry run)**. Logs menu **7) Diagnostics report** and **8) Change journal**.
+- `--plan`, `--journal`, `--diag [FILE]`. The report adds host, Docker, container and installer facts to the app's
+  report, and is written root-only to `/var/log/plex-listsync/`.
+- The Kometa runner passes `--run-collections` / `--run-libraries` for test runs.
+- Self-test: 40 checks in a checkout, 42 in the standalone build.
+- README: first-run steps now go Plan → Test → Undo if needed → Run now. There's a new *Plan & changes* section.
+
+## installer v1.1.6 / app v1.1.5 — 2026-12-09 — full setup guide
+
+### Docs
+- **README.md rewritten as a full setup guide:**
+  - Step-by-step first-time setup.
+  - Where to get every key and token: Plex token (two ways), TMDb read token, Trakt API app and authorization,
+    Overseerr/Jellyseerr/Seerr API key and user IDs, Radarr/Sonarr API key, root folder and quality profile,
+    MDBList key, Plex watchlist RSS.
+  - A table of every option on every web UI tab, with defaults, and every list source with its fields.
+  - The installer menu, CLI and every settings key with its default.
+- QUICKSTART.md points to the new README sections.
+
+### Installer 1.1.6
+- Carries the new docs. No code changes; app stays 1.1.5.
+
 ## installer v1.1.5 / app v1.1.5 — 2026-12-09 — first full-run fixes
 
 ### App 1.1.5
