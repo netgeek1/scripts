@@ -7,6 +7,26 @@ All notable changes, newest first. Two components are versioned separately:
 
 Versions follow `MAJOR.MINOR.PATCH`.
 
+## installer v1.1.2 / app v1.1.2 — 2026-12-08 — Netflix My List, second fix
+
+### App 1.1.2
+- **Fixed:** Netflix My List reported "sections seen: none". Your Netflix page doesn't use the row markup v1.1.1
+  looked for.
+  - The reader now also finds a section **by its heading**: the largest block around a "My List" heading that
+    holds no other section's heading.
+  - Its "next" button is found by label (`aria-label` containing "next" or "more titles").
+  - Titles are read from more sources: `/watch/` and `/title/` links, their `aria-label` and image `alt` text,
+    and title-card and fallback text.
+- When no section is found, the error gives the headings and title links on the page. Debug now reports, even when
+  the read fails:
+  - how the section was found
+  - link and image counts
+  - one sample title link and the start of the section (HTML)
+  - the screenshot
+
+### Installer 1.1.2
+- Version bump only (carries app 1.1.2).
+
 ## installer v1.1.1 / app v1.1.1 — 2026-12-08 — Netflix My List fix
 
 ### App 1.1.1
