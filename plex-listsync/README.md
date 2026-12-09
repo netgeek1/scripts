@@ -97,7 +97,9 @@ The **browser** container runs Chromium on a virtual screen. The app shows it to
 1. Open the browser, go to the service and **sign in yourself**, 2FA included. plex-listsync never types,
    stores or asks for a streaming password.
 2. In Sessions, press **Save session**. The service's cookies are copied into the app's encrypted store.
-3. **Test** reads the service page and shows how many titles it found. **Debug** shows the page's address, the
+3. If the service asks "Who's watching?", type your profile name in that service's **Profile** box in Sessions
+   and **Save**. The reader picks that profile; a PIN-locked profile is left for you to open.
+4. **Test** reads the service page and shows how many titles it found. **Debug** shows the page's address, the
    raw and cleaned titles, and a screenshot. Use it when a service changes its site.
 
 During a run, the app opens a tab on the service page, scrolls it (and presses "Show more" where needed), reads
