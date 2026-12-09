@@ -7,6 +7,25 @@ All notable changes, newest first. Two components are versioned separately:
 
 Versions follow `MAJOR.MINOR.PATCH`.
 
+## installer v1.1.3 / app v1.1.3 — 2026-12-08 — Netflix profiles and the 2025 row layout
+
+### App 1.1.3
+- **Fixed (regression of my design):** every read put the saved session snapshot back into the browser, which
+  overwrote the live, newer session. On Netflix this dropped the chosen profile, so reads landed on "Who's
+  watching?". The snapshot is now restored only when the browser has lost the session (after a restart with the
+  in-memory profile) or on a cookies.txt import.
+- **New:** a per-service **Profile** setting in Sessions. When a service asks who is watching, the reader picks
+  that profile. With no profile set, the error lists the profiles shown. A profile with a PIN is never unlocked:
+  the read stops and asks you to choose it yourself.
+- **Fixed:** Netflix's 2025 "My Netflix" rows use posters without links or alt text. Within the My List row, the
+  reader now also reads `aria-label`, `alt` and `title`, and skips control labels ("See more titles", "Previous",
+  "Leaving Soon", ...).
+- Debug lists the labels found in the section and shows a compact sample of its page code (long attribute values
+  and icons removed).
+
+### Installer 1.1.3
+- Version bump only (carries app 1.1.3).
+
 ## installer v1.1.2 / app v1.1.2 — 2026-12-08 — Netflix My List, second fix
 
 ### App 1.1.2
