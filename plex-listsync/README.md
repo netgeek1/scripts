@@ -81,6 +81,8 @@ order shown, and the first one that returns titles wins:
 | My purchased library | session | e.g. Movies Anywhere |
 
 - **No full catalogs.** Every list is capped by its *Max items* setting.
+- **My List and history pages mix movies and shows.** Make one Movies list and one TV list for the same page. Each
+  title is checked as both on TMDb and goes to the list of its type; Preview shows what was skipped and why.
 - **Catalog kinds** (new, leaving, top rated, filtered) only build collections of titles you own by default. You
   can still switch a list to Seerr or Radarr/Sonarr.
 - **Service IDs** (TMDb provider ID, JustWatch code) are looked up per region and cached for a day. Sessions →
