@@ -172,8 +172,19 @@ If anything goes wrong, press **Diagnostics report** on the Dashboard and send m
 
 ### 4.1 Plex URL and token
 
-**URL.** Use the address of the Plex server as this Docker host reaches it, with the port, for example
-`http://192.168.0.10:32400`. If Plex runs in Docker on the same host, use the host's LAN IP, not `localhost`.
+**URL.** Use the address of the Plex server as this Docker host reaches it, for example `192.168.0.10`.
+`http://` and Plex's default port **32400** are added when you leave them out, so that becomes
+`http://192.168.0.10:32400`. Type a port only if you changed Plex's. If Plex runs in Docker on the same host, use
+the host's LAN IP, not `localhost` (inside the container, `localhost` is the container itself).
+
+**Secure connections.** If Plex's **Settings → Network → Secure connections** is **Required**, Plex drops plain
+`http://` connections ("Connection reset by peer"). Either:
+- use `https://192.168.0.10` and turn off **Verify TLS** in Kometa & schedule (Plex's certificate is issued for
+  `*.plex.direct`, not for your IP), or
+- set Secure connections to **Preferred** in Plex.
+
+When the Test can't connect, it tries the host over http and https and on port 32400, and says which of these
+applies.
 
 **Token.** You need the **X-Plex-Token** of the server owner's account. Use one of these methods:
 
@@ -389,7 +400,7 @@ first that yields real titles wins. Optional fields:
 
 | Field | Meaning |
 |---|---|
-| **Plex: URL, Token** | Your Plex server and owner token ([4.1](#41-plex-url-and-token)) |
+| **Plex: URL, Token** | Your Plex server and owner token ([4.1](#41-plex-url-and-token)). `http://` and port `32400` are added when left out |
 | **Plex: Movie library, TV library** | Exact Plex library names that collections and playlists go into. The libraries must use the Plex Movie / Plex TV Series agents |
 | **TMDb: API key or read token** | [4.2](#42-tmdb-api-read-access-token) |
 | **TMDb: Language** | Language for TMDb titles and searches (`en`) |
@@ -714,6 +725,8 @@ keys can't be decrypted, so keep the passphrase somewhere other than the backup.
 | Symptom | What to do |
 |---|---|
 | "Plex is not configured" | Connections → Plex: URL and token, **Save**, **Test** |
+| Plex test: "Connection reset by peer" | Usually Plex's Secure connections is **Required**: the test message says so when it finds Plex on https. See [4.1](#41-plex-url-and-token) |
+| Plex test: "Connection refused" / "Nothing answered as Plex" | Wrong IP or port, Plex not running, or a firewall between this host and Plex |
 | Kometa: "container not running" | `sudo plex-listsync --status`; menu 9 → 4 (Kometa runner log). "kometa.py not found" means the image layout changed: pin another `KOMETA_IMAGE` |
 | Kometa run exit code ≠ 0 | `sudo plex-listsync --kometa-log 200`. Library names must match Plex exactly (Connections → Test lists them) |
 | A list fails | Open it and press **Preview**: the error and every match show there |
