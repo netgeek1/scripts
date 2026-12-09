@@ -7,6 +7,24 @@ All notable changes, newest first. Two components are versioned separately:
 
 Versions follow `MAJOR.MINOR.PATCH`.
 
+## installer v1.2.1 / app v1.2.1 — 2026-12-09 — Plex URL default port, clearer connection errors
+
+### App 1.2.1
+- **Plex URL:** `http://` and Plex's default port 32400 are added when left out, both in the web UI field and when
+  settings are saved. So `192.168.0.10` becomes `http://192.168.0.10:32400`. Kometa's config uses the same address.
+- **Plex connection errors explained:** when Plex can't be reached, the test probes the host and says what to change:
+  - Plex answers only over https: Secure connections is Required, which is what makes plain http fail with
+    "Connection reset by peer".
+  - Plex's certificate doesn't match the IP: turn off Verify TLS.
+  - Plex answers on port 32400 instead of the port given.
+  - `localhost` points at the container itself.
+  - Something answers on that port, but it isn't Plex.
+  - Nothing answers at all.
+- 4 new tests (52 in all).
+
+### Installer 1.2.1
+- Carries app 1.2.1. README 4.1 explains the default port and Secure connections.
+
 ## installer v1.2.0 / app v1.2.0 — 2026-12-09 — Plan, Test one list, change journal + Undo, Diagnostics
 
 ### App 1.2.0
