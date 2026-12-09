@@ -10,6 +10,8 @@ titles you don't own to **Radarr/Sonarr** or **Overseerr / Jellyseerr / Seerr**.
     built-in browser you sign in to yourself
   - Plex watchlist adds and Seerr requests
   - per-person profiles, a schedule and a web UI
+- safety tools: **Plan** (a dry run that shows what a run would change), **Test one list**, a **change journal**
+  with **Undo**, and a **Diagnostics report**
 
 It runs as three hardened Docker containers (app, Kometa, browser), installed and managed by one self-contained,
 menu-driven installer: `plex-listsync-installer.sh`.
@@ -151,12 +153,18 @@ one TV. Press **Preview** before **OK** to check the matched titles. Press **Sav
 **Step 7: Kometa & schedule.** Set when runs happen, and tick any built-in Kometa collections you want, such as
 Oscars or Emmys.
 
-**Step 8: First run**
+**Step 8: First run, safely**
 1. Read the safety notes in [7](#7-how-a-run-works).
-2. Back up Plex's database first: Plex **Settings → Scheduled Tasks**, or a copy of its `Databases` folder taken
-   while Plex is stopped.
-3. Start with **one list enabled**, outputs set to **collection only**.
-4. On the **Dashboard**, press **Run now**. Copy the live log with **Copy** if you need help.
+2. Back up Plex's database first. Plex backs it up itself every few days (**Settings → Scheduled Tasks → Back up
+   database every three days**); for a fresh copy, stop Plex and copy its `Plug-in Support/Databases` folder.
+3. Press **Plan (dry run)** on the Dashboard. When it finishes, open **Plan & changes**: it lists, per list, every
+   collection that would be created, every title that would be added or removed, and every Radarr/Sonarr add,
+   Seerr request and watchlist add. Nothing is changed.
+4. On **Lists**, press **Test** on one list. Kometa builds only that list's collection; its other outputs run too.
+5. Check the collection in Plex. Not what you wanted? **Plan & changes → Undo...** on that run puts things back.
+6. When happy, turn on the other lists and press **Run now**. Every run's changes are recorded and can be undone.
+
+If anything goes wrong, press **Diagnostics report** on the Dashboard and send me the text.
 
 ---
 
@@ -274,12 +282,14 @@ The top bar has the tabs, **Unsaved changes** (when you have edits), **Save**, a
 |---|---|
 | **Run now** | One full run of every enabled list with the saved settings ([7](#7-how-a-run-works)) |
 | **Run without Kometa** | Reads and resolves every list, writes Kometa's files, and does the Seerr and watchlist steps, but doesn't run Kometa. Use it to check lists without touching Plex collections |
+| **Plan (dry run)** | Reads every enabled list and compares it with Plex, Radarr/Sonarr and the run memory. Shows what a run would change in **Plan & changes**. Changes nothing, not even the saved list results |
+| **Diagnostics report** | One text report: versions, connection tests, every list with its last result and warnings, sessions, the last 10 runs, the change journal, Kometa's config and log tail, and the last run log. Keys, tokens, PINs, token URL parameters and Plex RSS IDs are removed; cookies are never included. **Copy** or **Download**. Read it before you share it: list names, titles, Plex user names and LAN addresses stay in |
 | **Sync** card | Idle, or the step that's running |
 | **Next scheduled run** | When the schedule fires next, or "schedule off" |
 | **Kometa** card | The state of the Kometa runner: not running, running, last run OK, or the last exit code |
 | **Lists** | How many lists are enabled, out of the total |
 | **Remembered** | How many watchlist adds and Seerr requests plex-listsync remembers, so it doesn't repeat them |
-| **Recent runs** | The last 15 runs: start time, trigger (manual, schedule, cli), result, and a summary per step |
+| **Recent runs** | The last 15 runs: start time, trigger (manual, schedule, cli, plan, test), result, a summary per step, and how many changes were recorded |
 | **Live log** + **Copy** | The current or last run's log, updated every 5 seconds. **Copy** puts it on the clipboard |
 
 ### 5.2 Lists
@@ -292,6 +302,8 @@ The top bar has the tabs, **Unsaved changes** (when you have edits), **Save**, a
 | **On** checkbox | Enables or disables the list without deleting it. Press **Save** afterwards |
 | **Last result** | Item count and time of the last read, or "failed" (hover to see why) |
 | **Edit / Copy** | Edit the list, or duplicate it (for example to make the TV twin of a Movies list) |
+| **Test** | Runs this one saved list now, even if it's switched off: reads it, then Kometa builds **only its collection** (and its Radarr/Sonarr adds). Its Seerr and watchlist outputs run too; its playlist doesn't (use Run now). It changes Plex, and the changes are recorded for Undo. Needs a collection or Radarr/Sonarr output, and a name without `\|` |
+| **Plan** | Plan (dry run) for this one list |
 
 **List editor: List section**
 
@@ -396,7 +408,49 @@ first that yields real titles wins. Optional fields:
 
 Secrets show as `********`. Leave a masked field alone to keep the stored value; type over it to replace it.
 
-### 5.6 Kometa & schedule
+### 5.6 Plan & changes
+
+**Last plan** shows the latest Plan, list by list. Click a line to see its titles.
+
+| Line | Meaning |
+|---|---|
+| *N title(s) in the list: X in your library, Y not* | How the list's titles match your library |
+| **Create collection** / **Add to collection** / **Remove from collection** | What Kometa would do to the list's collection. Removals are titles in the collection that are no longer on the list |
+| *a collection named ... already exists and wasn't made by plex-listsync* | A collection of yours has the same name. Kometa would take it over and sync it to the list: rename the list if you don't want that |
+| **Create playlist** / **Update playlist** | The owner's playlist; shared users get their own copy |
+| **Add to Radarr / Sonarr** | Missing titles not already in Radarr/Sonarr |
+| **Request in Overseerr/Jellyseerr** | Missing titles not requested before, up to the per-run cap |
+| **Add to ...'s Plex watchlist** | Titles not added before, up to the per-run cap. Titles already on the watchlist are skipped during the run |
+| Notes | Kometa-read sources (IMDb, Letterboxd, ...) and Kometa's built-in collections can't be known in advance; the plan shows what exists today |
+
+**Change journal** lists, for the last 30 runs that changed anything, what each one changed:
+
+- Kometa's part, found by reading Plex before and after Kometa runs:
+  - collections created, deleted, or with titles added or removed, in the movie and TV libraries (including
+    Kometa's built-in collections)
+  - the owner's playlists
+  - Radarr/Sonarr titles that appeared with your tag
+- plex-listsync's part: each Seerr request and each Plex watchlist add.
+
+**Undo...** shows every step first and needs you to type `UNDO`. What it does:
+
+| Change | Undo |
+|---|---|
+| Collection created | Deleted. The movies and shows in it stay |
+| Titles added to / removed from a collection or playlist | Taken out / put back |
+| Playlist created | The owner's playlist is deleted. Copies in shared users' accounts stay (Plex keeps those per user) |
+| Radarr/Sonarr add | Removed from Radarr/Sonarr, files kept, no import exclusion. Titles already downloaded are left alone |
+| Seerr request | The request is deleted |
+| Watchlist add | Removed from that person's watchlist |
+| Collection or playlist deleted | Can't be recreated; the next run with its list on rebuilds it |
+
+- Steps that are no longer needed (already gone, changed by hand) are skipped and shown.
+- **Also turn off the lists this run used** (on by default) stops the next run from redoing the changes. Kometa's
+  built-in collections stay ticked: untick them in Kometa & schedule if you undid them.
+- Undone watchlist adds and Seerr requests are forgotten, so a later run may do them again if their list is on.
+- Changes made outside a run (by hand, by Kometa run from elsewhere) aren't recorded.
+
+### 5.7 Kometa & schedule
 
 | Field | Meaning |
 |---|---|
@@ -520,8 +574,8 @@ Kometa files now**, then **View generated files**.
 ```
  1) Full install / reconfigure      2) Settings (login, password, containers, dashboard)
  3) Apply   4) Rebuild (no cache)   5) Start   6) Stop   7) Restart
- 8) Status  9) Logs (app, last Kometa run, Kometa runner, installer runs, browser)
- N) Sync now (foreground)           D) docker-dashboard entry
+ 8) Status  9) Logs (app, Kometa, installer runs, browser, diagnostics, change journal)
+ N) Sync now (foreground)           P) Plan (dry run)   D) docker-dashboard entry
  B) Backup  R) Restore  U) Uninstall  T) Toggle dry-run  S) Self-test  0) Quit
 ```
 
@@ -533,8 +587,9 @@ Kometa files now**, then **View generated files**.
 | **4 Rebuild** | Rebuilds the images without cache and re-pulls the base and Kometa images, then starts |
 | **5 / 6 / 7** | Start / stop / restart all containers |
 | **8 Status** | Settings, container health, URL, list count, Kometa runner state, browser, docker-dashboard entry |
-| **9 Logs** | 1) app log, 2) follow app log, 3) last Kometa run, 4) Kometa runner log, 5) installer run logs, 6) browser log |
+| **9 Logs** | 1) app log, 2) follow app log, 3) last Kometa run, 4) Kometa runner log, 5) installer run logs, 6) browser log, 7) diagnostics report to a file, 8) change journal |
 | **N Sync now** | One full run in the foreground |
+| **P Plan** | Plan (dry run) in the foreground, list by list. Changes nothing |
 | **D docker-dashboard** | Writes or refreshes the custom-app entry |
 | **B Backup** | 1) this host only (tar.gz) or 2) portable (passphrase-encrypted `.plsbak`) |
 | **R Restore** | Restores a backup, after the confirmation keyword |
@@ -552,6 +607,9 @@ Kometa files now**, then **View generated files**.
 | `--status` / `--logs [N]` | Status / last N app log lines |
 | `--sync` | One full run in the foreground (exit code 1 if anything failed) |
 | `--kometa-log [N]` | Last N lines of the last Kometa run |
+| `--plan` | Plan (dry run), list by list. Changes nothing |
+| `--journal` | What recent runs changed (Undo is in the web UI) |
+| `--diag [FILE]` | Diagnostics report with host and container facts added, keys and tokens removed. Default file: `/var/log/plex-listsync/diagnostics-<time>.txt` (root only) |
 | `--dashboard` | Write / refresh the docker-dashboard entry |
 | `--show-config` / `--set KEY VALUE` | View / change a setting (then `--apply`) |
 | `--password` | Set the web UI password (prompt, or one line on stdin), then `--restart` |
@@ -625,6 +683,7 @@ Kometa files now**, then **View generated files**.
 | `<DATA_DIR>/app/settings.json` | Lists, profiles, connections (secrets encrypted) |
 | `<DATA_DIR>/app/sessions.json` | Saved streaming sessions (encrypted) and their last results |
 | `<DATA_DIR>/app/state.json`, `cache/` | Run history, watchlist/Seerr memory, last good items per list |
+| `<DATA_DIR>/app/journal.json`, `plan.json` | Change journal (last 30 runs with changes) and the last Plan |
 | `<DATA_DIR>/kometa/config.yml`, `plex-listsync/` | Kometa's files, rewritten every run |
 | `<DATA_DIR>/kometa/.plex-listsync/` | Runner state, heartbeat, last Kometa run log |
 | `<DATA_DIR>/browser/` | Browser profile, only with `BROWSER_PROFILE=disk` (never backed up) |
@@ -658,6 +717,7 @@ keys can't be decrypted, so keep the passphrase somewhere other than the backup.
 | Kometa: "container not running" | `sudo plex-listsync --status`; menu 9 → 4 (Kometa runner log). "kometa.py not found" means the image layout changed: pin another `KOMETA_IMAGE` |
 | Kometa run exit code ≠ 0 | `sudo plex-listsync --kometa-log 200`. Library names must match Plex exactly (Connections → Test lists them) |
 | A list fails | Open it and press **Preview**: the error and every match show there |
+| "Test" says the list has no collection | Test runs Kometa for the list's collection only. Use **Plan** to check a watchlist- or Seerr-only list |
 | Titles "not found on TMDb" | Preview shows the reason and the closest TMDb result. Send me that line if a title should have matched |
 | Streaming list: "sign in again" | Sessions → **Open browser**, sign in, **Save session** |
 | Streaming list: "Who's watching?" | Sessions → that service's **Profile** box → your profile name → **Save** |
@@ -665,6 +725,8 @@ keys can't be decrypted, so keep the passphrase somewhere other than the backup.
 | Watchlist add fails for a person | They must be a Plex Home user. Set their PIN if they have one |
 | Browser not reachable | `sudo plex-listsync --status`; menu 9 → 6 (browser log) |
 | Forgot the web UI password | `sudo plex-listsync --password`, then `--restart` |
+| A run changed something you didn't want | **Plan & changes → Undo...** on that run |
+| Anything else | Dashboard → **Diagnostics report** (or `sudo plex-listsync --diag`), and send it to me |
 
 ## License
 
