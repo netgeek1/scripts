@@ -445,7 +445,28 @@ first that yields real titles wins. Optional fields:
 
 Secrets show as `********`. Leave a masked field alone to keep the stored value; type over it to replace it.
 
-### 5.6 Watchlists
+### 5.6 Full lists
+
+A source's whole list, for example all of Netflix My List, so that your Plex watchlist only needs to hold what you
+actually want to watch.
+
+- **The whole list:** the Movies and TV halves (one per library) are put back together, in the service's own order
+  (#1 is first on the service's page), from the last time the lists were read. Nothing leaves this list when it
+  leaves the watchlist.
+
+| Item | What it does |
+|---|---|
+| **List**, **Person**, **Load** | Which full list, and whose watchlist to compare it with |
+| **My services** | Tick the services you subscribe to, then **Save my services**. Used for "Streaming on" and "Available" |
+| Columns | # (order on the service), title, Movie/TV, **In library**, **Streaming on** (your services that stream it in your region, by subscription, free or with ads, according to TMDb), **On watchlist**, **Picked** |
+| Filters | Movies / TV; **available to me now** (in your library or on one of your services); in library; streaming on one service; on the watchlist or not; picked or not; title text |
+| **Add to watchlist** | Puts the ticked titles on the person's Plex watchlist and remembers them as **picks**. A pick is added even if a list added it once before and it was later removed |
+| **Take off watchlist** | Takes the ticked titles off the watchlist and forgets the picks. They stay in the full list. A backup is made first, more than 25 needs `REMOVE` typed, and it can be undone in Plan & changes |
+
+Checking where each title streams takes about a minute the first time for a 400-title list. The answers are kept
+for a day.
+
+### 5.7 Watchlists
 
 The whole Plex watchlist of one person (you or a Plex Home user), to clean up in bulk.
 
@@ -463,7 +484,7 @@ The whole Plex watchlist of one person (you or a Plex Home user), to clean up in
 
 Removing and restoring run in the background, like a run: watch the Dashboard's live log.
 
-### 5.7 Plan & changes
+### 5.8 Plan & changes
 
 **Last plan** shows the latest Plan, list by list. Click a line to see its titles.
 
@@ -505,7 +526,7 @@ Removing and restoring run in the background, like a run: watch the Dashboard's 
 - Undone watchlist adds and Seerr requests are forgotten, so a later run may do them again if their list is on.
 - Changes made outside a run (by hand, by Kometa run from elsewhere) aren't recorded.
 
-### 5.8 Kometa & schedule
+### 5.9 Kometa & schedule
 
 | Field | Meaning |
 |---|---|
@@ -794,6 +815,7 @@ keys can't be decrypted, so keep the passphrase somewhere other than the backup.
 | Watchlist add fails for a person | They must be a Plex Home user. Set their PIN if they have one |
 | Browser not reachable | `sudo plex-listsync --status`; menu 9 → 6 (browser log) |
 | Forgot the web UI password | `sudo plex-listsync --password`, then `--restart` |
+| A 400-title list is too much for the watchlist | **Full lists** tab: load the list, filter "Available to me now", tick what you want next, **Add to watchlist**. Take the rest off in **Watchlists**; they stay in Full lists |
 | Too many titles on a watchlist | **Watchlists** tab: filter (for example "Added by: Netflix My List - TV"), **Select all shown**, **Remove selected** |
 | A run changed something you didn't want | **Plan & changes → Undo...** on that run |
 | A streaming list has fewer titles than the service shows | The run log says why reading stopped, for example "read 450 titles over 78 pages; stopped because the row wrapped around". A line starting "stopped: page limit / time limit" means the list was cut short: send me the Debug output |
