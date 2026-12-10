@@ -7,6 +7,19 @@ All notable changes, newest first. Two components are versioned separately:
 
 Versions follow `MAJOR.MINOR.PATCH`.
 
+## installer v1.2.7 / app v1.2.7 — 2026-12-10 — long page reads no longer time out
+
+### App 1.2.7
+- **"Error: Connection timed out" after about 60 seconds of reading.** The connection to the built-in browser
+  gave up after 60 seconds without a message, whatever the read's own time limit was. Reading a long My List (about
+  90 pages) takes longer than that.
+  - Each browser call now waits for its own deadline: 9 minutes for a run, 4 for Debug.
+  - Reproduced in Chrome through plex-listsync's own browser connection on the 450-title mock: 1.2.6 failed after
+    60s with "Connection timed out"; 1.2.7 read all 450 in 94s.
+
+### Installer 1.2.7
+- Carries app 1.2.7.
+
 ## installer v1.2.6 / app v1.2.6 — 2026-12-10 — Netflix My List: page past "My Next Guest"
 
 ### App 1.2.6
