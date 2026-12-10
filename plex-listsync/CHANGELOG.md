@@ -7,6 +7,24 @@ All notable changes, newest first. Two components are versioned separately:
 
 Versions follow `MAJOR.MINOR.PATCH`.
 
+## installer v1.2.5 / app v1.2.5 — 2026-12-10 — full Netflix My List, Plan & changes tab shows
+
+### App 1.2.5
+- **Netflix My List was cut short at about 210 titles.** Paging through the My List row with its next arrow
+  counted against a 40-round safety cap, at about 5 titles per page.
+  - Paging now continues until the row wraps back to titles already read. Limits: 600 pages and 9 minutes
+    (4 for Debug).
+  - Tested in Chrome on a 450-title mock row: all 450 read in 78 pages, about 1.5 minutes.
+- **Why reading stopped** is now reported in the run log, Preview and Debug ("Paging: 78 pages; stopped because
+  the row wrapped around ..."). Stopping at a limit gives a warning that the list may be incomplete, so a partial
+  list no longer looks complete.
+- **The Plan & changes tab was blank:** its section sat outside the page's main area (since 1.2.0). Checked in
+  Chrome: the plan, the change journal and the Undo dialog all show.
+- Copy in the Diagnostics dialog was checked in Chrome: the button changes to "Copied".
+
+### Installer 1.2.5
+- Carries app 1.2.5.
+
 ## installer v1.2.4 / app v1.2.4 — 2026-12-10 — movie/show matching, Kometa key check, Copy button
 
 ### App 1.2.4
