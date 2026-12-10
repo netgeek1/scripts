@@ -201,9 +201,11 @@ applies.
   5. Look at that tab's address bar. The URL ends in `X-Plex-Token=xxxxxxxxxxxxxxxxxxxx`. Copy the value after
      `X-Plex-Token=`.
 - **Method B (if the token isn't in the URL; some Plex Web versions don't show it)**
-  1. On the Plex server, open the file `Preferences.xml` in Plex's data folder. For a Docker Plex, that's
-     `<config>/Library/Application Support/Plex Media Server/Preferences.xml`.
-  2. Copy the value of `PlexOnlineToken="..."`.
+  1. Signed in to `https://app.plex.tv` as the server owner, press **F12** to open the browser's developer tools.
+  2. Go to **Application** (Chrome/Edge) or **Storage** (Firefox), then **Local Storage → https://app.plex.tv**.
+  3. Copy the value of **myPlexAccessToken**.
+
+Don't use the `PlexOnlineToken` from the server's `Preferences.xml`: Kometa's documentation warns against it.
 
 Treat the token like a password: it gives full access to your Plex account. Paste it into **Connections → Plex →
 Token**, then press **Save** and **Test**.
@@ -496,7 +498,7 @@ Secrets show as `********`. Leave a masked field alone to keep the stored value;
 | **Seerr requests per run** | Most Seerr requests in one run (default 25). `0` = no limit: every missing title is requested at once |
 | **Source timeout (s)** | How long to wait for each website (default 30) |
 | **Use Kometa** | Write Kometa's files and run it. Off = lists, watchlists and Seerr only |
-| **Secrets in config.yml** | `env` (default): config.yml holds `!env_var` references, and the values are handed to Kometa only for the run. `inline` writes the values into config.yml |
+| **Secrets in config.yml** | `env` (default): config.yml holds Kometa placeholders such as `<<LS_TMDB_APIKEY>>`, and the values are handed to Kometa as `KOMETA_LS_TMDB_APIKEY` only for the run. `inline` writes the values into config.yml |
 | **Collection name prefix** | Text put in front of every collection/playlist name, for example `★ ` |
 | **Run timeout (min)** | How long to wait for a Kometa run (default 120). Kometa keeps going after that; only the wait stops |
 | **Log missing titles** | Kometa lists missing titles in its log |
@@ -703,8 +705,8 @@ Kometa files now**, then **View generated files**.
   runner script is mounted read-only.
 - **Encryption at rest:** API keys, tokens, PINs and saved sessions are encrypted with the vault's app key. They
   are never sent back to the browser.
-- **Kometa's config:** `config.yml` holds `!env_var` references, not secrets. Kometa gets the values in a 0600 file
-  that exists only until it starts.
+- **Kometa's config:** `config.yml` holds placeholders such as `<<LS_PLEX_TOKEN>>`, not secrets. Kometa gets the
+  values as `KOMETA_*` environment variables, from a 0600 file that exists only until Kometa starts.
 - **Browser container:** it publishes no ports. Only the app reaches noVNC, VNC and Chromium DevTools, and it
   proxies the noVNC page behind the web UI login. Chromium runs with `--no-sandbox` because the container has no
   capabilities for Chromium's own sandbox; the container is the sandbox. Anyone with the web UI login can use your
