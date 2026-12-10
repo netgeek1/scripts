@@ -762,6 +762,7 @@ keys can't be decrypted, so keep the passphrase somewhere other than the backup.
 | Plex test: "certificate verify failed" | Turn off **Check Plex's certificate** (Connections → Plex) |
 | Plex test: "Connection refused" / "Nothing answered as Plex" | Wrong IP or port, Plex not running, or a firewall between this host and Plex |
 | Kometa: "container not running" | `sudo plex-listsync --status`; menu 9 → 4 (Kometa runner log). "kometa.py not found" means the image layout changed: pin another `KOMETA_IMAGE` |
+| "Collection Error: collection_order: custom can only be used with a single builder per collection" | Fixed in 1.2.9: update. Each list is now one Kometa `text` builder |
 | Kometa run exit code ≠ 0 | `sudo plex-listsync --kometa-log 200`. Library names must match Plex exactly (Connections → Test lists them) |
 | "Kometa: not started: TMDb refused the v3 API Key Kometa would use" | Before starting Kometa, plex-listsync checks the key with TMDb. Paste the 32-character **API Key** (not the Read Access Token) in Connections → TMDb and Save |
 | "Kometa: stopped by an error: TMDb Error: Invalid API key" | Kometa needs TMDb's v3 API Key. Press Test on TMDb: it says whether Kometa's key works ([4.2](#42-tmdb-api-read-access-token)). Kometa exits with code 0 even then; plex-listsync reads its error summary and marks the run failed |
