@@ -364,7 +364,10 @@ Both only ever contain titles you already own. The **Missing titles** option dec
 | **Playlist** | Kometa also makes a playlist from the list |
 | **Playlist shared with** | **all server users**, or chosen profiles (their **Plex user** must be set). The owner always gets it |
 | **Add titles to these people's Plex watchlists** | Adds list titles to the chosen profiles' Plex watchlists: the server owner and Plex Home users only. Only for sources plex-listsync reads itself. Never removes anything |
-| **only titles not already in the library** | With watchlist adds: skip titles you already own (recommended) |
+| **only titles not already in the library** | With watchlist adds: skip titles you already own (recommended). In curated mode, curated mode decides instead |
+| **Watchlist mode** | **all titles** (default): every title of the list goes on the watchlist. **curated: keep it short**: on each run the watchlist keeps only the person's **picks** (Full lists → Add to watchlist), the **newest N** titles of the source, and anything they **added themselves** (never touched). Everything else this source put on the watchlist is taken off: backed up first, recorded and undoable, and it stays in Full lists. A newest title you took off by hand isn't added back; the next one moves up. A source's Movies and TV lists count together (N across both, in the service's order), so give both the same settings |
+| **Newest titles to keep** | N for curated mode (default 10). "Newest" is first in the service's order (for Netflix My List, the order of your My List row) |
+| **only ones available to me now** | Curated mode: count only titles in your Plex library or streaming on My services (Full lists) towards N |
 | **Missing titles** | **ignore** (default for catalog lists); **send to Radarr / Sonarr** (Kometa adds them with your Radarr/Sonarr settings); **request in Overseerr / Jellyseerr** |
 | **Seerr requests as** | The profile whose Seerr user ID makes the requests |
 
