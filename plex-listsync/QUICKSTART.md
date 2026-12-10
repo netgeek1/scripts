@@ -17,7 +17,7 @@ If docker-dashboard runs on this host, also run `sudo docker-dashboard --apply` 
 
 | What | Where to get it | Needed for |
 |---|---|---|
-| Plex URL + token | The Plex server's IP, e.g. `192.168.0.10` (`http://` and port 32400 are added). If Plex requires secure connections, use `https://` and turn off Verify TLS. Token: open any item in Plex Web → ⋯ → *Get Info* → *View XML*, and copy `X-Plex-Token` from the address bar (README 4.1 has a second way) | Everything |
+| Plex URL + token | The Plex server's IP, e.g. `192.168.0.10` (`https://` and port 32400 are added; leave *Check Plex's certificate* off). Token: open any item in Plex Web → ⋯ → *Get Info* → *View XML*, and copy `X-Plex-Token` from the address bar (README 4.1 has a second way) | Everything |
 | TMDb API key | themoviedb.org → avatar → Settings → API → copy the *API Read Access Token* (the v3 API key works too; README 4.2) | Everything |
 | Trakt app | trakt.tv/oauth/applications → *New application*, redirect URI `urn:ietf:wg:oauth:2.0:oob` → client ID + secret | Trakt lists, Younify data |
 | Overseerr / Jellyseerr | Settings → General → API key | "request missing titles" |
