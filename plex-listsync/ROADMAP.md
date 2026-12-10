@@ -20,6 +20,8 @@ Authors: netgeek1 & Claude (Anthropic)
 - **Movie/show labels for more services.** Netflix's labels are read from its page data (1.2.4). HBO Max,
   Paramount+ and others need the same, so that titles like *Bleach* or *Resident Evil* (both a film and a series)
   land in the right list.
+- **Read each streaming page once per run.** A Movies list and a TV list from the same My List each read the
+  page, which takes about 1.5 minutes for a 450-title Netflix My List. Reuse the first read within a run.
 - **Kometa 2.5.5** is out (we pin 2.5.4). Try it with `--set KOMETA_IMAGE kometateam/kometa:v2.5.5`, then make it
   the default.
 
