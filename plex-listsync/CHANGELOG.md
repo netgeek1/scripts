@@ -7,6 +7,25 @@ All notable changes, newest first. Two components are versioned separately:
 
 Versions follow `MAJOR.MINOR.PATCH`.
 
+## installer v1.2.9 / app v1.2.9 — 2026-12-10 — Kometa builds the collections
+
+### App 1.2.9
+- **Every collection failed with "collection_order: custom can only be used with a single builder per
+  collection".** Lists were written as `tmdb_movie: [id, id, ...]`, which Kometa splits into one builder per ID.
+  Custom order, which keeps a list's order, allows only one builder.
+  - Each list is now one Kometa `text` builder with `tmdb:<id>` entries, in list order.
+  - `text` is one builder and is allowed with custom order. In a movie library the entries are read as movies, in
+    a TV library as shows.
+  - Checked with Kometa 2.5.4's own collection validation: the old definition gives your exact error, the new one
+    passes as one `text` builder with custom order.
+- **Kometa errors fail the run:** errors in Kometa's Error Summary, such as a collection that couldn't be built,
+  now mark the Kometa step and the run as failed. Before, only critical errors did, so this run showed "OK".
+- **New `dev/kometa-compat/run.sh [tag]`:** downloads a Kometa release and checks the generated config.yml (secrets)
+  and collections with that release's own code. 3 checks pass on v2.5.4.
+
+### Installer 1.2.9
+- Carries app 1.2.9.
+
 ## installer v1.2.8 / app v1.2.8 — 2026-12-10 — Kometa gets the real keys
 
 ### App 1.2.8
