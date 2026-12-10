@@ -17,6 +17,9 @@ Authors: netgeek1 & Claude (Anthropic)
 - **HBO Max My List reads a different number of titles each time:** 33 in a Plan, 15 in the Test a minute later.
   Likely lazy loading: rows lower on the page aren't loaded before reading. Needs a Debug of HBO Max My List with the
   page scrolled to the bottom, and a fix to scroll until the count stops growing.
+- **Movie/show labels for more services.** Netflix's labels are read from its page data (1.2.4). HBO Max,
+  Paramount+ and others need the same, so that titles like *Bleach* or *Resident Evil* (both a film and a series)
+  land in the right list.
 - **Kometa 2.5.5** is out (we pin 2.5.4). Try it with `--set KOMETA_IMAGE kometateam/kometa:v2.5.5`, then make it
   the default.
 
@@ -35,18 +38,55 @@ Authors: netgeek1 & Claude (Anthropic)
    plex-listsync itself added (it keeps a record of them), never ones a person added by hand. Today nothing is ever
    removed, so watchlists fill up with stale titles.
 3. ~~**Cap fix.**~~ Done in 1.2.3: one total per run; 0 = no limit.
-4. **Clearer Outputs section** in the list editor: one line under each option saying what it does and when it runs
+4. **Remove watched titles from watchlists.** On each run, check every title on each person's Plex watchlist and
+   take it off once that person has watched it. This covers titles added by hand, not only ones plex-listsync added.
+   - **Where "watched" comes from** (any one is enough):
+     - Plex: the person's own watched mark on your server. Home users are read as themselves.
+     - Streaming history through saved sessions: Netflix viewing activity now; HBO Max, Paramount+, Movies Anywhere
+       and others as history readers are added for them (Phase F).
+     - Every other provider through Trakt history (Younify; needs Trakt VIP): Prime Video, Hulu, Apple TV+, Disney+,
+       Peacock and whatever Younify connects.
+   - **TV shows:** off the watchlist once every episode aired so far is watched. Plex and Trakt know episodes;
+     streaming history usually doesn't, so for shows it only counts where episode detail exists. A new season can
+     put a show back on the watchlist if a list still has it.
+   - **Movies:** off once watched anywhere above.
+   - **Safety:** shown in Plan first ("would remove ... watched in Plex on 2026-12-01"), recorded in the change
+     journal, undoable, with a per-run limit and a per-person on/off switch.
+   - Works with mirror mode (item 2): a title plex-listsync removed because it was watched isn't added back by the
+     same list.
+5. **Bulk watchlist cleanup, with backup and restore.** A new **Watchlists** page.
+   - **Pick whose watchlist:** you, or any Plex Home user. It lists the whole watchlist (poster, title, year, movie or
+     TV, date added, owned or not, watched or not, where it's streaming, and which list added it, if any).
+   - **Filters, combinable:**
+     - already in my library;
+     - added by plex-listsync (any list, or one chosen list) or added by hand;
+     - watched (Plex, streaming history or Trakt, as in item 4);
+     - age and type: added more than N days ago, movies or TV, release year range, streaming on a chosen service.
+   - **Select:** tick titles one by one, or **Select all shown** after filtering, then **Remove selected**.
+   - **Paste a list:** paste titles (with or without a year) or IDs (`tmdb:603`, `tt0133093`), one per line. It
+     shows what matched, what didn't and what was ambiguous before anything is removed.
+   - **Safety:**
+     - Every removal shows a preview count first and needs a confirmation for large batches.
+     - Removals are recorded in the change journal and can be undone like a run.
+     - The plex-listsync memory is updated, so lists don't re-add removed titles unless you ask.
+   - **Backup and restore:**
+     - **Back up** saves a person's whole watchlist (titles, IDs, dates added) to a file, automatically before every
+       bulk removal, and on demand.
+     - Backups are listed per person and can be downloaded.
+     - **Restore** puts a backup's titles back: all, or only the ones you tick. It shows what's already there.
+     - Backups are included in the installer's `--backup`.
+6. **Clearer Outputs section** in the list editor: one line under each option saying what it does and when it runs
    (for example "on every run, adds this list's titles to these people's Plex watchlists"). The Plan link should
    show the titles.
 
 ### Collections and Home
-5. **Home row control.** Choose the order of collections pinned to Home and cap how many are pinned, so Home doesn't
+7. **Home row control.** Choose the order of collections pinned to Home and cap how many are pinned, so Home doesn't
    sprawl. Includes Kometa's built-in collections.
-6. **Kometa built-ins guard.** Plan shows roughly how many collections each built-in set will create before you
+8. **Kometa built-ins guard.** Plan shows roughly how many collections each built-in set will create before you
    tick it.
 
 ### Phase C: outputs end to end
-- Playlists (shared with chosen people only), watchlists (after items 1–4), Seerr requests, Radarr/Sonarr adds:
+- Playlists (shared with chosen people only), watchlists (after items 1–6), Seerr requests, Radarr/Sonarr adds:
   each tried with Plan → Test → Undo on one list.
 
 ### Phase D: public lists and JustWatch
