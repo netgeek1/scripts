@@ -173,15 +173,20 @@ If anything goes wrong, press **Diagnostics report** on the Dashboard and send m
 ### 4.1 Plex URL and token
 
 **URL.** Use the address of the Plex server as this Docker host reaches it, for example `192.168.0.10`.
-`http://` and Plex's default port **32400** are added when you leave them out, so that becomes
-`http://192.168.0.10:32400`. Type a port only if you changed Plex's. If Plex runs in Docker on the same host, use
+`https://` and Plex's default port **32400** are added when you leave them out, so that becomes
+`https://192.168.0.10:32400`. Type a port only if you changed Plex's. If Plex runs in Docker on the same host, use
 the host's LAN IP, not `localhost` (inside the container, `localhost` is the container itself).
 
-**Secure connections.** If Plex's **Settings → Network → Secure connections** is **Required**, Plex drops plain
-`http://` connections ("Connection reset by peer"). Either:
-- use `https://192.168.0.10` and turn off **Verify TLS** in Kometa & schedule (Plex's certificate is issued for
-  `*.plex.direct`, not for your IP), or
-- set Secure connections to **Preferred** in Plex.
+**https and Plex's certificate.** plex-listsync talks to Plex over https by default.
+- Plex's certificate is issued for `*.plex.direct`, not for your IP address, so it can't be checked when you
+  connect by IP. **Check Plex's certificate** (under the URL) is therefore **off** by default.
+- The connection is still encrypted; it just doesn't prove the server is your Plex, which on your own LAN is the
+  usual trade-off.
+- Turn the check on only with Plex's own `https://<ip-with-dashes>.<id>.plex.direct:32400` address. That address
+  needs a DNS server that answers plex.direct names with private IPs: DNS-rebind protection, as on OPNsense, blocks
+  it unless plex.direct is exempted.
+- Type `http://` only if Plex's **Settings → Network → Secure connections** is **Disabled**. With **Required**,
+  Plex drops plain http ("Connection reset by peer"). **Preferred** accepts both.
 
 When the Test can't connect, it tries the host over http and https and on port 32400, and says which of these
 applies.
@@ -329,6 +334,19 @@ The top bar has the tabs, **Unsaved changes** (when you have edits), **Save**, a
 **List editor: Source section.** Pick a **Source**; its own fields appear below it. [Section 6](#6-list-sources-reference)
 describes every source and its fields.
 
+**Collections and playlists, in Plex terms**
+
+- A **collection** groups titles **inside one library**, like a shelf. It shows on the library's *Collections*
+  tab and can also appear as a row on Home and Recommended. Everyone who has access to that library sees the same
+  collection, including shared users. It isn't played as a sequence. A title can be in many collections, and
+  deleting a collection never deletes the titles. This is what most lists should be, and it's the default.
+- A **playlist** is an **ordered queue you play through**. It can mix movies and episodes from different
+  libraries, and shows in the *Playlists* section in the sidebar. A playlist belongs to **one account**: Kometa
+  makes yours and puts a copy in each user it's shared with, and each person's copy is their own. Use one when you
+  want "play these in order", for example a franchise in watch order.
+
+Both only ever contain titles you already own. The **Missing titles** option decides what happens to the rest.
+
 **List editor: Outputs section**
 
 | Option | Meaning |
@@ -400,7 +418,8 @@ first that yields real titles wins. Optional fields:
 
 | Field | Meaning |
 |---|---|
-| **Plex: URL, Token** | Your Plex server and owner token ([4.1](#41-plex-url-and-token)). `http://` and port `32400` are added when left out |
+| **Plex: URL, Token** | Your Plex server and owner token ([4.1](#41-plex-url-and-token)). `https://` and port `32400` are added when left out |
+| **Plex: Check Plex's certificate** | Off by default: Plex's certificate is for `*.plex.direct`, so it can't match an IP address. Turn on only with a plex.direct URL ([4.1](#41-plex-url-and-token)) |
 | **Plex: Movie library, TV library** | Exact Plex library names that collections and playlists go into. The libraries must use the Plex Movie / Plex TV Series agents |
 | **TMDb: API key or read token** | [4.2](#42-tmdb-api-read-access-token) |
 | **TMDb: Language** | Language for TMDb titles and searches (`en`) |
@@ -476,7 +495,7 @@ Secrets show as `********`. Leave a masked field alone to keep the stored value;
 | **Collection name prefix** | Text put in front of every collection/playlist name, for example `★ ` |
 | **Run timeout (min)** | How long to wait for a Kometa run (default 120). Kometa keeps going after that; only the wait stops |
 | **Log missing titles** | Kometa lists missing titles in its log |
-| **Verify TLS** | Check TLS certificates for Plex and the \*arr apps. Turn off only for self-signed certificates |
+| **Verify TLS** | Check TLS certificates for Radarr, Sonarr and the sites Kometa reads. Plex has its own setting (Connections → Plex). Turn off only for self-signed certificates |
 | **Kometa built-in collections** | Tick Kometa's ready-made collections per library. Movies: `oscars`, `golden`, `bafta`, `cannes`, `berlinale`, `venice`, `sundance`, `spirit`, `choice`, `nfr`, `razzie`, `separator_award`, `basic`, `imdb`, `tmdb`, `streaming`, `studio`, `genre`, `franchise`, `universe`, `decade`, `seasonal`. TV: `emmy`, `golden`, `bafta`, `choice`, `separator_award`, `basic`, `imdb`, `tmdb`, `streaming`, `network`, `genre`, `decade`. Each one can create many collections: try one at a time |
 | **Write Kometa files now** | Writes config.yml and the collection/playlist files from the last list results, without running anything |
 | **View generated files** | Shows exactly what Kometa will get (secrets masked). Read it before the first real run |
@@ -725,7 +744,8 @@ keys can't be decrypted, so keep the passphrase somewhere other than the backup.
 | Symptom | What to do |
 |---|---|
 | "Plex is not configured" | Connections → Plex: URL and token, **Save**, **Test** |
-| Plex test: "Connection reset by peer" | Usually Plex's Secure connections is **Required**: the test message says so when it finds Plex on https. See [4.1](#41-plex-url-and-token) |
+| Plex test: "Connection reset by peer" | The URL is `http://` but Plex's Secure connections is **Required**: use `https://` (the default). See [4.1](#41-plex-url-and-token) |
+| Plex test: "certificate verify failed" | Turn off **Check Plex's certificate** (Connections → Plex) |
 | Plex test: "Connection refused" / "Nothing answered as Plex" | Wrong IP or port, Plex not running, or a firewall between this host and Plex |
 | Kometa: "container not running" | `sudo plex-listsync --status`; menu 9 → 4 (Kometa runner log). "kometa.py not found" means the image layout changed: pin another `KOMETA_IMAGE` |
 | Kometa run exit code ≠ 0 | `sudo plex-listsync --kometa-log 200`. Library names must match Plex exactly (Connections → Test lists them) |
