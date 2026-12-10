@@ -466,6 +466,10 @@ actually want to watch.
 Checking where each title streams takes about a minute the first time for a 400-title list. The answers are kept
 for a day.
 
+**Hover a title** (here and on Watchlists) for a card with the poster, year, type, TMDb rating, genres, runtime or
+number of seasons, the summary, and where it streams, with your services first. Details come from TMDb and are kept
+for a week. The poster loads straight from TMDb's image server (`image.tmdb.org`) into your browser.
+
 ### 5.7 Watchlists
 
 The whole Plex watchlist of one person (you or a Plex Home user), to clean up in bulk.
