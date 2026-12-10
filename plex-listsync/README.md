@@ -560,8 +560,15 @@ For each kind, the methods are tried in the order shown, and the first one that 
 
 - **Catalog kinds** (new arrivals, leaving soon, top rated, filtered) default to *Missing titles: ignore*, so
   they only build collections of titles you own.
-- **Mixed pages** (My List, history): every title is checked as both a movie and a show on TMDb and goes to the
-  list of its type. Preview reports the rest as "skipped in this Movies/TV list".
+- **Mixed pages** (My List, history): each title goes to the Movies or the TV list of its type. Preview reports the
+  rest as "skipped in this Movies/TV list".
+  - **Netflix** says itself whether each title is a movie or a show, and that is used when the page provides it.
+    Sessions → Debug shows "Movie/show labels: N titles labelled".
+  - **Otherwise** the title is searched as both. An exact title match beats a partial one, as in *The Croods*
+    (film) vs *The Croods: Family Tree* (series). When both match exactly, the one with more than twice the TMDb
+    votes wins.
+  - A title that exists as both a film and a series under the same name, such as *Bleach* or *Resident Evil*, can
+    still land on the wrong side when the service gives no label.
 
 **Title matching.** Every title is matched on TMDb. If there's no exact match, the app tries again:
 - without the year
@@ -754,6 +761,7 @@ keys can't be decrypted, so keep the passphrase somewhere other than the backup.
 | Plex test: "Connection refused" / "Nothing answered as Plex" | Wrong IP or port, Plex not running, or a firewall between this host and Plex |
 | Kometa: "container not running" | `sudo plex-listsync --status`; menu 9 → 4 (Kometa runner log). "kometa.py not found" means the image layout changed: pin another `KOMETA_IMAGE` |
 | Kometa run exit code ≠ 0 | `sudo plex-listsync --kometa-log 200`. Library names must match Plex exactly (Connections → Test lists them) |
+| "Kometa: not started: TMDb refused the v3 API Key Kometa would use" | Before starting Kometa, plex-listsync checks the key with TMDb. Paste the 32-character **API Key** (not the Read Access Token) in Connections → TMDb and Save |
 | "Kometa: stopped by an error: TMDb Error: Invalid API key" | Kometa needs TMDb's v3 API Key. Press Test on TMDb: it says whether Kometa's key works ([4.2](#42-tmdb-api-read-access-token)). Kometa exits with code 0 even then; plex-listsync reads its error summary and marks the run failed |
 | A list fails | Open it and press **Preview**: the error and every match show there |
 | "Test" says the list has no collection | Test runs Kometa for the list's collection only. Use **Plan** to check a watchlist- or Seerr-only list |
@@ -765,6 +773,8 @@ keys can't be decrypted, so keep the passphrase somewhere other than the backup.
 | Browser not reachable | `sudo plex-listsync --status`; menu 9 → 6 (browser log) |
 | Forgot the web UI password | `sudo plex-listsync --password`, then `--restart` |
 | A run changed something you didn't want | **Plan & changes → Undo...** on that run |
+| A movie went to a TV list (or the reverse) | See *Mixed pages* in [6.1](#61-streaming-service-lists). Send me the title and the service |
+| **Copy** does nothing | Fixed in 1.2.4 for the dialogs. If the copy still fails, the text is selected for you: press Ctrl+C |
 | Anything else | Dashboard → **Diagnostics report** (or `sudo plex-listsync --diag`), and send it to me |
 
 ## License
