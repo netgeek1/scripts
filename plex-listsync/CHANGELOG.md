@@ -7,6 +7,35 @@ All notable changes, newest first. Two components are versioned separately:
 
 Versions follow `MAJOR.MINOR.PATCH`.
 
+## installer v1.3.0 / app v1.3.0 — 2026-12-10 — Watchlists page
+
+### App 1.3.0
+- **New Watchlists tab** (roadmap: Watchlists item 5).
+  - **Read:** pick a person (you or a Plex Home user) and load their whole Plex watchlist, paged. Each title shows
+    Movie/TV, date added, **in your library**, **watched** and **added by**.
+    - "In library" and "watched" are matched to your server by Plex's own ID (`plex://...`), from one library read.
+    - "Added by" names the plex-listsync list that added the title, or "by hand".
+  - **Filters**, combinable: type; in library; watched; added by plex-listsync (any list or one) or by hand; added
+    more than N days ago; release years; title text.
+  - **Paste a list** of titles or IDs to select them. It reports what matched, what's ambiguous and what's missing.
+  - **Remove selected:**
+    - The whole watchlist is backed up first, automatically.
+    - More than 25 titles needs `REMOVE` typed.
+    - Runs in the background with the live log.
+    - Recorded in Plan & changes and undoable there.
+    - Lists don't add removed titles back.
+  - **Backups:** Back up now, the last 20 kept per person, View, Download (JSON). **Restore selected** or **Restore
+    all missing** (more than 25 needs `RESTORE` typed), also recorded and undoable.
+- **plex-listsync remembers which list added each watchlist title,** for "Added by". Adds made before 1.3.0 are
+  taken from the change journal.
+- **Change journal:** a new "titles removed from a watchlist" change. Its Undo puts the titles back.
+- 5 new tests against a mock of Plex's watchlist service: paging, library/watched matching, paste matching,
+  remove → backup → journal → undo, and restore. Checked in Chrome: load, filter, select, remove, view backup,
+  restore.
+
+### Installer 1.3.0
+- Carries app 1.3.0. Watchlist backups live in the data folder and are included in `--backup`.
+
 ## installer v1.2.9 / app v1.2.9 — 2026-12-10 — Kometa builds the collections
 
 ### App 1.2.9
