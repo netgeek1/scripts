@@ -58,7 +58,8 @@ Authors: netgeek1 & Claude (Anthropic)
      journal, undoable, with a per-run limit and a per-person on/off switch.
    - Works with mirror mode (item 2): a title plex-listsync removed because it was watched isn't added back by the
      same list.
-5. **Bulk watchlist cleanup, with backup and restore.** A new **Watchlists** page.
+5. ~~**Bulk watchlist cleanup, with backup and restore.**~~ Done in 1.3.0 (the "streaming on a chosen service"
+   filter is still to do). A new **Watchlists** page.
    - **Pick whose watchlist:** you, or any Plex Home user. It lists the whole watchlist (poster, title, year, movie or
      TV, date added, owned or not, watched or not, where it's streaming, and which list added it, if any).
    - **Filters, combinable:**
@@ -82,6 +83,32 @@ Authors: netgeek1 & Claude (Anthropic)
 6. **Clearer Outputs section** in the list editor: one line under each option saying what it does and when it runs
    (for example "on every run, adds this list's titles to these people's Plex watchlists"). The Plan link should
    show the titles.
+
+### Plex Lists (new output)
+Plex Lists (March 2026) hold movies, shows and episodes together, are tied to your Plex account rather than the
+server, and have their own visibility. A new output, next to collections, playlists and watchlists.
+1. **Find the API first.** Plex hasn't documented an API for Lists. Watch what watch.plex.tv does when creating,
+   reordering and editing a list (in the built-in browser), then build on those calls. If they turn out unstable,
+   say so before building the rest.
+2. **Visibility:** each list starts **Private**. It can be set per list to any of Plex's levels: Private, Friends
+   only, Friends of friends, Anyone signed in, Public.
+3. **Movies and TV, both options:**
+   - **Combined:** one Plex List per source, for example "Netflix My List", with movies and shows together in the
+     service's order.
+   - **Separate:** one per plex-listsync list ("... - Movies", "... - TV").
+   - Chosen per list.
+4. **Mirror, with a "Removed" list.** Each run makes the Plex List match its source: new titles are added, in the
+   source's order. A title doesn't just disappear. It moves to a companion list named "<list name> - Removed" when:
+   - it is no longer on the source (for example, gone from Netflix My List or from Netflix itself), or
+   - it has been watched in Plex (movies: watched; shows: every aired episode watched, as in Watchlists item 4).
+5. **The Removed list over time:**
+   - **Move back if it returns:** a title that reappears on the source goes back to the main list, unless it was
+     watched.
+   - **Note why and when:** Plex Lists hold no per-title notes, so plex-listsync keeps a log per title ("left
+     Netflix My List on 2026-12-09", "watched in Plex on 2026-12-10"). It shows on a Lists page and in Plan.
+   - Titles otherwise stay in the Removed list.
+6. **Safety:** Plan shows every add, move and move-back first. Changes go in the change journal and can be undone.
+   Only lists plex-listsync created are touched, never lists you made by hand.
 
 ### Collections and Home
 7. **Home row control.** Choose the order of collections pinned to Home and cap how many are pinned, so Home doesn't
