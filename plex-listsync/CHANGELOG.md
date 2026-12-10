@@ -7,6 +7,32 @@ All notable changes, newest first. Two components are versioned separately:
 
 Versions follow `MAJOR.MINOR.PATCH`.
 
+## installer v1.2.3 / app v1.2.3 — 2026-12-09 — first real Kometa run fixes
+
+### App 1.2.3
+- **Kometa and the TMDb key:** Kometa accepts only TMDb's v3 API Key, so a pasted Read Access Token made it stop
+  at startup with "Invalid API key". plex-listsync now gives Kometa the v3 key carried inside the token.
+  - The TMDb Test says which kind of key was pasted and checks that Kometa's key works.
+  - The derived key is masked in "View generated files" and in Diagnostics.
+- **Kometa errors fail the run:** Kometa exits with code 0 even when a critical error stops it. plex-listsync now
+  reads the Critical and Error summaries at the end of Kometa's log.
+  - A critical error marks the Kometa step and the run as failed, with a hint (TMDb key, Plex sign-in, Plex
+    unreachable).
+  - Error-summary lines are shown in the run log.
+- **The run log lists titles:**
+  - Before Kometa runs: for each collection and playlist, how many of the list's titles you own, then every title
+    that goes in.
+  - After Kometa: the titles added and removed in each changed collection and playlist.
+  - Each watchlist add, with the person it went to.
+- **Per-run limits:** "Watchlist adds per run" is one total for the whole run; before, it counted per list and per
+  person. `0` now means no limit for both watchlist adds and Seerr requests; before, `0` stopped all adds. Plan
+  uses the same rules.
+- **HBO Max:** a trailing "New" badge is cleaned off titles ("I Want Your Sex. New").
+- 7 new tests (59 in all), including a Kometa log with a critical TMDb error.
+
+### Installer 1.2.3
+- Carries app 1.2.3.
+
 ## installer v1.2.2 / app v1.2.2 — 2026-12-09 — Plex over https by default
 
 ### App 1.2.2
