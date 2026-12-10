@@ -773,6 +773,7 @@ keys can't be decrypted, so keep the passphrase somewhere other than the backup.
 | Browser not reachable | `sudo plex-listsync --status`; menu 9 → 6 (browser log) |
 | Forgot the web UI password | `sudo plex-listsync --password`, then `--restart` |
 | A run changed something you didn't want | **Plan & changes → Undo...** on that run |
+| A streaming list has fewer titles than the service shows | The run log says why reading stopped, for example "read 450 titles over 78 pages; stopped because the row wrapped around". A line starting "stopped: page limit / time limit" means the list was cut short: send me the Debug output |
 | A movie went to a TV list (or the reverse) | See *Mixed pages* in [6.1](#61-streaming-service-lists). Send me the title and the service |
 | **Copy** does nothing | Fixed in 1.2.4 for the dialogs. If the copy still fails, the text is selected for you: press Ctrl+C |
 | Anything else | Dashboard → **Diagnostics report** (or `sudo plex-listsync --diag`), and send it to me |
