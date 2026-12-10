@@ -77,6 +77,8 @@ Then press **OK** and **Save**. In *Kometa & schedule* you can tick built-in col
    cache. Afterwards the schedule takes over (every 6 hours by default; change it under *Kometa & schedule*).
    Every run's changes are recorded and can be undone.
 
+Watchlist too full? **Watchlists** tab: filter, **Select all shown**, **Remove selected** (backed up first, undoable).
+
 Something wrong? **Dashboard → Diagnostics report** (keys and tokens removed), and send it to me.
 
 From the shell:
