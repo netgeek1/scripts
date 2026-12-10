@@ -7,6 +7,34 @@ All notable changes, newest first. Two components are versioned separately:
 
 Versions follow `MAJOR.MINOR.PATCH`.
 
+## installer v1.5.0 / app v1.5.0 — 2026-12-10 — curated watchlist mode
+
+### App 1.5.0
+- **New Watchlist mode in the list editor: "curated: keep it short"** (curated watchlist, step 2). On every run,
+  per person, the watchlist keeps:
+  - the person's **picks** from Full lists;
+  - the **newest N** titles of the source (first in the service's order), by default only ones available to them
+    now (in the Plex library or on My services);
+  - anything they **added themselves**, which is never touched.
+- **What else happens on each run:**
+  - Titles this source put on the watchlist that aren't in that set are **taken off**, including titles that left
+    the source. A backup of the watchlist is saved first, each removal is recorded in Plan & changes and can be
+    undone, and the titles stay in Full lists.
+  - A newest-N title the person took off by hand counts as dismissed: it isn't added back, and the next one moves
+    up.
+  - A source's Movies and TV lists are handled together: N counts across both, in the service's order.
+- **Plan** shows, per person and source, what's kept (picks marked), what's added and what's taken off, with titles.
+- **Safety for old data:** lists last read before 1.4.0 don't know the service's order. Curated mode waits for the
+  next read, and Plan says so.
+- New list settings: `watchlist_mode` (`all` | `curated`), `watchlist_newest` (0-500, default 10),
+  `watchlist_available` (default on).
+- 2 new tests (78 in all): the rules (picks, newest available, dismissed, hand-added untouched, left the source),
+  and the run step end to end against the mock watchlist service. Checked in Chrome: editor fields, saving, and
+  Plan's output.
+
+### Installer 1.5.0
+- Carries app 1.5.0.
+
 ## installer v1.4.1 / app v1.4.1 — 2026-12-10 — hover cards for titles
 
 ### App 1.4.1
