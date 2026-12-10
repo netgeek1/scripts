@@ -7,6 +7,30 @@ All notable changes, newest first. Two components are versioned separately:
 
 Versions follow `MAJOR.MINOR.PATCH`.
 
+## installer v1.6.0 / app v1.6.0 — 2026-12-10 — network recorder
+
+### App 1.6.0
+- **New Network recorder** (Sessions tab, curated watchlist step 3): records the requests a site's own web page
+  makes in the built-in browser, to work out undocumented APIs. First use: how watch.plex.tv creates and edits
+  Plex Lists.
+  - Covers every tab, including tabs opened after Start, and only the hosts entered (default `plex.tv`, subdomains
+    included).
+  - Keeps the method, URL, request body, status and API replies (JSON/XML). Page and script bodies are noted but not
+    kept.
+  - Removed before anything is kept: tokens and keys (in URLs, headers and JSON keys such as `authToken`), cookies,
+    Authorization and other sign-in headers, PINs, and email addresses. Every value removed is also scrubbed from
+    anywhere else in the capture.
+  - Held in memory only, up to 2,000 requests. **Download capture** gives one JSON file.
+- New routes: `/api/browser/record` (status), `/start`, `/stop`, `/capture`.
+- 2 new tests (80 in all) for redaction and scrubbing.
+- Checked in real Chrome against a page making Plex-like calls, through the web UI: Start, live request list, Stop,
+  Download. No token or email in the file, the other host ignored, a tab opened after Start recorded.
+  - That check caught a token embedded in a page's HTML, which led to keeping API replies only and scrubbing every
+    copy of a removed value.
+
+### Installer 1.6.0
+- Carries app 1.6.0.
+
 ## installer v1.5.0 / app v1.5.0 — 2026-12-10 — curated watchlist mode
 
 ### App 1.5.0
