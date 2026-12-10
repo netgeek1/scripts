@@ -7,6 +7,23 @@ All notable changes, newest first. Two components are versioned separately:
 
 Versions follow `MAJOR.MINOR.PATCH`.
 
+## installer v1.2.2 / app v1.2.2 — 2026-12-09 — Plex over https by default
+
+### App 1.2.2
+- **Plex over https by default:** `192.168.0.10` becomes `https://192.168.0.10:32400`.
+- **New "Check Plex's certificate" option** (Connections → Plex), off by default. Plex's certificate is issued
+  for `*.plex.direct`, so it can't match an IP address; the connection is encrypted either way.
+  - Kometa gets the same choice through its Plex-only `verify_ssl`.
+  - The general Verify TLS setting now covers Radarr, Sonarr and other sites only.
+- **Upgrade:** settings saved by an older version have an `http://` Plex URL switched to `https://` once. If Plex's
+  Secure connections is Disabled, the connection test says to put `http://` back.
+- The connection test also recognises a Plex that answers only over plain http (Secure connections Disabled).
+- README: Collections and playlists explained in Plex terms (5.2); https and the certificate explained (4.1).
+- 2 new tests (54 in all).
+
+### Installer 1.2.2
+- Carries app 1.2.2.
+
 ## installer v1.2.1 / app v1.2.1 — 2026-12-09 — Plex URL default port, clearer connection errors
 
 ### App 1.2.1
