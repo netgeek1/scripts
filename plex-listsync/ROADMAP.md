@@ -33,6 +33,22 @@ Authors: netgeek1 & Claude (Anthropic)
 - **Collections only** at first: Test one list, check it in Plex, Undo if needed, then Run now.
 - Watchlists and playlists stay off until items 1 and 2 under "Watchlists" are done.
 
+### Curated watchlist: keep the full list, watch a short one (agreed 2026-12-10)
+The full list (for example 400+ titles of Netflix My List) lives in plex-listsync and in a Plex List; the Plex
+watchlist holds only what you want next.
+1. ~~**Full-list page**~~ Done in 1.4.0: browse a source's whole list in the service's order, see what's in your
+   library or streaming on your services, and pick titles for the watchlist.
+2. **Curated watchlist mode per list:** the watchlist keeps
+   - your picks,
+   - the newest N titles added to the source, but only ones available to you now (in your library or on your
+     services), and
+   - anything you added yourself in Plex (never touched).
+
+   Everything else plex-listsync put there is taken off; it stays in the full list. Plan shows it first; Undo works.
+3. **Find how Plex's website creates Lists:** add a network recorder to the built-in browser, create one test list on
+   watch.plex.tv while it records, and send the capture (redacted).
+4. **Plex List output:** a mirror of the source plus "- Removed" (see "Plex Lists" below).
+
 ### Watchlists (before turning any watchlist output on)
 1. **Request-loop guard.** Overseerr/Jellyseerr can auto-request everything on a user's Plex watchlist (a per-user
    permission). Then each title plex-listsync adds becomes a request and a download. Plan and the list editor should
