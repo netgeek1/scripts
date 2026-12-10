@@ -413,6 +413,7 @@ A profile is a person. Each field:
 | **Younify via Trakt** | Use the owner's Trakt (Younify) as the last step for My List and history |
 | **Show service IDs** | Shows each service's TMDb provider ID and JustWatch code for your region. **Override TMDb / Override JW** let you fix a wrong one |
 | **Advanced: adapter overrides (JSON)** | Change or add how a service page is read, without a new release. **Show built-in adapters** shows the format |
+| **Network recorder** | Records the requests a site's web page makes in the built-in browser (every tab, only the **Hosts** you enter, default `plex.tv`), to work out an undocumented API. **Start recording**, use the site, **Stop**, **Download capture** (JSON). Kept: method, URL, the request body, status, and API replies (JSON/XML). Removed before anything is kept: tokens and keys (in URLs, headers and JSON), cookies, sign-in headers, email addresses, and any other copy of those values; page and script bodies aren't kept. Up to 2,000 requests. Nothing leaves plex-listsync until you download it |
 
 **Adapter fields** (for the overrides): `url` is the page to open. `items` lists selectors as `{css, attr}`; the
 first that yields real titles wins. Optional fields:
@@ -757,6 +758,9 @@ Kometa files now**, then **View generated files**.
   proxies the noVNC page behind the web UI login. Chromium runs with `--no-sandbox` because the container has no
   capabilities for Chromium's own sandbox; the container is the sandbox. Anyone with the web UI login can use your
   signed-in streaming accounts in that browser, so keep the login on.
+- **Network recorder:** off until you press Start. It records only the hosts you enter, removes secrets before
+  keeping anything, keeps the capture in memory only (gone when stopped and restarted, or when the app restarts),
+  and hands it out only through Download capture, behind the web UI login. Read a capture before you share it.
 - **Your streaming passwords** are never typed, stored or asked for. You sign in yourself, and PIN-locked profiles
   are never unlocked.
 - Reading your own account pages in an automated way may go against a service's terms of use. It's your account
