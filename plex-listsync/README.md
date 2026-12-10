@@ -445,7 +445,25 @@ first that yields real titles wins. Optional fields:
 
 Secrets show as `********`. Leave a masked field alone to keep the stored value; type over it to replace it.
 
-### 5.6 Plan & changes
+### 5.6 Watchlists
+
+The whole Plex watchlist of one person (you or a Plex Home user), to clean up in bulk.
+
+| Item | What it does |
+|---|---|
+| **Person**, **Load watchlist** | Reads that person's entire watchlist from Plex: titles you added by hand as well as ones plex-listsync added |
+| Columns | Title (year), Movie or TV, date added, **In library** (the title is on your server), **Watched** (on your server, by the owner; for others, what Plex's online service reports), **Added by** (the plex-listsync list that added it, or "by hand") |
+| Filters | Movies / TV; in my library / not; watched / not; added by plex-listsync (any list or one list) or by hand; added more than N days ago; release year from–to; title contains. They combine |
+| **Paste a list** | Titles (`Dark`, `Dark (2017)`) or IDs (`tmdb:70523`, `tt5753856`, `tvdb:334824`), one per line, then **Match and select**. It reports what matched, what's ambiguous (add a year) and what isn't on the watchlist. Nothing is removed yet |
+| **Select all shown** / **Clear selection** | Ticks every title the filters show, or clears the ticks |
+| **Remove selected** | Removes the ticked titles. A backup of the whole watchlist is saved first. More than 25 titles needs `REMOVE` typed. The removal shows in Plan & changes and can be undone there. Lists won't add removed titles back |
+| **Back up now** | Saves the whole watchlist (the last 20 backups per person are kept) |
+| **Backups**, **View**, **Download** | Pick a backup; View lists its titles and whether each is on the watchlist now; Download saves it as JSON |
+| **Restore selected** / **Restore all missing** | In a backup view: puts the ticked titles (or every title not on the watchlist now) back. More than 25 needs `RESTORE` typed. Recorded in Plan & changes |
+
+Removing and restoring run in the background, like a run: watch the Dashboard's live log.
+
+### 5.7 Plan & changes
 
 **Last plan** shows the latest Plan, list by list. Click a line to see its titles.
 
@@ -487,7 +505,7 @@ Secrets show as `********`. Leave a masked field alone to keep the stored value;
 - Undone watchlist adds and Seerr requests are forgotten, so a later run may do them again if their list is on.
 - Changes made outside a run (by hand, by Kometa run from elsewhere) aren't recorded.
 
-### 5.7 Kometa & schedule
+### 5.8 Kometa & schedule
 
 | Field | Meaning |
 |---|---|
@@ -728,6 +746,7 @@ Kometa files now**, then **View generated files**.
 | `<DATA_DIR>/app/sessions.json` | Saved streaming sessions (encrypted) and their last results |
 | `<DATA_DIR>/app/state.json`, `cache/` | Run history, watchlist/Seerr memory, last good items per list |
 | `<DATA_DIR>/app/journal.json`, `plan.json` | Change journal (last 30 runs with changes) and the last Plan |
+| `<DATA_DIR>/app/watchlist-backups/<profile>/` | Watchlist backups (the last 20 per person), included in `--backup` |
 | `<DATA_DIR>/kometa/config.yml`, `plex-listsync/` | Kometa's files, rewritten every run |
 | `<DATA_DIR>/kometa/.plex-listsync/` | Runner state, heartbeat, last Kometa run log |
 | `<DATA_DIR>/browser/` | Browser profile, only with `BROWSER_PROFILE=disk` (never backed up) |
@@ -775,6 +794,7 @@ keys can't be decrypted, so keep the passphrase somewhere other than the backup.
 | Watchlist add fails for a person | They must be a Plex Home user. Set their PIN if they have one |
 | Browser not reachable | `sudo plex-listsync --status`; menu 9 → 6 (browser log) |
 | Forgot the web UI password | `sudo plex-listsync --password`, then `--restart` |
+| Too many titles on a watchlist | **Watchlists** tab: filter (for example "Added by: Netflix My List - TV"), **Select all shown**, **Remove selected** |
 | A run changed something you didn't want | **Plan & changes → Undo...** on that run |
 | A streaming list has fewer titles than the service shows | The run log says why reading stopped, for example "read 450 titles over 78 pages; stopped because the row wrapped around". A line starting "stopped: page limit / time limit" means the list was cut short: send me the Debug output |
 | A movie went to a TV list (or the reverse) | See *Mixed pages* in [6.1](#61-streaming-service-lists). Send me the title and the service |
