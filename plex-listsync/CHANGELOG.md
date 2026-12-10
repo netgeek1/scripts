@@ -7,6 +7,20 @@ All notable changes, newest first. Two components are versioned separately:
 
 Versions follow `MAJOR.MINOR.PATCH`.
 
+## installer v1.4.1 / app v1.4.1 — 2026-12-10 — hover cards for titles
+
+### App 1.4.1
+- **Hover a title** on Full lists or Watchlists for a card with the poster, year, type, TMDb rating and votes,
+  genres, runtime or seasons (and whether a show has ended), the summary, and where it streams (your services
+  first).
+  - Details come from TMDb via a new `/api/title/<movie|show>/<tmdb id>`, cached for a week.
+  - The card shows after a short pause, so moving down the list doesn't look up every title.
+  - Posters load from `image.tmdb.org` in your browser.
+- 1 new test (76 in all). Checked in Chrome: the card shows by the pointer and goes when the pointer leaves.
+
+### Installer 1.4.1
+- Carries app 1.4.1.
+
 ## installer v1.4.0 / app v1.4.0 — 2026-12-10 — Full lists page
 
 ### App 1.4.0
