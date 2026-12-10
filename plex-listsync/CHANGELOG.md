@@ -7,6 +7,24 @@ All notable changes, newest first. Two components are versioned separately:
 
 Versions follow `MAJOR.MINOR.PATCH`.
 
+## installer v1.2.8 / app v1.2.8 — 2026-12-10 — Kometa gets the real keys
+
+### App 1.2.8
+- **Kometa always said "TMDb Error: Invalid API key", whatever key was pasted.** plex-listsync wrote its secrets
+  into config.yml as `!env_var NAME`. Kometa 2.5.4 doesn't know that tag (it's Recyclarr's), so it loaded the
+  variable's name (`LS_TMDB_APIKEY`) as the key. The Plex token, Radarr/Sonarr keys and MDBList key were affected
+  the same way.
+  - config.yml now uses Kometa's own syntax: `<<LS_TMDB_APIKEY>>`, filled in from the environment variable
+    `KOMETA_LS_TMDB_APIKEY` that the runner sets only for the run.
+  - Checked with Kometa 2.5.4's own config loader on the generated config.yml. 1.2.7's config gave Kometa the tag
+    `!env_var 'LS_TMDB_APIKEY'` as the TMDb key. 1.2.8's gives it the real TMDb key and Plex token.
+- README 4.1: removed the advice to take the Plex token from `Preferences.xml`, which Kometa's documentation warns
+  against. The second method now reads `myPlexAccessToken` from app.plex.tv's local storage.
+- Compiled `__pycache__` files are no longer tracked in the source repository; packages never included them.
+
+### Installer 1.2.8
+- Carries app 1.2.8.
+
 ## installer v1.2.7 / app v1.2.7 — 2026-12-10 — long page reads no longer time out
 
 ### App 1.2.7
