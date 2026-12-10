@@ -7,6 +7,27 @@ All notable changes, newest first. Two components are versioned separately:
 
 Versions follow `MAJOR.MINOR.PATCH`.
 
+## installer v1.2.4 / app v1.2.4 — 2026-12-10 — movie/show matching, Kometa key check, Copy button
+
+### App 1.2.4
+- **Movies matched as TV shows (and the reverse) on My List / history pages:**
+  - **Netflix's own labels:** whether a title is a movie or a show is read from Netflix's page data when it's
+    there, and decides without guessing. Sessions → Debug shows how many titles were labelled.
+  - **Fairer comparison when there's no label:** an exact title match now beats a partial or alternative-title
+    match in either direction. Before, a partial match in the list's own type was enough.
+    - This fixes *The Croods*, *Ultraman: Rising*, *Rurouni Kenshin: The Beginning* and *Dungeons & Dragons: Honor
+      Among Thieves* (matched as the 1983 cartoon).
+  - When both types match exactly, the one with more than twice the TMDb votes wins (*The Equalizer*, *Kate*).
+- **Kometa key check:** before starting Kometa, the run asks TMDb whether the exact key Kometa will get works.
+  - If not, Kometa isn't started, and the run says why, with the last 4 characters of the key.
+  - Before, Kometa started and stopped at once with "Invalid API key".
+- **Copy buttons** work in dialogs (Diagnostics, Kometa files). On plain http the old fallback copied nothing in a
+  dialog. The button now says "Copied"; if copying fails, the text is selected for Ctrl+C.
+- 7 new tests (66 in all).
+
+### Installer 1.2.4
+- Carries app 1.2.4.
+
 ## installer v1.2.3 / app v1.2.3 — 2026-12-09 — first real Kometa run fixes
 
 ### App 1.2.3
