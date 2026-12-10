@@ -45,8 +45,9 @@ watchlist holds only what you want next.
    - anything you added yourself in Plex (never touched).
 
    Everything else plex-listsync put there is taken off; it stays in the full list. Plan shows it first; Undo works.
-3. **Find how Plex's website creates Lists:** add a network recorder to the built-in browser, create one test list on
-   watch.plex.tv while it records, and send the capture (redacted).
+3. **Find how Plex's website creates Lists.** The recorder is done (1.6.0, Sessions → Network recorder). Waiting
+   for one capture: sign in to watch.plex.tv in the built-in browser, record creating, filling, reordering,
+   renaming, re-sharing and deleting a test list named `pls-test`, then send the file.
 4. **Plex List output:** a mirror of the source plus "- Removed" (see "Plex Lists" below).
 
 ### Watchlists (before turning any watchlist output on)
