@@ -38,7 +38,7 @@ The full list (for example 400+ titles of Netflix My List) lives in plex-listsyn
 watchlist holds only what you want next.
 1. ~~**Full-list page**~~ Done in 1.4.0: browse a source's whole list in the service's order, see what's in your
    library or streaming on your services, and pick titles for the watchlist.
-2. **Curated watchlist mode per list:** the watchlist keeps
+2. ~~**Curated watchlist mode per list**~~ Done in 1.5.0. The watchlist keeps
    - your picks,
    - the newest N titles added to the source, but only ones available to you now (in your library or on your
      services), and
