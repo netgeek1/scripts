@@ -7,6 +7,24 @@ All notable changes, newest first. Two components are versioned separately:
 
 Versions follow `MAJOR.MINOR.PATCH`.
 
+## installer v1.2.6 / app v1.2.6 — 2026-12-10 — Netflix My List: page past "My Next Guest"
+
+### App 1.2.6
+- **Netflix My List stopped at about 229 of ~450 titles.** The reader found the row's next arrow with any label
+  containing "next". The poster *My Next Guest Needs No Introduction With David Letterman* matched first, so the
+  reader opened that show's details window. The window covered the row, further clicks did nothing, and the reader
+  reported the end of the list.
+  - Paging now clicks only real buttons (Netflix's `carousel-hawkins-right-button` / "See more titles"), never a
+    title card.
+  - A details window opened by mistake is closed, and paging carries on.
+  - The stop message no longer claims the end of the list. It now reads "4 pages in a row added no new titles".
+  - Netflix titles are read from the cards first (`a[data-uia='standard-card']`).
+  - Reproduced in Chrome on a mock of the new My List row with that poster in it: 1.2.5 stopped at 236 titles,
+    1.2.6 reads all 450.
+
+### Installer 1.2.6
+- Carries app 1.2.6.
+
 ## installer v1.2.5 / app v1.2.5 — 2026-12-10 — full Netflix My List, Plan & changes tab shows
 
 ### App 1.2.5
