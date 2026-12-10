@@ -7,6 +7,27 @@ All notable changes, newest first. Two components are versioned separately:
 
 Versions follow `MAJOR.MINOR.PATCH`.
 
+## installer v1.4.0 / app v1.4.0 — 2026-12-10 — Full lists page
+
+### App 1.4.0
+- **New Full lists tab** (curated watchlist, step 1): a source's whole list, so the Plex watchlist only needs to hold
+  what you want next.
+  - A streaming My List's Movies and TV halves are merged again, in the service's own order. Each title now records
+    its place on the service's page when it's read.
+  - **My services:** pick the services you subscribe to. "Streaming on" comes from TMDb's where-to-watch data for
+    your region (subscription, free or with ads), cached for a day.
+  - Columns: order, title, type, in library, streaming on, on the watchlist, picked.
+  - Filters include **available to me now** (in your library or on one of your services).
+  - **Add to watchlist:** adds the ticked titles and remembers them as picks (for step 2's curated mode).
+  - **Take off watchlist:** forgets the picks and removes the titles from the watchlist (backed up, undoable). They
+    stay in the full list.
+- New setting `streaming.my_services`.
+- 4 new tests (75 in all): merging in service order, availability and watchlist matching, picks, and the add-picks
+  job. Checked in Chrome: load, filter, add to watchlist, take off.
+
+### Installer 1.4.0
+- Carries app 1.4.0.
+
 ## installer v1.3.0 / app v1.3.0 — 2026-12-10 — Watchlists page
 
 ### App 1.3.0
