@@ -219,7 +219,12 @@ Token**, then press **Save** and **Test**.
 5. On the API page, copy the **API Read Access Token**: the long value that starts with `eyJ`.
 6. Paste it into **Connections → TMDb → API key or read token**, then press **Save** and **Test**.
 
-The shorter **API Key** (32 characters) on the same page works too. plex-listsync recognises which one you pasted.
+The shorter **API Key** (32 characters) on the same page works too.
+
+- plex-listsync accepts either one. Kometa accepts only the v3 API Key, but the Read Access Token contains it, so
+  plex-listsync gives Kometa the key inside the token.
+- The **Test** button says which kind you pasted and whether Kometa's key works.
+- If the Test says there's no key for Kometa, paste the 32-character API Key instead.
 
 ### 4.3 Trakt API app (Client ID and Secret)
 
@@ -487,8 +492,8 @@ Secrets show as `********`. Leave a masked field alone to keep the stored value;
 | **Scheduled runs** | Turns the schedule on or off |
 | **Every N hours** | Run every N hours (default 6). `0` = only the fixed times |
 | **And/or at times** | Fixed times, comma separated, for example `06:00, 18:00`. These use the installer's `TIMEZONE`. A fixed time that passes while the app is down runs when it comes back |
-| **Watchlist adds** | Most watchlist adds per run (default 50). The rest follow on the next run |
-| **Seerr requests** | Most Seerr requests per run (default 25) |
+| **Watchlist adds per run** | Most watchlist adds in one run, all lists and people together (default 50). The rest follow on the next run. `0` = no limit |
+| **Seerr requests per run** | Most Seerr requests in one run (default 25). `0` = no limit: every missing title is requested at once |
 | **Source timeout (s)** | How long to wait for each website (default 30) |
 | **Use Kometa** | Write Kometa's files and run it. Off = lists, watchlists and Seerr only |
 | **Secrets in config.yml** | `env` (default): config.yml holds `!env_var` references, and the values are handed to Kometa only for the run. `inline` writes the values into config.yml |
@@ -749,6 +754,7 @@ keys can't be decrypted, so keep the passphrase somewhere other than the backup.
 | Plex test: "Connection refused" / "Nothing answered as Plex" | Wrong IP or port, Plex not running, or a firewall between this host and Plex |
 | Kometa: "container not running" | `sudo plex-listsync --status`; menu 9 → 4 (Kometa runner log). "kometa.py not found" means the image layout changed: pin another `KOMETA_IMAGE` |
 | Kometa run exit code ≠ 0 | `sudo plex-listsync --kometa-log 200`. Library names must match Plex exactly (Connections → Test lists them) |
+| "Kometa: stopped by an error: TMDb Error: Invalid API key" | Kometa needs TMDb's v3 API Key. Press Test on TMDb: it says whether Kometa's key works ([4.2](#42-tmdb-api-read-access-token)). Kometa exits with code 0 even then; plex-listsync reads its error summary and marks the run failed |
 | A list fails | Open it and press **Preview**: the error and every match show there |
 | "Test" says the list has no collection | Test runs Kometa for the list's collection only. Use **Plan** to check a watchlist- or Seerr-only list |
 | Titles "not found on TMDb" | Preview shows the reason and the closest TMDb result. Send me that line if a title should have matched |
