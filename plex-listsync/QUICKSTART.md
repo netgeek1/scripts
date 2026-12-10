@@ -77,7 +77,7 @@ Then press **OK** and **Save**. In *Kometa & schedule* you can tick built-in col
    cache. Afterwards the schedule takes over (every 6 hours by default; change it under *Kometa & schedule*).
    Every run's changes are recorded and can be undone.
 
-Big list (say 400+ titles)? Keep it in **Full lists** and send only what you want next to the watchlist with **Add to watchlist**. Watchlist too full? **Watchlists** tab: filter, **Select all shown**, **Remove selected** (backed up first, undoable).
+Big list (say 400+ titles)? Keep it in **Full lists** and send only what you want next to the watchlist with **Add to watchlist**. To keep it that way automatically, set the list's **Watchlist mode** to **curated** (picks + the newest few available titles), on both its Movies and TV lists, and run **Plan** first. Watchlist too full? **Watchlists** tab: filter, **Select all shown**, **Remove selected** (backed up first, undoable).
 
 Something wrong? **Dashboard → Diagnostics report** (keys and tokens removed), and send it to me.
 
