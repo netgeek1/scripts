@@ -22,8 +22,8 @@ Authors: netgeek1 & Claude (Anthropic)
   land in the right list.
 - **Read each streaming page once per run.** A Movies list and a TV list from the same My List each read the
   page, which takes about 1.5 minutes for a 450-title Netflix My List. Reuse the first read within a run.
-- **Test against real Kometa.** 1.2.8 was checked by loading the generated config.yml with Kometa 2.5.4's own
-  config code. Make that a repeatable test, run for every release and every Kometa version bump.
+- ~~**Test against real Kometa.**~~ Done in 1.2.9: `dev/kometa-compat/run.sh [tag]` loads the generated
+  config.yml and collections with that Kometa release's own code. Run it for every release and Kometa version bump.
 - **Kometa 2.5.5** is out (we pin 2.5.4). Try it with `--set KOMETA_IMAGE kometateam/kometa:v2.5.5`, then make it
   the default.
 
