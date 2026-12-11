@@ -544,6 +544,13 @@ for titles already matched to Plex, which the Plex List output does.
 **If a Plex List isn't created:** the run log's "Plex Lists" step says why, for example "skipped (no list in this run
 has Plex List on)" or the error from Plex. Plan never creates anything.
 
+**Sync only the Plex Lists:** **Sync Plex Lists** on the Dashboard, or **Sync Plex Lists now** on the Plex Lists tab,
+updates just the Plex Lists (and their "- Removed" lists). It uses the titles saved by the last read, so the
+streaming services aren't opened and Kometa, watchlists, Seerr and Radarr/Sonarr are skipped; it's quick and
+handy to finish a list that Plex's rate limit cut short. Tick **Read the services again first** to read My List
+before syncing. It's journaled like any run, so Undo works. Command line: `sudo plex-listsync --sync-plex-lists
+[--reread]`, or `docker exec plex-listsync python3 /app/app.py plexlists [--reread]`.
+
 **Signing in** (Connections → Plex → **Plex Lists sign in with**): **the Plex token** (default) needs nothing else.
 **the built-in browser** sends the calls through watch.plex.tv in the built-in browser, which must stay signed in
 there; use it only if Plex stops accepting the token for Lists. **Check Plex Lists access** tests both.
@@ -724,7 +731,7 @@ Kometa files now**, then **View generated files**.
  1) Full install / reconfigure      2) Settings (login, password, containers, dashboard)
  3) Apply   4) Rebuild (no cache)   5) Start   6) Stop   7) Restart
  8) Status  9) Logs (app, Kometa, installer runs, browser, diagnostics, change journal)
- N) Sync now (foreground)           P) Plan (dry run)   D) docker-dashboard entry
+ N) Sync now (foreground)   P) Plan (dry run)   L) Sync Plex Lists   D) docker-dashboard entry
  B) Backup  R) Restore  U) Uninstall  T) Toggle dry-run  S) Self-test  0) Quit
 ```
 
@@ -739,6 +746,7 @@ Kometa files now**, then **View generated files**.
 | **9 Logs** | 1) app log, 2) follow app log, 3) last Kometa run, 4) Kometa runner log, 5) installer run logs, 6) browser log, 7) diagnostics report to a file, 8) change journal |
 | **N Sync now** | One full run in the foreground |
 | **P Plan** | Plan (dry run) in the foreground, list by list. Changes nothing |
+| **L Sync Plex Lists** | Only the Plex Lists, from the titles saved by the last read (no Kometa, watchlists, Seerr, Radarr/Sonarr; the services aren't read) |
 | **D docker-dashboard** | Writes or refreshes the custom-app entry |
 | **B Backup** | 1) this host only (tar.gz) or 2) portable (passphrase-encrypted `.plsbak`) |
 | **R Restore** | Restores a backup, after the confirmation keyword |
@@ -757,6 +765,7 @@ Kometa files now**, then **View generated files**.
 | `--sync` | One full run in the foreground (exit code 1 if anything failed) |
 | `--kometa-log [N]` | Last N lines of the last Kometa run |
 | `--plan` | Plan (dry run), list by list. Changes nothing |
+| `--sync-plex-lists [--reread]` | Only the Plex Lists, from the titles saved by the last read (`--reread`: read the streaming services first). No Kometa, watchlists, Seerr or Radarr/Sonarr. Menu **L** |
 | `--journal` | What recent runs changed (Undo is in the web UI) |
 | `--diag [FILE]` | Diagnostics report with host and container facts added, keys and tokens removed. Default file: `/var/log/plex-listsync/diagnostics-<time>.txt` (root only) |
 | `--dashboard` | Write / refresh the docker-dashboard entry |
