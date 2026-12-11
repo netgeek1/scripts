@@ -666,9 +666,9 @@ For each kind, the methods are tried in the order shown, and the first one that 
 | **Filtered slice** | **Genres** (comma separated, TMDb names such as `science fiction`; TV uses `sci-fi & fantasy`), **From year**, **To year**, **Minimum rating** (0-10), **Minimum votes**, **Sort** (`popular`, `rating`, `newest`) | public | TMDb |
 | **Top 10** | none | public | Netflix: Netflix's own weekly Top 10. Others: JustWatch popularity (labelled), then FlixPatrol |
 | **Trending** | none | public | JustWatch trending |
-| **My List / watchlist** | none | session, then Younify | Session reader where one exists (Netflix, HBO Max, Paramount+), otherwise your Trakt watchlist |
+| **My List / watchlist** | none | session, then Younify | Session reader: Netflix, HBO Max, Paramount+; first versions (1.8.0) for Prime Video, Disney+, Hulu, Peacock, Apple TV+ (Up Next), Tubi, Pluto TV, The Roku Channel (Save List), Shudder. Otherwise your Trakt watchlist |
 | **Continue watching / history** | none | session, then Younify | Netflix viewing activity; otherwise your Trakt history (covers every connected service) |
-| **My purchased library** | none | session | Movies Anywhere |
+| **My purchased library** | none | session | Movies Anywhere; first versions (1.8.0) for Prime Video (Purchases & Rentals), Fandango at Home and YouTube (Your movies & TV) |
 
 - **Catalog kinds** (new arrivals, leaving soon, top rated, filtered) default to *Missing titles: ignore*, so
   they only build collections of titles you own.
@@ -872,6 +872,12 @@ keys can't be decrypted, so keep the passphrase somewhere other than the backup.
 - **Trakt** has been restricting third-party API use, and Kometa 2.5 dropped Trakt because of it. plex-listsync
   uses your own Trakt API app. If Trakt blocks it, Trakt lists fail on their own and keep their last items.
 - **JustWatch** (unofficial API) and **FlixPatrol** (page scrape) can break without warning.
+- **The 1.8.0 readers are first versions.** They were built from each service's help pages and the form of its
+  title links, not from your signed-in pages. For each service you use: sign in once in Sessions → Browser, Save
+  session, then **Debug** and check the titles against the service. Debug lists what every reading method found,
+  so a wrong or missing title is easy to see; send the report to have the reader tuned (or put a fix in Sessions →
+  Advanced). Where a list sits behind a tab or menu ("Purchases & Rentals", "Save List", "Watchlist"), the reader
+  clicks it; if it can't find it, the read stops with that message instead of reading the wrong page.
 - **Streaming-session readers** depend on each service's web pages. When a service changes its site, use
   **Debug** and the adapter overrides.
 - **Netflix Top 10 and session titles** are matched by name. Check new lists with **Preview**.
