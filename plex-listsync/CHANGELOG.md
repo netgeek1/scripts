@@ -7,6 +7,17 @@ All notable changes, newest first. Two components are versioned separately:
 
 Versions follow `MAJOR.MINOR.PATCH`.
 
+## installer v1.8.3 / app v1.8.3 — 2026-12-11 — Apple TV titles
+
+### App 1.8.3
+- **Fix: Apple TV matched 1 of 30 titles.** The row is now read whole (30 titles over 10 pages), but each tile's
+  text carried Apple's progress and badges ("Severance, Half Loop, S1, E2, 19 min left S1, E2 · 19m",
+  "12 12 12 In Watchlist", "Swan Song, 1 hr 52 min left 1h 52m"), so TMDb found nothing. The episode title,
+  season/episode, time left and badges are now removed, leaving the show or film title.
+- Readers can list label patterns to remove (`strip`, regular expressions), applied to titles and to the
+  movie/show hints.
+- 1 new test (108 in all).
+
 ## installer v1.8.2 / app v1.8.2 — 2026-12-11 — Apple TV row, second try
 
 ### App 1.8.2
