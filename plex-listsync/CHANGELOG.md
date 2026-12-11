@@ -7,6 +7,25 @@ All notable changes, newest first. Two components are versioned separately:
 
 Versions follow `MAJOR.MINOR.PATCH`.
 
+## installer v1.8.0 / app v1.8.0 — 2026-12-11 — More streaming services
+
+### App 1.8.0
+- **New session readers (first versions)** for the services you chose:
+  - My List / watchlist: **Prime Video**, **Disney+**, **Hulu**, **Peacock**, **Apple TV+** (the Up Next row),
+    **Tubi** (Account > History & My List), **Pluto TV**, **The Roku Channel** (Save List), **Shudder**.
+  - Purchases / library: **Prime Video** (Purchases & Rentals), **Fandango at Home**, **YouTube** (Your movies &
+    TV).
+  - Built from each service's help pages and the form of its title links; **not yet checked against your
+    signed-in pages**. Each needs one Sessions > Debug to confirm or tune.
+- Readers can click through to a list behind a tab or menu (`nav`); where the click is needed (`nav_required`:
+  Prime purchases, Pluto, Roku, Fandango) and the tab isn't found, the read stops with a message rather than
+  reading the wrong page.
+- Movie or show from the title link's address where the service puts it there (Hulu, Disney+, Peacock, Apple TV+,
+  Tubi, Pluto, Shudder, Fandango) (`link_types`); used like Netflix's and HBO Max's labels.
+- Tabbed pages: tiles of hidden tabs are skipped (`visible_only`), so a watchlist read doesn't pick up purchases.
+- 2 new tests (105 in all); the generic reader, tab clicks and hidden-tab skipping were run in Chrome against a
+  test page.
+
 ## installer v1.7.5 / app v1.7.5 — 2026-12-11 — HBO Max My List reader
 
 ### App 1.7.5
