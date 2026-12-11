@@ -7,6 +7,19 @@ All notable changes, newest first. Two components are versioned separately:
 
 Versions follow `MAJOR.MINOR.PATCH`.
 
+## installer v1.7.3 / app v1.7.3 — 2026-12-11 — Sync only the Plex Lists
+
+### App 1.7.3
+- **New: Sync Plex Lists** (Dashboard) and **Sync Plex Lists now** (Plex Lists tab): a run that only updates the
+  Plex Lists and their "- Removed" lists, from the titles saved by the last read. No streaming service is opened,
+  and Kometa, watchlists, Seerr and Radarr/Sonarr are skipped. **Read the services again first** reads My List
+  before syncing. Journaled like any run (Undo works); the run history shows it as "plexlists".
+- Command line: `python3 /app/app.py plexlists [--reread]`; route `POST /api/run/plex-lists`.
+- 2 new tests (98 in all).
+
+### Installer 1.7.3
+- `--sync-plex-lists [--reread]` and menu **L) Sync Plex Lists**.
+
 ## installer v1.7.2 / app v1.7.2 — 2026-12-11 — Plex List stopped at 20 titles (rate limit)
 
 ### App 1.7.2
