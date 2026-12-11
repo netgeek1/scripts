@@ -516,7 +516,11 @@ the same calls watch.plex.tv makes.
 5. The main list is put in the source's order. Titles you add to it yourself on watch.plex.tv stay, at the end.
    A title of the source you take off the main list by hand is put back (it's a mirror); take it off the source
    instead.
-6. If many titles vanish from the source at once (more than a quarter of the list and more than 10), that's treated
+6. Plex's Lists service limits how fast changes can be made ("Rate limit exceeded!" after about 20 quick changes).
+   plex-listsync makes about one change a second; if Plex still refuses, it waits (20 s, 45 s, 90 s, 180 s), slows
+   down and tries again, and remembers the slower pace. If Plex keeps refusing, the run stops that list cleanly and
+   the next run carries on where it stopped. A first run of a 400-title list takes several minutes.
+7. If many titles vanish from the source at once (more than a quarter of the list and more than 10), that's treated
    as a short read of the service page, not real removals: nothing is moved that run, and the run says so.
 
 Only lists plex-listsync created are changed; it remembers their IDs. If you delete one on watch.plex.tv, the next
