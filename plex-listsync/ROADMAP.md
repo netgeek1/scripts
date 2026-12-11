@@ -102,6 +102,11 @@ watchlist holds only what you want next.
    (for example "on every run, adds this list's titles to these people's Plex watchlists"). The Plan link should
    show the titles.
 
+### Streaming My List removals — decided 2026-12-10
+No automation: Netflix's Terms of Use (1.8) forbid automated access. Built in 1.7.1 as a manual "To remove on the
+service" list (marked in Full lists, or watched in Plex). Possible later: an Undo-style "put back" list is not needed,
+since nothing on the service is changed.
+
 ### Plex Lists (new output) — built in 1.7.0
 Items 2-6 below are in 1.7.0. Still open: per-title notes can't live on Plex, so they stay on the Plex Lists tab;
 the order is checked only when Plex shows a whole list on one page (the Diagnostics report includes a sample of the
