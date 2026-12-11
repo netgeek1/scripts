@@ -679,8 +679,19 @@ For each kind, the methods are tried in the order shown, and the first one that 
   - **Otherwise** the title is searched as both. An exact title match beats a partial one, as in *The Croods*
     (film) vs *The Croods: Family Tree* (series). When both match exactly, the one with more than twice the TMDb
     votes wins.
-  - A title that exists as both a film and a series under the same name, such as *Bleach* or *Resident Evil*, can
-    still land on the wrong side when the service gives no label.
+  - **Is it on the service?** A title read from a service's own page (My List, history) is on that service. When
+    the match above isn't streaming there (TMDb "where to watch", your region), plex-listsync looks at every TMDb
+    title of exactly that name, film or series and any year, and takes the one that is on the service: *The
+    Office* (US, not the UK original), a remake rather than the original, the film rather than a series of the same
+    name. The run log lists each correction ("matched to the version that is on the service"). Answers are cached
+    for a day.
+  - **Netflix release years** for movies are read from the page data when it has them and help pick the right
+    film (Debug: "Movie release years from the page"). Series years aren't used: services often show the latest
+    season's year.
+  - A Plex List that held the wrong version gets the right one; the wrong one is taken off without going to
+    "- Removed" (logged as a corrected match).
+  - A title that exists as both a film and a series under the same name can still land on the wrong side when the
+    service gives no label and TMDb doesn't know where it streams.
 
 **Title matching.** Every title is matched on TMDb. If there's no exact match, the app tries again:
 - without the year
