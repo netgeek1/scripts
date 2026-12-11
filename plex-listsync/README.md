@@ -674,7 +674,8 @@ For each kind, the methods are tried in the order shown, and the first one that 
   they only build collections of titles you own.
 - **Mixed pages** (My List, history): each title goes to the Movies or the TV list of its type. Preview reports the
   rest as "skipped in this Movies/TV list".
-  - **Netflix** says itself whether each title is a movie or a show, and that is used when the page provides it.
+  - **Netflix** and **HBO Max** say themselves whether each title is a movie or a show, and that is used when the
+    page provides it. HBO Max is read from the My List tab only, never the "Recommended For You" rail under it.
     Sessions → Debug shows "Movie/show labels: N titles labelled".
   - **Otherwise** the title is searched as both. An exact title match beats a partial one, as in *The Croods*
     (film) vs *The Croods: Family Tree* (series). When both match exactly, the one with more than twice the TMDb
