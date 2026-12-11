@@ -7,6 +7,17 @@ All notable changes, newest first. Two components are versioned separately:
 
 Versions follow `MAJOR.MINOR.PATCH`.
 
+## installer v1.8.2 / app v1.8.2 — 2026-12-11 — Apple TV row, second try
+
+### App 1.8.2
+- **Fix: Apple TV read 0 titles.** The row's CSS match (`[class*=shelf]`) caught only the row's header, not its
+  tiles (Debug 2026-12-11). The row is now found by its heading alone: the largest block around "Continue
+  Watching on Apple TV" that holds no other row's heading. Paging uses the row's arrow button.
+- A show you've started links to its episode (`/episode/`), which now counts as a show, not skipped.
+- Generic readers read each title link once, taking its label, else its poster's text, else its title, else its
+  text (`@best`), so a row whose tiles are labelled in different ways is read whole.
+- 1 new test (107 in all); checked in Chrome against a page built from your report's HTML.
+
 ## installer v1.8.1 / app v1.8.1 — 2026-12-11 — Apple TV watchlist row
 
 ### App 1.8.1
