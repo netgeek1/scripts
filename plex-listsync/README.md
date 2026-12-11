@@ -368,6 +368,10 @@ Both only ever contain titles you already own. The **Missing titles** option dec
 | **Watchlist mode** | **all titles** (default): every title of the list goes on the watchlist. **curated: keep it short**: on each run the watchlist keeps only the person's **picks** (Full lists → Add to watchlist), the **newest N** titles of the source, and anything they **added themselves** (never touched). Everything else this source put on the watchlist is taken off: backed up first, recorded and undoable, and it stays in Full lists. A newest title you took off by hand isn't added back; the next one moves up. A source's Movies and TV lists count together (N across both, in the service's order), so give both the same settings |
 | **Newest titles to keep** | N for curated mode (default 10). "Newest" is first in the service's order (for Netflix My List, the order of your My List row) |
 | **only ones available to me now** | Curated mode: count only titles in your Plex library or streaming on My services (Full lists) towards N |
+| **Plex List** | Keeps a **Plex List** on your Plex account in step with this list ([5.8](#58-plex-lists)). Off by default. Needs a source plex-listsync reads itself (not a Kometa builder). Set **Max items** to `0` so the whole list is mirrored: titles past the limit count as gone |
+| **Plex List layout** | **one list per source** (default): the source's Movies and TV lists become one Plex List, movies and shows together in the service's order (for Netflix My List, the order of your My List row). Give both halves the same settings; the first one's name and visibility are used. **this list on its own**: one Plex List per plex-listsync list ("… - Movies", "… - TV") |
+| **Visibility** | Who can see the Plex List and its Removed companion: **Private** (default), Friends only, Friends of friends, Anyone signed in to Plex, Anyone. Changing it changes both lists on the next run |
+| **Plex List name** | Empty: the source's name (for example "Netflix My List"). The companion is always "&lt;name&gt; - Removed". Renaming renames both on the next run |
 | **Missing titles** | **ignore** (default for catalog lists); **send to Radarr / Sonarr** (Kometa adds them with your Radarr/Sonarr settings); **request in Overseerr / Jellyseerr** |
 | **Seerr requests as** | The profile whose Seerr user ID makes the requests |
 
@@ -431,6 +435,7 @@ first that yields real titles wins. Optional fields:
 |---|---|
 | **Plex: URL, Token** | Your Plex server and owner token ([4.1](#41-plex-url-and-token)). `https://` and port `32400` are added when left out |
 | **Plex: Check Plex Lists access** | Creates a private list named `pls-check-…` on your Plex account, adds and removes one title, then deletes it, once with the Plex token and once through the built-in browser (sign in to watch.plex.tv there first). Shows which way works; needed before Plex List output. Leaves nothing behind |
+| **Plex: Plex Lists sign in with** | **the Plex token** (default; your check showed it works) or **the built-in browser** (calls go through watch.plex.tv there, which must stay signed in). Used by the Plex List output ([5.8](#58-plex-lists)) |
 | **Plex: Check Plex's certificate** | Off by default: Plex's certificate is for `*.plex.direct`, so it can't match an IP address. Turn on only with a plex.direct URL ([4.1](#41-plex-url-and-token)) |
 | **Plex: Movie library, TV library** | Exact Plex library names that collections and playlists go into. The libraries must use the Plex Movie / Plex TV Series agents |
 | **TMDb: API key or read token** | [4.2](#42-tmdb-api-read-access-token) |
@@ -493,7 +498,43 @@ The whole Plex watchlist of one person (you or a Plex Home user), to clean up in
 
 Removing and restoring run in the background, like a run: watch the Dashboard's live log.
 
-### 5.8 Plan & changes
+### 5.8 Plex Lists
+
+Plex Lists hold movies and shows together and live on your **Plex account** (Plex's online service), so they show on
+watch.plex.tv and in every Plex app, not only on this server. Your server can't make them, so plex-listsync talks to
+Plex's Lists service with your Plex token (Connections → Plex). Plex hasn't documented that service; plex-listsync uses
+the same calls watch.plex.tv makes.
+
+**What each run does**, for every list with **Plex List** on (Lists → Edit → Outputs):
+1. The first time, it creates the Plex List (Private unless you chose otherwise) and matches each title to Plex.
+   A 400-title list takes a few minutes on the first run; matches are remembered after that.
+2. New titles of the source are added, in the source's order.
+3. A title that **left the source** (taken off Netflix My List, or gone from Netflix), or that you **watched in
+   Plex** (a movie watched; a show with every episode on your server watched), moves to the companion list
+   **"&lt;name&gt; - Removed"**. That list is made the first time it's needed.
+4. A title in Removed that is **back on the source** and not watched moves back.
+5. The main list is put in the source's order. Titles you add to it yourself on watch.plex.tv stay, at the end.
+   A title of the source you take off the main list by hand is put back (it's a mirror); take it off the source
+   instead.
+6. If many titles vanish from the source at once (more than a quarter of the list and more than 10), that's treated
+   as a short read of the service page, not real removals: nothing is moved that run, and the run says so.
+
+Only lists plex-listsync created are changed; it remembers their IDs. If you delete one on watch.plex.tv, the next
+run makes it again. Titles Plex can't find are listed and left off.
+
+**The Plex Lists tab** shows each list with links to both lists on watch.plex.tv, how many titles each holds, whether
+the order was checked, the titles Plex couldn't find, every Removed title with **why** and **since when**, and the
+history of moves. Plex Lists can't hold notes, so this is where the "why" lives.
+
+**Plan** shows each list to create, every add, every move to Removed (with the reason) and every move back, before
+anything happens. Titles not matched to Plex yet are matched during the run. **Undo** of a run takes its adds off,
+puts its removals back, deletes lists that run created, and restores plex-listsync's record of them.
+
+**Signing in** (Connections → Plex → **Plex Lists sign in with**): **the Plex token** (default) needs nothing else.
+**the built-in browser** sends the calls through watch.plex.tv in the built-in browser, which must stay signed in
+there; use it only if Plex stops accepting the token for Lists. **Check Plex Lists access** tests both.
+
+### 5.9 Plan & changes
 
 **Last plan** shows the latest Plan, list by list. Click a line to see its titles.
 
@@ -535,7 +576,7 @@ Removing and restoring run in the background, like a run: watch the Dashboard's 
 - Undone watchlist adds and Seerr requests are forgotten, so a later run may do them again if their list is on.
 - Changes made outside a run (by hand, by Kometa run from elsewhere) aren't recorded.
 
-### 5.9 Kometa & schedule
+### 5.10 Kometa & schedule
 
 | Field | Meaning |
 |---|---|
@@ -640,6 +681,7 @@ A run starts from the schedule, from **Run now**, or from `sudo plex-listsync --
 3. **Write Kometa's files** and **run Kometa** once. The run log always says why Kometa was skipped, if it was.
 4. **Seerr requests** for missing titles: for lists set to request, at most the per-run cap.
 5. **Watchlist adds** for lists that have them: at most the per-run cap.
+6. **Plex Lists** for lists that have them ([5.8](#58-plex-lists)): adds, moves to and from "- Removed", order.
 
 **What can change in Plex:**
 - Collections plex-listsync defines. Each carries the label `plex-listsync`, and `sync` mode adds and removes
@@ -647,6 +689,7 @@ A run starts from the schedule, from **Run now**, or from `sudo plex-listsync --
 - Playlists you turn on.
 - Kometa built-in collections you tick.
 - Watchlist adds, Seerr requests and Radarr/Sonarr adds, only for lists where you've switched them on.
+- Plex Lists it created on your Plex account (and their "- Removed" companions), never other Lists.
 
 **What it doesn't touch:**
 - Your media files, or the metadata, posters and overlays of your titles.
@@ -802,6 +845,10 @@ keys can't be decrypted, so keep the passphrase somewhere other than the backup.
   `plex-listsync`.
 - **Plex watchlist RSS** may return only the latest 25 items. For your own watchlist, use the **Server owner's
   Plex watchlist** source.
+- **Plex Lists** use Plex's undocumented Lists service (the calls watch.plex.tv makes). Plex can change it; a
+  failing call stops that list's step with the error in the run log, and the rest of the run carries on. Lists
+  live on plex.tv, so they need the server to reach the internet. The list's order is checked only when Plex shows
+  the whole list on one page; otherwise the Plex Lists tab says "not checked".
 - **Seerr for Kometa-only lists** depends on Kometa's report file. When Kometa lists no missing items there, the
   step is skipped quietly.
 
