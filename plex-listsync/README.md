@@ -430,6 +430,7 @@ first that yields real titles wins. Optional fields:
 | Field | Meaning |
 |---|---|
 | **Plex: URL, Token** | Your Plex server and owner token ([4.1](#41-plex-url-and-token)). `https://` and port `32400` are added when left out |
+| **Plex: Check Plex Lists access** | Creates a private list named `pls-check-…` on your Plex account, adds and removes one title, then deletes it, once with the Plex token and once through the built-in browser (sign in to watch.plex.tv there first). Shows which way works; needed before Plex List output. Leaves nothing behind |
 | **Plex: Check Plex's certificate** | Off by default: Plex's certificate is for `*.plex.direct`, so it can't match an IP address. Turn on only with a plex.direct URL ([4.1](#41-plex-url-and-token)) |
 | **Plex: Movie library, TV library** | Exact Plex library names that collections and playlists go into. The libraries must use the Plex Movie / Plex TV Series agents |
 | **TMDb: API key or read token** | [4.2](#42-tmdb-api-read-access-token) |
