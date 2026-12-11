@@ -7,6 +7,19 @@ All notable changes, newest first. Two components are versioned separately:
 
 Versions follow `MAJOR.MINOR.PATCH`.
 
+## installer v1.7.2 / app v1.7.2 — 2026-12-11 — Plex List stopped at 20 titles (rate limit)
+
+### App 1.7.2
+- **Fix: a Plex List stopped after 20 titles.** Plex's Lists service answered "Rate limit exceeded!" (HTTP 500)
+  after 20 adds in about 3 seconds, and the run gave up on the list. Changes are now paced (about one a second).
+  When Plex still refuses, plex-listsync waits (20 s, 45 s, 90 s, 180 s), halves its pace and retries; the slower
+  pace is remembered. If Plex keeps refusing, the list stops cleanly with a warning and the next run continues where
+  it stopped (titles already added are not added again).
+- **Fix:** changes made before an error or the rate limit are now always written to the change journal, so Undo
+  covers them. (In 1.7.1 the 20 titles added before the error were not journaled.)
+- Undo of Plex List changes is paced the same way.
+- 2 new tests (96 in all).
+
 ## installer v1.7.1 / app v1.7.1 — 2026-12-10 — "To remove on Netflix", Plex List run log
 
 ### App 1.7.1
