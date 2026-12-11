@@ -102,6 +102,10 @@ watchlist holds only what you want next.
    (for example "on every run, adds this list's titles to these people's Plex watchlists"). The Plan link should
    show the titles.
 
+### More streaming services — first versions in 1.8.0
+Readers for Prime Video, Disney+, Hulu, Peacock, Apple TV+, Tubi, Pluto TV, Roku Channel, Shudder (watchlists) and
+Prime Video, Fandango at Home, YouTube (purchases). Next: tune each from a Debug report on your account.
+
 ### Streaming My List removals — decided 2026-12-10
 No automation: Netflix's Terms of Use (1.8) forbid automated access. Built in 1.7.1 as a manual "To remove on the
 service" list (marked in Full lists, or watched in Plex). Possible later: an Undo-style "put back" list is not needed,
