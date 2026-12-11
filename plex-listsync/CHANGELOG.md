@@ -7,6 +7,19 @@ All notable changes, newest first. Two components are versioned separately:
 
 Versions follow `MAJOR.MINOR.PATCH`.
 
+## installer v1.7.5 / app v1.7.5 — 2026-12-11 — HBO Max My List reader
+
+### App 1.7.5
+- **Fix: HBO Max My List mixed in "Recommended For You".** The My List heading wasn't found, so the whole My Stuff
+  page was read: your My List grid plus the 20-title recommendation rail under it. Now only the My List tab panel
+  is read (from your Debug report of 2026-12-11), scrolling it to the end so lazily loaded rows are included. If
+  the panel isn't there (HBO changes the page), the read fails and the last good list is kept, instead of
+  falling back to the whole page.
+- **HBO Max says movie or show**, from each tile's link (/movie/... or /show/...), and gives the movie's year;
+  both are used for matching, like Netflix's labels.
+- Labels also drop "S3 Coming Soon", "Series Finale", "Season Finale" and premiere badges.
+- 1 new test (103 in all); the reader was run in Chrome against a page built like your Debug sample.
+
 ## installer v1.7.4 / app v1.7.4 — 2026-12-11 — Match the version that is on the service
 
 ### App 1.7.4
