@@ -666,7 +666,7 @@ For each kind, the methods are tried in the order shown, and the first one that 
 | **Filtered slice** | **Genres** (comma separated, TMDb names such as `science fiction`; TV uses `sci-fi & fantasy`), **From year**, **To year**, **Minimum rating** (0-10), **Minimum votes**, **Sort** (`popular`, `rating`, `newest`) | public | TMDb |
 | **Top 10** | none | public | Netflix: Netflix's own weekly Top 10. Others: JustWatch popularity (labelled), then FlixPatrol |
 | **Trending** | none | public | JustWatch trending |
-| **My List / watchlist** | none | session, then Younify | Session reader: Netflix, HBO Max, Paramount+; first versions (1.8.0) for Prime Video, Disney+, Hulu, Peacock, Apple TV+ (Up Next), Tubi, Pluto TV, The Roku Channel (Save List), Shudder. Otherwise your Trakt watchlist |
+| **My List / watchlist** | none | session, then Younify | Session reader: Netflix, HBO Max, Paramount+; first versions (1.8.0) for Prime Video, Disney+, Hulu, Peacock, Apple TV (the "Continue Watching on Apple TV" row: titles you added and ones you've started), Tubi, Pluto TV, The Roku Channel (Save List), Shudder. Otherwise your Trakt watchlist |
 | **Continue watching / history** | none | session, then Younify | Netflix viewing activity; otherwise your Trakt history (covers every connected service) |
 | **My purchased library** | none | session | Movies Anywhere; first versions (1.8.0) for Prime Video (Purchases & Rentals), Fandango at Home and YouTube (Your movies & TV) |
 
