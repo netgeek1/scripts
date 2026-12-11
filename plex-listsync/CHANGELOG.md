@@ -7,6 +7,21 @@ All notable changes, newest first. Two components are versioned separately:
 
 Versions follow `MAJOR.MINOR.PATCH`.
 
+## installer v1.7.1 / app v1.7.1 — 2026-12-10 — "To remove on Netflix", Plex List run log
+
+### App 1.7.1
+- **New: To remove on the service** (top of the Plex Lists tab). Titles still on a streaming My List that you marked
+  (**Full lists → Mark: remove on the service / Unmark**) or watched in Plex, with a link to the title on Netflix's
+  search, **Copy titles** and **Done: hide ticked**. A title leaves by itself once My List is read without it.
+  plex-listsync never changes the streaming account: Netflix's Terms of Use forbid automated access, so removing
+  stays manual (your choice). Full lists shows a "to remove" chip on marked titles.
+- **Run log for Plex Lists:** the step now always says what it did or why it was skipped (no list has Plex List
+  on, lists switched off, Plex not configured), which lists it keeps and how it signs in. A failure reading the
+  library or reaching Plex's Lists service is reported as a step error instead of aborting the whole run.
+- **Fix:** a run no longer wipes picks or "to remove" marks made in the web UI while it was running.
+- Routes `/api/service-removals`, `/mark`, `/done`; module `svcremove.py`. 2 new tests (94 in all); the new section
+  was checked in Chrome.
+
 ## installer v1.7.0 / app v1.7.0 — 2026-12-10 — Plex List output (curated watchlist step 4)
 
 ### App 1.7.0
