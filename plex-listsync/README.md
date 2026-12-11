@@ -530,6 +530,16 @@ history of moves. Plex Lists can't hold notes, so this is where the "why" lives.
 anything happens. Titles not matched to Plex yet are matched during the run. **Undo** of a run takes its adds off,
 puts its removals back, deletes lists that run created, and restores plex-listsync's record of them.
 
+**To remove on the service** (top of the Plex Lists tab): titles still on a streaming service's My List that you
+marked (**Full lists → Mark: remove on the service**) or that you watched in Plex. plex-listsync **never changes your
+streaming account**: Netflix's Terms of Use (section 1.8) forbid automated access, so removing stays a manual job.
+Each row has a link to the title on the service's search (Netflix), and **Copy titles** copies the list. A title
+leaves by itself once My List is read without it; **Done: hide ticked** hides it sooner. "Watched in Plex" is known
+for titles already matched to Plex, which the Plex List output does.
+
+**If a Plex List isn't created:** the run log's "Plex Lists" step says why, for example "skipped (no list in this run
+has Plex List on)" or the error from Plex. Plan never creates anything.
+
 **Signing in** (Connections → Plex → **Plex Lists sign in with**): **the Plex token** (default) needs nothing else.
 **the built-in browser** sends the calls through watch.plex.tv in the built-in browser, which must stay signed in
 there; use it only if Plex stops accepting the token for Lists. **Check Plex Lists access** tests both.
@@ -845,6 +855,9 @@ keys can't be decrypted, so keep the passphrase somewhere other than the backup.
   `plex-listsync`.
 - **Plex watchlist RSS** may return only the latest 25 items. For your own watchlist, use the **Server owner's
   Plex watchlist** source.
+- **Streaming accounts are only read, never changed.** Reading My List through your signed-in session is itself
+  automated access, which Netflix's Terms of Use (section 1.8) don't allow; Netflix may restrict an account that
+  breaks them. Keep session reads infrequent.
 - **Plex Lists** use Plex's undocumented Lists service (the calls watch.plex.tv makes). Plex can change it; a
   failing call stops that list's step with the error in the run log, and the rest of the run carries on. Lists
   live on plex.tv, so they need the server to reach the internet. The list's order is checked only when Plex shows
