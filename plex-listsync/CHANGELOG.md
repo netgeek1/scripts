@@ -7,6 +7,20 @@ All notable changes, newest first. Two components are versioned separately:
 
 Versions follow `MAJOR.MINOR.PATCH`.
 
+## installer v1.6.1 / app v1.6.1 — 2026-12-10 — Plex Lists access check
+
+### App 1.6.1
+- Your capture is decoded: watch.plex.tv creates and edits Plex Lists through its own relay to Plex's
+  `luma.plex.tv` service. All calls (create, add, remove, reorder, rename, privacy, delete) are written up in
+  ROADMAP.md (Plex Lists, item 1).
+- **New: Connections → Plex → Check Plex Lists access.** Creates a private `pls-check-…` list, reads its id, adds
+  and removes one title, and deletes it. Done twice: with the Plex token, and through the signed-in built-in
+  browser. The result decides how step 4 (Plex List output) signs in. Nothing is left behind, even when a step
+  fails.
+- New module `plexlists.py` (the Lists calls step 4 will use) and route `/api/plexlists/probe`.
+- 2 new tests (82 in all). The check was also run in real Chrome against a stand-in for Plex: browser way, token
+  way, a refused token, clean-up, and no token or email in the report.
+
 ## installer v1.6.0 / app v1.6.0 — 2026-12-10 — network recorder
 
 ### App 1.6.0
