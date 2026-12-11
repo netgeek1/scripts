@@ -45,9 +45,9 @@ watchlist holds only what you want next.
    - anything you added yourself in Plex (never touched).
 
    Everything else plex-listsync put there is taken off; it stays in the full list. Plan shows it first; Undo works.
-3. **Find how Plex's website creates Lists.** The recorder is done (1.6.0, Sessions → Network recorder). Waiting
-   for one capture: sign in to watch.plex.tv in the built-in browser, record creating, filling, reordering,
-   renaming, re-sharing and deleting a test list named `pls-test`, then send the file.
+3. **Find how Plex's website creates Lists.** Done: recorder (1.6.0) and your capture of `pls-test` (2026-12-10).
+   Every call is mapped (see "Plex Lists" item 1). One check is left before building: **Connections → Plex → Check
+   Plex Lists access** (1.6.1) shows whether the Plex token works for Lists or only the signed-in browser does.
 4. **Plex List output:** a mirror of the source plus "- Removed" (see "Plex Lists" below).
 
 ### Watchlists (before turning any watchlist output on)
@@ -104,9 +104,17 @@ watchlist holds only what you want next.
 ### Plex Lists (new output)
 Plex Lists (March 2026) hold movies, shows and episodes together, are tied to your Plex account rather than the
 server, and have their own visibility. A new output, next to collections, playlists and watchlists.
-1. **Find the API first.** Plex hasn't documented an API for Lists. Watch what watch.plex.tv does when creating,
-   reordering and editing a list (in the built-in browser), then build on those calls. If they turn out unstable,
-   say so before building the rest.
+1. **The API (found 2026-12-10, from the capture).** Plex hasn't documented it. watch.plex.tv passes every call to
+   Plex's `luma.plex.tv` service through its own relay (`/api/luma`), signed in with the site's cookies:
+   - create `POST /api/action/lists` (title, description, privacy, ranked); the reply gives only the list's page
+     (`/u/<user>/lists/<slug>`), and the list's id is read from that page;
+   - add / remove a title `PUT` / `DELETE /api/action/lists/<id>/items/<Plex id>`, where the Plex id is the same id
+     the watchlist uses, so the existing title matching carries over;
+   - reorder and bulk remove `POST .../edit-items`; rename, privacy, ranked `POST .../<id>`; delete `DELETE`.
+   - Unknown: whether the Plex token alone is accepted. If it is, Lists run like the watchlist. If not, they run
+     through the built-in browser, which then must stay signed in to watch.plex.tv.
+   - Risk: undocumented, so Plex can change it. Each run checks the calls first and stops with a clear message
+     rather than half-updating a list.
 2. **Visibility:** each list starts **Private**. It can be set per list to any of Plex's levels: Private, Friends
    only, Friends of friends, Anyone signed in, Public.
 3. **Movies and TV, both options:**
