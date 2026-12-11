@@ -7,6 +7,23 @@ All notable changes, newest first. Two components are versioned separately:
 
 Versions follow `MAJOR.MINOR.PATCH`.
 
+## installer v1.7.4 / app v1.7.4 — 2026-12-11 — Match the version that is on the service
+
+### App 1.7.4
+- **Fix: Netflix titles matched to the wrong film or series** (same name, other year or type). A title read from a
+  service's own page is on that service, so when the usual match isn't streaming there (TMDb "where to watch",
+  your region), every TMDb title of exactly that name, film or series and any year, is checked and the one on
+  the service is used. Each correction is listed in the run log. Applies to Netflix, HBO Max, Paramount+ and the
+  other session readers; titles that came with IDs (Younify/Trakt) aren't checked. Cached for a day.
+- **Netflix movie release years** are read from the page data when present and used for matching. Series years
+  aren't used (Netflix often shows the latest season's year).
+- **Plex Lists:** a title replaced by a corrected match is taken off without going to "- Removed"; Plan shows it.
+- **Debug** now lists the titles every selector found, not only the one used, and the number of movie release
+  years read. This is to fix the HBO Max / Paramount+ reader, which takes the few labelled tiles when the posters'
+  text has many more titles; the switch is built (adapter option `prefer_most`) but held until a Debug report shows
+  whether those posters are only My List.
+- 4 new tests (102 in all).
+
 ## installer v1.7.3 / app v1.7.3 — 2026-12-11 — Sync only the Plex Lists
 
 ### App 1.7.3
