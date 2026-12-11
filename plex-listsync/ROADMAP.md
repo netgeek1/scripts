@@ -48,7 +48,8 @@ watchlist holds only what you want next.
 3. **Find how Plex's website creates Lists.** Done: recorder (1.6.0) and your capture of `pls-test` (2026-12-10).
    Every call is mapped (see "Plex Lists" item 1). One check is left before building: **Connections → Plex → Check
    Plex Lists access** (1.6.1) shows whether the Plex token works for Lists or only the signed-in browser does.
-4. **Plex List output:** a mirror of the source plus "- Removed" (see "Plex Lists" below).
+4. **Plex List output:** done in 1.7.0 (a mirror of the source plus "- Removed"; see "Plex Lists" below). Signs in
+   with the Plex token, which your check (2026-12-10) showed works; your server can't make Lists.
 
 ### Watchlists (before turning any watchlist output on)
 1. **Request-loop guard.** Overseerr/Jellyseerr can auto-request everything on a user's Plex watchlist (a per-user
@@ -101,7 +102,10 @@ watchlist holds only what you want next.
    (for example "on every run, adds this list's titles to these people's Plex watchlists"). The Plan link should
    show the titles.
 
-### Plex Lists (new output)
+### Plex Lists (new output) — built in 1.7.0
+Items 2-6 below are in 1.7.0. Still open: per-title notes can't live on Plex, so they stay on the Plex Lists tab;
+the order is checked only when Plex shows a whole list on one page (the Diagnostics report includes a sample of the
+list page, to add paging if a long list needs it).
 Plex Lists (March 2026) hold movies, shows and episodes together, are tied to your Plex account rather than the
 server, and have their own visibility. A new output, next to collections, playlists and watchlists.
 1. **The API (found 2026-12-10, from the capture).** Plex hasn't documented it. watch.plex.tv passes every call to
