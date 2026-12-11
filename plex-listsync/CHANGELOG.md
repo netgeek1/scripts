@@ -7,6 +7,35 @@ All notable changes, newest first. Two components are versioned separately:
 
 Versions follow `MAJOR.MINOR.PATCH`.
 
+## installer v1.7.0 / app v1.7.0 — 2026-12-10 — Plex List output (curated watchlist step 4)
+
+### App 1.7.0
+- **New output: Plex List** (Lists → Edit → Outputs). Keeps a Plex List on your Plex account in step with the
+  source, signed in with the Plex token (your server can't make Lists; they live on plex.tv).
+  - **Layout:** one list per source with Movies and TV together in the service's order (default), or one per
+    plex-listsync list.
+  - **Visibility** per list, Private by default; **name** per list (default: the source's name). Changes apply to
+    both lists on the next run.
+  - **"&lt;name&gt; - Removed":** a title that leaves the source or is watched in Plex (shows: every episode on the
+    server) moves there; it moves back if it returns unwatched. Why and when are kept by plex-listsync.
+  - Order follows the source when Plex shows the whole list; titles you add by hand stay, at the end.
+  - **Short-read guard:** if more than a quarter of the list (and more than 10 titles) vanish at once, nothing is
+    moved that run and the run is marked with a warning.
+  - Only lists plex-listsync created are changed; a list deleted on watch.plex.tv is made again.
+  - Plex matches are remembered; a title Plex can't find is searched again after a week.
+- **New tab: Plex Lists**: links to both lists, counts, order status, unmatched titles, every Removed title with why
+  and since when, and the move history.
+- **Plan** shows lists to create, adds, moves to Removed (with the reason) and moves back. **Undo** reverses a run's
+  adds and removals, deletes lists that run created, and restores the record.
+- **Connections → Plex → Plex Lists sign in with:** the Plex token (default) or the built-in browser.
+- Diagnostics: a Plex Lists section, including a redacted sample of a list's page (to add paging if Plex splits long
+  lists).
+- New run step 6 (Plex Lists); journal change kind `plexlist_changes`; route `/api/plex-lists`; module
+  `listout.py`.
+- 10 new tests (92 in all) against a stand-in for Plex's Lists service: the whole add / leave / watched / return
+  cycle, Undo, rename, visibility, re-creating a deleted list, hand edits, partial pages, Plan, the short-read guard,
+  and a full run. The new tab and list editor were checked in Chrome.
+
 ## installer v1.6.1 / app v1.6.1 — 2026-12-10 — Plex Lists access check
 
 ### App 1.6.1
