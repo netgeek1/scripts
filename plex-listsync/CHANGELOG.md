@@ -7,6 +7,20 @@ All notable changes, newest first. Two components are versioned separately:
 
 Versions follow `MAJOR.MINOR.PATCH`.
 
+## installer v1.8.1 / app v1.8.1 — 2026-12-11 — Apple TV watchlist row
+
+### App 1.8.1
+- **Fix: Apple TV found no "Up Next" row.** Apple renamed it: the web page's first row, "Continue Watching on
+  Apple TV", holds what you add with + (shown "In Watchlist") together with what you've started. The reader now
+  looks for "Continue Watching" (or "Up Next" on older pages) and pages through the row with its > button. The
+  web page shows only Apple TV titles, not other channels or store purchases.
+- Row headings: a row's own "Previous Page" / "Next Page" controls no longer count as another row's heading.
+- `scope_text` can be a list of headings.
+- Generic readers (1.8.0 services) now use whichever reading of the title links finds the most titles, not the
+  first that finds any (Apple labels only some tiles).
+- Movie/show from link addresses is read from the whole page when the list is found by its heading.
+- 1 new test (106 in all); checked in Chrome against a page built like your report.
+
 ## installer v1.8.0 / app v1.8.0 — 2026-12-11 — More streaming services
 
 ### App 1.8.0
