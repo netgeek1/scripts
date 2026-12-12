@@ -7,6 +7,16 @@ All notable changes, newest first. Two components are versioned separately:
 
 Versions follow `MAJOR.MINOR.PATCH`.
 
+## installer v1.8.10 / app v1.8.10 — 2026-12-12 — Shudder stays signed in
+
+### App 1.8.10
+- **Fix: Shudder asked to sign in again on every run.** watch.shudder.com keeps the sign-in in the page's
+  localStorage, which Save session didn't copy (only cookies). Readers can now name origins whose localStorage is
+  saved with the session (`storage`), encrypted like the cookies; before a read, keys the browser has lost are put
+  back (a live sign-in is never overwritten). Shudder uses it.
+- Sessions status shows how many storage entries were saved.
+- 1 new test (118 in all).
+
 ## installer v1.8.9 / app v1.8.9 — 2026-12-12 — Shudder films
 
 ### App 1.8.9
