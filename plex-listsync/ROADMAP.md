@@ -24,20 +24,39 @@ Authors: netgeek1 & Claude (Anthropic)
    on every page and for the order runs process lists.
 4. **Sessions page like Lists.** Only services you've added are shown; "Add session" offers the services not yet
    added (with the ones that have a reader marked), and a service can be removed.
+5. **Select all shown / Clear selection** on Lists and Plex Lists (Full lists and Watchlists already have them;
+   "To remove on the service" since 1.8.12). On Lists, the selection can be turned on or off, and Test / Run /
+   Plan can run only the selected lists.
+6. **Watchlist (with "remove watched from watchlists"):** watched shows newly appeared on the watchlist marked
+   "by hand" in Added by, though you didn't add them: find what added them. Also **Mark watched** from the
+   Watchlists page (marks the title watched on your server).
 
-### Open problems from the first real runs
-- **HBO Max My List reads a different number of titles each time:** 33 in a Plan, 15 in the Test a minute later.
-  Likely lazy loading: rows lower on the page aren't loaded before reading. Needs a Debug of HBO Max My List with the
-  page scrolled to the bottom, and a fix to scroll until the count stops growing.
-- **Movie/show labels for more services.** Netflix's labels are read from its page data (1.2.4). HBO Max,
-  Paramount+ and others need the same, so that titles like *Bleach* or *Resident Evil* (both a film and a series)
-  land in the right list.
-- **Read each streaming page once per run.** A Movies list and a TV list from the same My List each read the
-  page, which takes about 1.5 minutes for a 450-title Netflix My List. Reuse the first read within a run.
-- ~~**Test against real Kometa.**~~ Done in 1.2.9: `dev/kometa-compat/run.sh [tag]` loads the generated
-  config.yml and collections with that Kometa release's own code. Run it for every release and Kometa version bump.
-- **Kometa 2.5.5** is out (we pin 2.5.4). Try it with `--set KOMETA_IMAGE kometateam/kometa:v2.5.5`, then make it
-  the default.
+### Open problems from the first real runs (checked against the 2026-12-12 full run)
+Still open:
+- **Read each streaming page once per run.** The Movies and TV lists of one service each read the page; the
+  2026-12-12 run took 40 minutes, Netflix My List alone about 3 minutes twice. Reuse the first read within a run.
+- **Plex List order isn't checked** for lists over 15 titles (Netflix 440, Prime 118, Hulu 35, Apple TV+ 25): Plex
+  shows 15 per page. Follow the page's next link (`pagination.nextUrl`), then put titles in the source's order.
+- **Wrong matches still left** (manual matching fixes these; better rules where a pattern shows):
+  - Prime: Crank 2: High Voltage (1997, should be 2009), Vikings (1958 film, likely the 2013 series),
+    Patriot (1998, likely the 2015 series), Kung Fu Killer (series instead of the 2008 film), The Host (2020).
+  - Paramount+: Star Trek: The Original Series (Remastered) taken as a movie.
+  - Netflix: Overlord, Supergirl, Resident Evil, Cowboy Bebop picked by "on the service"; check each.
+- **Not found on TMDb:** Bad Monkey, Yo (Apple TV+ label clutter), Emma and Bruce Willis ... A Diane Sawyer Special
+  (Hulu), Impact Winter (an Audible audio series: expected). Eagles vs. Cowboys (Tubi, a game: expected).
+- **Shudder** read 0 titles in the full run (only its logo): retest with 1.8.12+; the session is now saved with
+  local storage and put back when the page shows the site signed out.
+- **Not yet tried on your account:** Peacock, Roku Channel, Fandango at Home, YouTube purchases, Prime purchases.
+- **Kometa 2.5.5** is out (we pin 2.5.4). Check it with `dev/kometa-compat/run.sh v2.5.5`, then make it the default.
+- **Kometa warning "Path does not exist: /config/assets"** (harmless): create the folder or leave the setting out.
+
+Done since the first runs:
+- ~~HBO Max reads a different number of titles each time~~ (1.7.5, confirmed).
+- ~~Movie/show labels for more services~~: Netflix (1.2.4), HBO Max (1.7.5), Hulu/Disney+/Pluto/Tubi by address,
+  Shudder by season count, Prime by the tie rule (1.8.12).
+- ~~Disney+ sign-in lost~~ (1.8.12, confirmed). ~~Tubi labels~~ (1.8.11). ~~Pluto Watch List~~ (1.8.8).
+- ~~Baahubali (English Version), "The Complete First Season" labels~~ (1.8.13).
+- ~~Test against real Kometa~~ (1.2.9).
 
 ### Phase B: first contact with Plex
 - Connect Plex (https, certificate check off) and pass the Plex Test.
