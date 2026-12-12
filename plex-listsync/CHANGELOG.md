@@ -7,6 +7,18 @@ All notable changes, newest first. Two components are versioned separately:
 
 Versions follow `MAJOR.MINOR.PATCH`.
 
+## installer v1.8.9 / app v1.8.9 — 2026-12-12 — Shudder films
+
+### App 1.8.9
+- **Fix: Shudder read the shows but not Red Snow.** The film's tile doesn't link to any of the addresses the
+  reader looked for. Shudder's My List page now reads every title tile on the page (the menus at the top are left
+  out), and tells shows from films by the label: "Tales from the Crypt, 7 Seasons" is a show, a tile without a
+  season count is a film. Season counts and running times are removed from the titles.
+- **Debug** now lists the tiles' link addresses ("Tile link addresses") and samples a real title tile instead of a
+  menu link, so a reader that skips titles shows why.
+- Checked in Chrome against a page like yours (Tales from the Crypt and The Last Drive-In as shows, Red Snow as a
+  film, Home/Movies/Series menu links ignored). 117 tests pass.
+
 ## installer v1.8.8 / app v1.8.8 — 2026-12-12 — Pluto TV watch list read
 
 ### App 1.8.8
