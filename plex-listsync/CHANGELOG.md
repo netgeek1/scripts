@@ -7,6 +7,21 @@ All notable changes, newest first. Two components are versioned separately:
 
 Versions follow `MAJOR.MINOR.PATCH`.
 
+## installer v1.8.4 / app v1.8.4 — 2026-12-11 — Hulu and Disney+ fixes
+
+### App 1.8.4
+- **Disney+:** the watchlist is read from disneyplus.com/browse/watchlist (your report).
+- **Hulu: "Cover art for ..." titles.** Poster text like "Cover art for Treadstone" now loses the prefix
+  ("Cover art for", "Poster for", "Key art for", ...), so those 12 titles match.
+- **Fix: The Three Musketeers, Part 1: D'Artagnan matched the 1911 film.** The "is it on the service" check also
+  considers near-identical TMDb names (same words, give or take "Part 1"), used only when no exact name is on the
+  service. It now finds *The Three Musketeers: D'Artagnan* (2023).
+- **Fix: Full lists said titles on your Hulu watchlist weren't streaming on Hulu.** A title read from a service's
+  own list (My List, library, its Top 10 / new / trending / leaving) is now always shown as on that service,
+  whatever TMDb's "where to watch" says (TMDb often files Hulu titles under Disney+). Curated mode's "available
+  to me now" counts them the same way.
+- 4 new tests (111 in all).
+
 ## installer v1.8.3 / app v1.8.3 — 2026-12-11 — Apple TV titles
 
 ### App 1.8.3
