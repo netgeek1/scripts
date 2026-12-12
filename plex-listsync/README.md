@@ -686,6 +686,8 @@ For each kind, the methods are tried in the order shown, and the first one that 
     Office* (US, not the UK original), a remake rather than the original, the film rather than a series of the same
     name. The run log lists each correction ("matched to the version that is on the service"). Answers are cached
     for a day.
+  - Titles read from a service's own list (My List, library, its charts) always count as on that service in Full
+    lists and curated mode, even when TMDb's "where to watch" misses them.
   - **Netflix release years** for movies are read from the page data when it has them and help pick the right
     film (Debug: "Movie release years from the page"). Series years aren't used: services often show the latest
     season's year.
