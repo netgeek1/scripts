@@ -7,6 +7,21 @@ All notable changes, newest first. Two components are versioned separately:
 
 Versions follow `MAJOR.MINOR.PATCH`.
 
+## installer v1.9.0 / app v1.9.0 — 2026-12-12 — manual matching
+
+### App 1.9.0
+- **Manual matching (roadmap item 1).** Full lists: every row has a **Fix** button. Search TMDb (poster, year,
+  Movie/TV, votes, "on the service"), then **Use this**, or **Not a title: leave it out**. The fix belongs to the
+  title as the service shows it and covers every list from that service; it wins over automatic matching on every run.
+  A fix to the other type moves the title to the other list.
+- **Matching** button: your fixes (with **Back to automatic**) and the titles the service listed that matched nothing
+  on TMDb, so those can be fixed too (Apple TV+ "Bad Monkey, Yo").
+- Fixes apply to the titles already read: Full lists change at once, collections and Plex Lists on the next run or
+  **Sync Plex Lists**, without reading the service again. On a Plex List the wrong title is taken off without going
+  to "- Removed".
+- Each read keeps the service's own title for every match and the titles that matched nothing.
+- 10 new tests (132 in all).
+
 ## installer v1.8.13 / app v1.8.13 — 2026-12-12 — sessions save themselves
 
 ### App 1.8.13
