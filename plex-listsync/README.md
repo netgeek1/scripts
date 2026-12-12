@@ -408,7 +408,7 @@ A profile is a person. Each field:
 | **Lists** | The list kinds this service's reader supports (`mylist`, `history`, `library`) |
 | **Session** | When the session was saved, where it came from (browser or cookies.txt), and when it expires |
 | **Last read** | OK with time, or the last error ("sign in again", "no titles found", ...) |
-| **Save session** | Copies the service's cookies out of the browser into the app's encrypted store. Press after signing in. For Shudder, which keeps its sign-in in the page's local storage, that is saved (encrypted) too and put back before each read, so the browser needn't stay open |
+| **Save session** | Copies the service's cookies out of the browser into the app's encrypted store. Press after signing in. The site's local storage is saved (encrypted) too, because Disney+, Shudder and others keep the sign-in there: missing keys are put back before each read, and if the page shows the site signed out (or empty), the whole saved session is put back and the page read once more. After a read that finds titles, the session is saved again by itself when it is more than 12 hours old |
 | **Test** | Reads the service's first list kind and shows the number of titles and a sample |
 | **Debug** (with a kind picker) | Reads one list kind and shows the page address, the headings seen, which selector worked, the counts per selector, the labels in the section, a sample of the page code, the cleaned and raw titles, and a screenshot. **Copy** copies the text |
 | **cookies.txt** | Upload cookies exported from your own browser (Netscape format) instead of signing in in the built-in browser |
@@ -487,7 +487,7 @@ The whole Plex watchlist of one person (you or a Plex Home user), to clean up in
 | Item | What it does |
 |---|---|
 | **Person**, **Load watchlist** | Reads that person's entire watchlist from Plex: titles you added by hand as well as ones plex-listsync added |
-| Columns | Title (year), Movie or TV, date added, **In library** (the title is on your server), **Watched** (on your server, by the owner; for others, what Plex's online service reports), **Added by** (the plex-listsync list that added it, or "by hand") |
+| Columns | Title (year), Movie or TV, date added, **In library** (the title is on your server), **Watched** (on your server, by the owner; for others, what Plex's online service reports; a show counts once every episode outside Specials is watched, and shows watched/total episodes), **Added by** (the plex-listsync list that added it, or "by hand") |
 | Filters | Movies / TV; in my library / not; watched / not; added by plex-listsync (any list or one list) or by hand; added more than N days ago; release year from–to; title contains. They combine |
 | **Paste a list** | Titles (`Dark`, `Dark (2017)`) or IDs (`tmdb:70523`, `tt5753856`, `tvdb:334824`), one per line, then **Match and select**. It reports what matched, what's ambiguous (add a year) and what isn't on the watchlist. Nothing is removed yet |
 | **Select all shown** / **Clear selection** | Ticks every title the filters show, or clears the ticks |
@@ -914,7 +914,7 @@ keys can't be decrypted, so keep the passphrase somewhere other than the backup.
 | A list fails | Open it and press **Preview**: the error and every match show there |
 | "Test" says the list has no collection | Test runs Kometa for the list's collection only. Use **Plan** to check a watchlist- or Seerr-only list |
 | Titles "not found on TMDb" | Preview shows the reason and the closest TMDb result. Send me that line if a title should have matched |
-| Streaming list: "sign in again" | Sessions → **Open browser**, sign in, **Save session** |
+| Streaming list: "sign in again" | Sessions → **Open browser**, sign in, **Save session** (from 1.8.13 a good Test or run saves the session by itself, local storage included) |
 | Streaming list: "Who's watching?" | Sessions → that service's **Profile** box → your profile name → **Save** |
 | Streaming list finds no titles | Sessions → **Debug** for that service and kind → **Copy**, and adjust the adapter overrides |
 | Watchlist add fails for a person | They must be a Plex Home user. Set their PIN if they have one |
