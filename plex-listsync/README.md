@@ -472,6 +472,15 @@ actually want to watch.
 | Filters | Movies / TV; **available to me now** (in your library or on one of your services); in library; streaming on one service; on the watchlist or not; picked or not; title text |
 | **Add to watchlist** | Puts the ticked titles on the person's Plex watchlist and remembers them as **picks**. A pick is added even if a list added it once before and it was later removed |
 | **Take off watchlist** | Takes the ticked titles off the watchlist and forgets the picks. They stay in the full list. A backup is made first, more than 25 needs `REMOVE` typed, and it can be undone in Plan & changes |
+| **Fix** (on each row) | The title matched the wrong movie or show. Search TMDb (posters, years, Movie/TV, "on the service"), then **Use this**; or **Not a title: leave it out**. See *Manual matching* below |
+| **Matching** | The titles you matched by hand (each with **Back to automatic**), and the titles the service lists that matched nothing on TMDb, each with **Fix** |
+
+**Manual matching.** A fix belongs to the title as the service shows it (shown in [brackets] when it differs) and is
+shared by every list from that service: its watchlist and purchases, Movies and TV. It wins over automatic matching
+on every run. A fix to the other type moves the title to the other list (a "movie" that's really a series goes to the
+TV list). Full lists change at once; collections and Plex Lists follow on the next run or **Sync Plex Lists**,
+without reading the service again; on a Plex List the wrong title is taken off without going to "- Removed". A fix
+only adds a title while the service still lists it. Fixes are kept in the app's state and are never changed by a run.
 
 Checking where each title streams takes about a minute the first time for a 400-title list. The answers are kept
 for a day.
