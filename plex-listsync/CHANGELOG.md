@@ -7,6 +7,17 @@ All notable changes, newest first. Two components are versioned separately:
 
 Versions follow `MAJOR.MINOR.PATCH`.
 
+## installer v1.9.2 / app v1.9.2 — 2026-12-12 — Prime Video: every watchlist title
+
+### App 1.9.2
+- **Fix: Prime Video still missed titles** (117 read; The Boys among the missing). Your capture showed why: the page
+  loads the watchlist 40 at a time and fills a tile only once it has been on screen. The reader jumped straight to the
+  bottom, so tiles in between stayed empty. It now scrolls down a screen at a time and reads at every step. On a test
+  page built the same way, the old reader found 130 of 190 titles and the new one all 190. This applies to every
+  service read by scrolling (HBO Max too).
+- Debug's Paging line shows the scroll steps.
+- 1 new test (134 in all; it needs Chrome and is skipped without it).
+
 ## installer v1.9.1 / app v1.9.1 — 2026-12-12 — full Prime Video watchlist
 
 ### App 1.9.1
