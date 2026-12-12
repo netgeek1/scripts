@@ -14,7 +14,7 @@ Authors: netgeek1 & Claude (Anthropic)
 ## Next
 
 ### Asked for 2026-12-12
-1. **Manual matching.** Fix a wrong match by hand: on Full lists / Plan / the run log, pick the right TMDb title
+1. ~~**Manual matching.**~~ Done in 1.9.0 (Full lists → Fix, Matching). Fix a wrong match by hand: on Full lists / Plan / the run log, pick the right TMDb title
    (search box with posters and years, movie or show). The choice is kept per service title and wins over automatic
    matching on every later run; a "reset" puts automatic matching back. The Plex List and collection follow.
 2. **Task queue with cancel.** Runs, tests, plans, "Sync Plex Lists", Debug and undo go into one queue instead of
@@ -37,7 +37,7 @@ Still open:
   2026-12-12 run took 40 minutes, Netflix My List alone about 3 minutes twice. Reuse the first read within a run.
 - **Plex List order isn't checked** for lists over 15 titles (Netflix 440, Prime 118, Hulu 35, Apple TV+ 25): Plex
   shows 15 per page. Follow the page's next link (`pagination.nextUrl`), then put titles in the source's order.
-- **Wrong matches still left** (manual matching fixes these; better rules where a pattern shows):
+- **Wrong matches still left** (fix them with Full lists → Fix since 1.9.0; better rules where a pattern shows):
   - Prime: Crank 2: High Voltage (1997, should be 2009), Vikings (1958 film, likely the 2013 series),
     Patriot (1998, likely the 2015 series), Kung Fu Killer (series instead of the 2008 film), The Host (2020).
   - Paramount+: Star Trek: The Original Series (Remastered) taken as a movie.
