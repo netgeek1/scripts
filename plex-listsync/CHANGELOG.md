@@ -7,6 +7,15 @@ All notable changes, newest first. Two components are versioned separately:
 
 Versions follow `MAJOR.MINOR.PATCH`.
 
+## installer v1.8.6 / app v1.8.6 — 2026-12-12 — Shudder and Pluto TV addresses
+
+### App 1.8.6
+- **Shudder:** My List is read from watch.shudder.com/mylist (your note). Movie/show from the link address
+  (/movie/, /series/, /show/, /season/).
+- **Pluto TV:** the watchlist is read from the "Watchlist" row of pluto.tv/us/home (your note), found by its
+  heading ("Watchlist", "My Watchlist" or "My List"), instead of clicking through On Demand.
+- 1 new test (115 in all).
+
 ## installer v1.8.5 / app v1.8.5 — 2026-12-12 — Whole-title matches, Disney+ labels
 
 ### App 1.8.5
