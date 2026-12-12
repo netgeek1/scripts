@@ -13,6 +13,18 @@ Authors: netgeek1 & Claude (Anthropic)
 
 ## Next
 
+### Asked for 2026-12-12
+1. **Manual matching.** Fix a wrong match by hand: on Full lists / Plan / the run log, pick the right TMDb title
+   (search box with posters and years, movie or show). The choice is kept per service title and wins over automatic
+   matching on every later run; a "reset" puts automatic matching back. The Plex List and collection follow.
+2. **Task queue with cancel.** Runs, tests, plans, "Sync Plex Lists", Debug and undo go into one queue instead of
+   "a run is already in progress". Shows what's running, what's waiting, progress; Cancel stops a waiting task or
+   the running one at the next safe point (between titles / lists), with the change journal kept for what was done.
+3. **Reordering.** Drag (or up/down) to order Lists, Sessions, Plex Lists and watchlist profiles; the order is used
+   on every page and for the order runs process lists.
+4. **Sessions page like Lists.** Only services you've added are shown; "Add session" offers the services not yet
+   added (with the ones that have a reader marked), and a service can be removed.
+
 ### Open problems from the first real runs
 - **HBO Max My List reads a different number of titles each time:** 33 in a Plan, 15 in the Test a minute later.
   Likely lazy loading: rows lower on the page aren't loaded before reading. Needs a Debug of HBO Max My List with the
