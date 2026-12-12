@@ -7,6 +7,15 @@ All notable changes, newest first. Two components are versioned separately:
 
 Versions follow `MAJOR.MINOR.PATCH`.
 
+## installer v1.9.1 / app v1.9.1 — 2026-12-12 — full Prime Video watchlist
+
+### App 1.9.1
+- **Fix: Prime Video read only part of the watchlist.** `primevideo.com/mystuff/watchlist` shows a partial list; the
+  reader now opens `primevideo.com/region/na/mystuff/watchlist`, which has all of it (your find). The region part
+  follows Sessions → Region: `na` for the Americas, `eu` for Europe, the Middle East and Africa, `fe` for Asia-Pacific.
+  Purchases & Rentals starts from the same page.
+- 1 new test (133 in all).
+
 ## installer v1.9.0 / app v1.9.0 — 2026-12-12 — manual matching
 
 ### App 1.9.0
