@@ -7,6 +7,18 @@ All notable changes, newest first. Two components are versioned separately:
 
 Versions follow `MAJOR.MINOR.PATCH`.
 
+## installer v1.8.7 / app v1.8.7 — 2026-12-12 — Pluto, Shudder and Prime Video fixes
+
+### App 1.8.7
+- **Pluto TV:** the home-page row is headed "Watch List" (two words); that heading is now recognised. Title links
+  under /on-demand/ are read.
+- **Shudder:** the "Remove from Watchlist" button was read as a title. Watchlist buttons ("Add to / Remove from
+  Watch List / Watchlist / My List") are now ignored everywhere.
+- **Prime Video:** each tile is one season ("The Power Season 1", "Butterfly - Season 1", "Being Human (U.K.)
+  Season 1") or carries a tag ("[OV]"), so 17 titles weren't found. Season/volume numbers, [OV]/[UHD]-style tags
+  and "(U.K.)"/"(U.S.)" are removed, leaving the show's name.
+- 2 new tests (117 in all).
+
 ## installer v1.8.6 / app v1.8.6 — 2026-12-12 — Shudder and Pluto TV addresses
 
 ### App 1.8.6
