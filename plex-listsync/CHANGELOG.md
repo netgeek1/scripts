@@ -7,6 +7,18 @@ All notable changes, newest first. Two components are versioned separately:
 
 Versions follow `MAJOR.MINOR.PATCH`.
 
+## installer v1.8.5 / app v1.8.5 — 2026-12-12 — Whole-title matches, Disney+ labels
+
+### App 1.8.5
+- **Fix: The Three Musketeers, Part 1: D'Artagnan still matched the 1911 film.** The 1.8.4 check only switched to
+  a title TMDb lists on the service, and TMDb doesn't list either film on Hulu. Now, for titles read from a
+  service, when the usual match's name covers only part of the title ("The Three Musketeers") and another TMDb
+  title's name matches the whole of it, that one is used, even when TMDb doesn't say where it streams.
+- **Fix: Disney+ watchlist titles not found.** The tile labels read "The Muppet Show Disney+ Original Select for
+  details on this title." (your Debug); the "Select for details" text and brand tags (Disney+ Original, National
+  Geographic, Hulu, Marvel, Pixar, Star Wars, FX, ...) are removed.
+- 3 new tests (114 in all).
+
 ## installer v1.8.4 / app v1.8.4 — 2026-12-11 — Hulu and Disney+ fixes
 
 ### App 1.8.4
