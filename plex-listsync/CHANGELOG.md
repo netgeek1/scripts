@@ -7,6 +7,18 @@ All notable changes, newest first. Two components are versioned separately:
 
 Versions follow `MAJOR.MINOR.PATCH`.
 
+## installer v1.8.13 / app v1.8.13 — 2026-12-12 — sessions save themselves
+
+### App 1.8.13
+- **Sessions keep themselves fresh.** After a read finds titles, the session is saved again (cookies and local
+  storage) when it has no local storage yet or is more than 12 hours old. Running Test on each service once is
+  enough after updating; no new sign-in or Save session needed while the browser is signed in.
+- **Fix: labels with edition or packaging text** weren't found on TMDb: "(English Version)" (Netflix
+  *Baahubali: The Beginning*), ": The Complete First Season" (Prime purchases).
+- ROADMAP: open problems rechecked against the 2026-12-12 run; Lists selection (turn on/off, run selected);
+  watchlist "by hand" adds and Mark watched.
+- 2 new tests (123 in all).
+
 ## installer v1.8.12 / app v1.8.12 — 2026-12-12 — sessions, Prime duplicates, watched shows
 
 ### App 1.8.12
