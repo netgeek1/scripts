@@ -408,7 +408,7 @@ A profile is a person. Each field:
 | **Lists** | The list kinds this service's reader supports (`mylist`, `history`, `library`) |
 | **Session** | When the session was saved, where it came from (browser or cookies.txt), and when it expires |
 | **Last read** | OK with time, or the last error ("sign in again", "no titles found", ...) |
-| **Save session** | Copies the service's cookies out of the browser into the app's encrypted store. Press after signing in |
+| **Save session** | Copies the service's cookies out of the browser into the app's encrypted store. Press after signing in. For Shudder, which keeps its sign-in in the page's local storage, that is saved (encrypted) too and put back before each read, so the browser needn't stay open |
 | **Test** | Reads the service's first list kind and shows the number of titles and a sample |
 | **Debug** (with a kind picker) | Reads one list kind and shows the page address, the headings seen, which selector worked, the counts per selector, the labels in the section, a sample of the page code, the cleaned and raw titles, and a screenshot. **Copy** copies the text |
 | **cookies.txt** | Upload cookies exported from your own browser (Netscape format) instead of signing in in the built-in browser |
