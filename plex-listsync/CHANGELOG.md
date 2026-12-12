@@ -7,6 +7,15 @@ All notable changes, newest first. Two components are versioned separately:
 
 Versions follow `MAJOR.MINOR.PATCH`.
 
+## installer v1.8.8 / app v1.8.8 — 2026-12-12 — Pluto TV watch list read
+
+### App 1.8.8
+- **Fix: Pluto TV found the "Watch List" row but read 0 titles.** Its tiles link to /us/shows/... and
+  /us/movies/... (your Debug), not /on-demand/...; those addresses are now read, and give movie or show. The
+  row's "Next slide" button is clicked while it's enabled, for longer watch lists.
+- Checked in Chrome against a page built from your report: Star Trek: The Next Generation and The 100 (shows),
+  Django Unchained and The Hangover (movies); the "Most Popular Movies" row is left out. 117 tests pass.
+
 ## installer v1.8.7 / app v1.8.7 — 2026-12-12 — Pluto, Shudder and Prime Video fixes
 
 ### App 1.8.7
