@@ -7,6 +7,28 @@ All notable changes, newest first. Two components are versioned separately:
 
 Versions follow `MAJOR.MINOR.PATCH`.
 
+## installer v1.10.0 / app v1.10.0 — 2026-12-13 — disk space
+
+### Installer 1.10.0
+- **Fix: updates filled the disk.** Each build left the previous app and browser images behind untagged (about 1 GB
+  per update); your Docker host ran out of space and saving a list failed with HTTP 500. Every build now removes this
+  app's old untagged images (only images labelled by this installer; never one a container uses).
+- **Low disk space banner:** the menu shows a red **LOW DISK SPACE** line when the data folder's, install folder's or
+  Docker's disk has 10% or less free (`DISK_WARN_PCT=n` to change).
+- **Menu K / `--cleanup`: disk use & cleanup.** Free space, the data folder's biggest parts, plex-listsync images,
+  Docker's totals; then cleanup, safest first, each asking first: old plex-listsync images, Docker build cache over
+  7 days, unused Docker images, stopped containers (the last three affect every project on the host).
+  `--disk` (report only) and `--prune-images`.
+- **Builds stop below 3 GB free** on Docker's disk, instead of failing part-way.
+- The browser's disk cache is capped at 256 MB.
+- 2 new self-tests.
+
+### App 1.10.0
+- **Web UI banner** at the top of every tab when the app's disk has 10% or less free, with the cleanup command
+  (`LS_DISK_WARN_PCT` to change). The Dashboard status includes free space.
+- **A full disk is a plain message**, "The disk is full, so nothing could be saved..." (HTTP 507), not an HTTP 500.
+- 2 new tests (139 in all).
+
 ## installer v1.9.7 / app v1.9.7 — 2026-12-13 — Peacock reads My Stuff
 
 ### App 1.9.7
