@@ -7,6 +7,30 @@ All notable changes, newest first. Two components are versioned separately:
 
 Versions follow `MAJOR.MINOR.PATCH`.
 
+## installer v1.12.0 / app v1.12.0 — 2026-12-13 — task queue with cancel
+
+### App 1.12.0
+- **Task queue (roadmap).** Run now, Run without Kometa, Plan, Test, Sync Plex Lists, Undo, watchlist removes and
+  restores, adding picks and scheduled runs wait their turn, one at a time in the order asked, instead of failing
+  with "a run is already in progress". Asking for something already waiting or running doesn't add it twice.
+- **Dashboard → Tasks:** the running task and its step, what's waiting (1st, 2nd... in line), the last 5 finished
+  (done, failed with the reason, cancelled). The header shows "Running: ..." while anything runs. Starting something
+  while another task runs says "queued: 2nd in line".
+- **Cancel:** removes a waiting task, or stops the running one at its next safe point: between lists, between Plex
+  List changes (never halfway through one), between steps, between undo changes. What it already changed stays in the
+  change journal and can be undone. Recent runs shows *cancelled*.
+- Plan, Undo and watchlist jobs now follow their own task to the end, instead of the first moment nothing ran.
+- Debug and Sessions → Test aren't queued (they run at once and wait for the built-in browser).
+- 8 new tests (149 in all).
+
+### Kometa runner
+- **Cancel during Kometa** asks the runner to stop Kometa (`run.stop`; checked every 5 seconds; TERM, then KILL
+  after 10 seconds). Takes effect once the kometa container restarts with this version (the update does that).
+
+### Roadmap
+- Added: Sessions tick boxes with **Test selected**; and, last, a final privacy scrub of everything before
+  publishing.
+
 ## installer v1.11.1 / app v1.11.1 — 2026-12-13 — LICENSE
 
 - LICENSE: the copyright line is "netgeek1 & Claude (Anthropic)", without the domain. No code changes.
