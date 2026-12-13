@@ -2,7 +2,7 @@
 
 From nothing to your first synced list in about 15 minutes. README.md has step-by-step instructions for every key and token, and describes every option.
 
-## 1. Install (on docker-05 or any Debian/Ubuntu Docker host)
+## 1. Install (on any Debian/Ubuntu Docker host)
 
 ```sh
 sudo ./plex-listsync-installer.sh --install --yes
