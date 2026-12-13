@@ -47,8 +47,7 @@ Authors: netgeek1 & Claude (Anthropic)
 Still open:
 - ~~**Read each streaming page once per run.**~~ Done in 1.11.0: the Movies and TV lists of one service share one
   read per run.
-- **Plex List order isn't checked** for lists over 15 titles: Plex
-  shows 15 per page. Follow the page's next link (`pagination.nextUrl`), then put titles in the source's order.
+- ~~**Plex List order** for lists over 15 titles~~: follows `pagination.nextUrl` (1.14.0); confirm on a real run.
 - **Wrong matches** are fixed by hand (Full lists → Fix, since 1.9.0). Better rules where a pattern shows: a film
   matched for a series of the same name (or the reverse) on pages without a movie/show marker; "(Remastered)"-style
   suffixes; Apple TV+ label clutter; specials, games and audio series TMDb doesn't list (expected).
