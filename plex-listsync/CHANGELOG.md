@@ -7,6 +7,28 @@ All notable changes, newest first. Two components are versioned separately:
 
 Versions follow `MAJOR.MINOR.PATCH`.
 
+## installer v1.14.1 / app v1.14.1 — 2026-12-13 — wrong matches stay out of "- Removed"
+
+### App 1.14.1
+- **Fix: a fixed wrong match went to "- Removed".** A wrong match was only recognised when the right title was
+  newly added in the same run; when the right title was already on a list (or came back from "- Removed"), the wrong
+  one looked like a title that left the service. Now a title is a wrong match, taken off without going to
+  "- Removed", when the service still lists that title (matched to another TMDb title) or you fixed it, or left it
+  out, by hand.
+- **Wrong matches already in "- Removed"** (moved there by earlier runs) are taken out of it on the next run or Sync
+  Plex Lists. Each is logged as "wrong match: not moved to Removed" and is in the change journal.
+- 4 new tests (164 in all).
+
+## installer v1.14.0 / app v1.14.0 — 2026-12-13 — Plex List order for long lists
+
+### App 1.14.0
+- **Plex Lists over 15 titles are put in the source's order (roadmap).** Plex shows a list 15 titles at a time; the
+  reader now follows the page's `nextUrl` (Plex's "custom-list" fragment) to read the whole list, then reorders it
+  as it already did for short lists. Before, lists like a 440-title Netflix My List showed "order: not checked".
+  It stops at a page with nothing new, or one it has already read.
+- Diagnostics shows a sample of the second page too, in case Plex answers in a shape this version doesn't expect.
+- 2 new tests (160 in all).
+
 ## installer v1.13.0 / app v1.13.0 — 2026-12-13 — select, edit several, faster Test
 
 ### App 1.13.0
