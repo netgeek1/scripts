@@ -404,7 +404,7 @@ A profile is a person. Each field:
 | **Open browser** | Opens the built-in Chromium in a new tab (noVNC), behind the same login. Sign in to services here yourself |
 | **Refresh** | Reloads the table |
 | Status line | Whether the browser container is up, and its Chromium version |
-| **Service** + **Profile** box | The profile to pick when a service asks "Who's watching?". A PIN-locked profile is never unlocked for you. Press **Save** after changing it |
+| **Service** + **Profile** box | The profile to pick when a service asks "Who's watching?" (Netflix, Peacock). A PIN-locked profile is never unlocked for you. Press **Save** after changing it |
 | **Lists** | The list kinds this service's reader supports (`mylist`, `history`, `library`) |
 | **Session** | When the session was saved, where it came from (browser or cookies.txt), and when it expires |
 | **Last read** | OK with time, or the last error ("sign in again", "no titles found", ...) |
