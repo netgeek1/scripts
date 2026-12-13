@@ -713,7 +713,9 @@ For each kind, the methods are tried in the order shown, and the first one that 
     film (Debug: "Movie release years from the page"). Series years aren't used: services often show the latest
     season's year.
   - A Plex List that held the wrong version gets the right one; the wrong one is taken off without going to
-    "- Removed" (logged as a corrected match).
+    "- Removed" (logged as "wrong match: not moved to Removed"). A wrong match is one whose service title the
+    service still lists (now matched to another TMDb title), or that you fixed or left out by hand (Full lists → Fix).
+    Wrong matches an earlier run moved to "- Removed" are taken out of it.
   - A title that exists as both a film and a series under the same name can still land on the wrong side when the
     service gives no label and TMDb doesn't know where it streams.
 
