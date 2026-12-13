@@ -7,6 +7,10 @@ All notable changes, newest first. Two components are versioned separately:
 
 Versions follow `MAJOR.MINOR.PATCH`.
 
+## installer v1.11.1 / app v1.11.1 — 2026-12-13 — LICENSE
+
+- LICENSE: the copyright line is "netgeek1 & Claude (Anthropic)", without the domain. No code changes.
+
 ## installer v1.11.0 / app v1.11.0 — 2026-12-13 — one read per page, fewer readers
 
 ### App 1.11.0
