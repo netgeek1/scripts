@@ -7,6 +7,15 @@ All notable changes, newest first. Two components are versioned separately:
 
 Versions follow `MAJOR.MINOR.PATCH`.
 
+## installer v1.9.7 / app v1.9.7 — 2026-12-13 — Peacock reads My Stuff
+
+### App 1.9.7
+- **Fix: Peacock found My Stuff but read 0 titles.** Your 1.9.6 Debug showed the tiles aren't links: each is a
+  `div role="link"` whose poster's alt text is the title, plus a "Presented by ..." logo. The reader now reads those
+  tiles, ignores the logos, and takes movie or show from the card text ("• 1 Season" is a show, "• 2024" a movie,
+  with its year).
+- 0 new tests; the Peacock test page now matches the real one (137 in all).
+
 ## installer v1.9.6 / app v1.9.6 — 2026-12-13 — Peacock: picker after My Stuff, offer page
 
 ### App 1.9.6
