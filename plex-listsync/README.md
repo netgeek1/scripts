@@ -755,8 +755,12 @@ Kometa files now**, then **View generated files**.
  3) Apply   4) Rebuild (no cache)   5) Start   6) Stop   7) Restart
  8) Status  9) Logs (app, Kometa, installer runs, browser, diagnostics, change journal)
  N) Sync now (foreground)   P) Plan (dry run)   L) Sync Plex Lists   D) docker-dashboard entry
- B) Backup  R) Restore  U) Uninstall  T) Toggle dry-run  S) Self-test  0) Quit
+ B) Backup  R) Restore  U) Uninstall  K) Disk use & cleanup
+ T) Toggle dry-run  S) Self-test  0) Quit
 ```
+
+When a disk the app uses (data folder, install folder, Docker's folder) has **10% or less free**, a red
+**LOW DISK SPACE** banner shows under the menu header and at the top of the web UI, with what to do.
 
 | Item | What it does |
 |---|---|
@@ -774,6 +778,7 @@ Kometa files now**, then **View generated files**.
 | **B Backup** | 1) this host only (tar.gz) or 2) portable (passphrase-encrypted `.plsbak`) |
 | **R Restore** | Restores a backup, after the confirmation keyword |
 | **U Uninstall** | Removes containers and images, after the confirmation keyword `UNINSTALL`. Data is kept unless you choose to purge it |
+| **K Disk use & cleanup** | Free space, the data folder's biggest parts, plex-listsync images (old ones show as `<none>`), Docker's totals. Then cleanup, safest first, each asking first: 1) old plex-listsync images, 2) Docker build cache over 7 days, 3) unused Docker images, 4) stopped containers. 2-4 affect every Docker project on the host |
 | **T Toggle dry-run** | Shows what would be done without doing it |
 | **S Self-test** | The installer's own checks (no root needed) |
 
@@ -788,6 +793,9 @@ Kometa files now**, then **View generated files**.
 | `--sync` | One full run in the foreground (exit code 1 if anything failed) |
 | `--kometa-log [N]` | Last N lines of the last Kometa run |
 | `--plan` | Plan (dry run), list by list. Changes nothing |
+| `--disk` | Disk use report (as menu K, without cleanup) |
+| `--cleanup` | Disk use, then the cleanup choices (each asks first) |
+| `--prune-images` | Removes old plex-listsync images left by earlier updates (only this app's untagged images). Every build does this by itself from 1.10.0 |
 | `--sync-plex-lists [--reread]` | Only the Plex Lists, from the titles saved by the last read (`--reread`: read the streaming services first). No Kometa, watchlists, Seerr or Radarr/Sonarr. Menu **L** |
 | `--journal` | What recent runs changed (Undo is in the web UI) |
 | `--diag [FILE]` | Diagnostics report with host and container facts added, keys and tokens removed. Default file: `/var/log/plex-listsync/diagnostics-<time>.txt` (root only) |
@@ -911,6 +919,7 @@ keys can't be decrypted, so keep the passphrase somewhere other than the backup.
 
 | Symptom | What to do |
 |---|---|
+| Saving fails: "The disk is full" (HTTP 507), or a red LOW DISK SPACE banner | `sudo plex-listsync --cleanup` (menu K). Before 1.10.0 every update left the old images behind (about 1 GB each); those go first. A build stops if Docker's disk has less than 3 GB free |
 | "Plex is not configured" | Connections → Plex: URL and token, **Save**, **Test** |
 | Plex test: "Connection reset by peer" | The URL is `http://` but Plex's Secure connections is **Required**: use `https://` (the default). See [4.1](#41-plex-url-and-token) |
 | Plex test: "certificate verify failed" | Turn off **Check Plex's certificate** (Connections → Plex) |
