@@ -46,7 +46,9 @@ Still open:
   (Hulu), Impact Winter (an Audible audio series: expected). Eagles vs. Cowboys (Tubi, a game: expected).
 - **Shudder** read 0 titles in the full run (only its logo): retest with 1.8.12+; the session is now saved with
   local storage and put back when the page shows the site signed out.
-- **Not yet tried on your account:** Peacock, Roku Channel, Fandango at Home, YouTube purchases, Prime purchases.
+- **Peacock** read 0 titles (1.9.2): Dismiss step and poster fallback in 1.9.3; needs a Debug report.
+- ~~Prime Video full watchlist~~ (1.9.1-1.9.2, confirmed). ~~Manual matching~~ (1.9.0, confirmed).
+- **Not yet tried on your account:** Roku Channel, Fandango at Home, YouTube purchases, Prime purchases.
 - **Kometa 2.5.5** is out (we pin 2.5.4). Check it with `dev/kometa-compat/run.sh v2.5.5`, then make it the default.
 - **Kometa warning "Path does not exist: /config/assets"** (harmless): create the folder or leave the setting out.
 
