@@ -33,22 +33,17 @@ Authors: netgeek1 & Claude (Anthropic)
 
 ### Open problems from the first real runs (checked against the 2026-12-12 full run)
 Still open:
-- **Read each streaming page once per run.** The Movies and TV lists of one service each read the page; the
-  2026-12-12 run took 40 minutes, Netflix My List alone about 3 minutes twice. Reuse the first read within a run.
-- **Plex List order isn't checked** for lists over 15 titles (Netflix 440, Prime 118, Hulu 35, Apple TV+ 25): Plex
+- ~~**Read each streaming page once per run.**~~ Done in 1.11.0: the Movies and TV lists of one service share one
+  read per run.
+- **Plex List order isn't checked** for lists over 15 titles: Plex
   shows 15 per page. Follow the page's next link (`pagination.nextUrl`), then put titles in the source's order.
-- **Wrong matches still left** (fix them with Full lists → Fix since 1.9.0; better rules where a pattern shows):
-  - Prime: Crank 2: High Voltage (1997, should be 2009), Vikings (1958 film, likely the 2013 series),
-    Patriot (1998, likely the 2015 series), Kung Fu Killer (series instead of the 2008 film), The Host (2020).
-  - Paramount+: Star Trek: The Original Series (Remastered) taken as a movie.
-  - Netflix: Overlord, Supergirl, Resident Evil, Cowboy Bebop picked by "on the service"; check each.
-- **Not found on TMDb:** Bad Monkey, Yo (Apple TV+ label clutter), Emma and Bruce Willis ... A Diane Sawyer Special
-  (Hulu), Impact Winter (an Audible audio series: expected). Eagles vs. Cowboys (Tubi, a game: expected).
-- **Shudder** read 0 titles in the full run (only its logo): retest with 1.8.12+; the session is now saved with
-  local storage and put back when the page shows the site signed out.
-- **Peacock**: offer page and profile picker handled (1.9.6, confirmed); tiles read from 1.9.7; retest.
+- **Wrong matches** are fixed by hand (Full lists → Fix, since 1.9.0). Better rules where a pattern shows: a film
+  matched for a series of the same name (or the reverse) on pages without a movie/show marker; "(Remastered)"-style
+  suffixes; Apple TV+ label clutter; specials, games and audio series TMDb doesn't list (expected).
+- ~~**Shudder**~~ session kept with local storage (1.8.12, confirmed).
+- ~~**Peacock**~~: offer page, profile picker (1.9.6) and My Stuff tiles (1.9.7): 14 of 14 titles, all typed (confirmed).
 - ~~Prime Video full watchlist~~ (1.9.1-1.9.2, confirmed). ~~Manual matching~~ (1.9.0, confirmed).
-- **Not yet tried on your account:** Roku Channel, Fandango at Home, YouTube purchases, Prime purchases.
+- ~~Roku Channel, Fandango at Home, YouTube purchases, Prime purchases~~: readers removed (1.10.1, not needed).
 - **Kometa 2.5.5** is out (we pin 2.5.4). Check it with `dev/kometa-compat/run.sh v2.5.5`, then make it the default.
 - **Kometa warning "Path does not exist: /config/assets"** (harmless): create the folder or leave the setting out.
 
@@ -57,7 +52,7 @@ Done since the first runs:
 - ~~Movie/show labels for more services~~: Netflix (1.2.4), HBO Max (1.7.5), Hulu/Disney+/Pluto/Tubi by address,
   Shudder by season count, Prime by the tie rule (1.8.12).
 - ~~Disney+ sign-in lost~~ (1.8.12, confirmed). ~~Tubi labels~~ (1.8.11). ~~Pluto Watch List~~ (1.8.8).
-- ~~Baahubali (English Version), "The Complete First Season" labels~~ (1.8.13).
+- ~~"(English Version)", "The Complete First Season" labels~~ (1.8.13).
 - ~~Test against real Kometa~~ (1.2.9).
 
 ### Phase B: first contact with Plex
@@ -136,8 +131,8 @@ watchlist holds only what you want next.
    show the titles.
 
 ### More streaming services — first versions in 1.8.0
-Readers for Prime Video, Disney+, Hulu, Peacock, Apple TV+, Tubi, Pluto TV, Roku Channel, Shudder (watchlists) and
-Prime Video, Fandango at Home, YouTube (purchases). Next: tune each from a Debug report on your account.
+Readers for Prime Video, Disney+, Hulu, Peacock, Apple TV+, Tubi, Pluto TV and Shudder (watchlists), tuned from
+Debug reports. Roku Channel, Fandango at Home, YouTube and Prime purchases were removed in 1.10.1.
 
 ### Streaming My List removals — decided 2026-12-10
 No automation: Netflix's Terms of Use (1.8) forbid automated access. Built in 1.7.1 as a manual "To remove on the
