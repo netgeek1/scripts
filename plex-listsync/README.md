@@ -922,8 +922,9 @@ keys can't be decrypted, so keep the passphrase somewhere other than the backup.
   breaks them. Keep session reads infrequent.
 - **Plex Lists** use Plex's undocumented Lists service (the calls watch.plex.tv makes). Plex can change it; a
   failing call stops that list's step with the error in the run log, and the rest of the run carries on. Lists
-  live on plex.tv, so they need the server to reach the internet. The list's order is checked only when Plex shows
-  the whole list on one page; otherwise the Plex Lists tab says "not checked".
+  live on plex.tv, so they need the server to reach the internet. Plex shows a list 15 titles at a time; plex-listsync
+  follows the pages to read it whole and put it in order. If Plex stops giving the next page, the Plex Lists tab
+  says "not checked: Plex showed N of M titles" and Diagnostics shows a sample of the second page.
 - **Seerr for Kometa-only lists** depends on Kometa's report file. When Kometa lists no missing items there, the
   step is skipped quietly.
 
