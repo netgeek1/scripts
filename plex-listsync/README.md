@@ -312,7 +312,9 @@ The top bar has the tabs, **Unsaved changes** (when you have edits), **Save**, a
 | **Kometa** card | The state of the Kometa runner: not running, running, last run OK, or the last exit code |
 | **Lists** | How many lists are enabled, out of the total |
 | **Remembered** | How many watchlist adds and Seerr requests plex-listsync remembers, so it doesn't repeat them |
-| **Recent runs** | The last 15 runs: start time, trigger (manual, schedule, cli, plan, test), result, a summary per step, and how many changes were recorded |
+| **Tasks** | Everything that works in the background (Run now, Run without Kometa, Plan, Test, Sync Plex Lists, Undo, watchlist removes and restores, adding picks, scheduled runs) waits its turn here, one at a time in the order asked, instead of failing with "a run is in progress". Shows the running task and its step, what's waiting (1st, 2nd... in line) and the last 5 finished (done, failed with the reason, cancelled). Asking for something already waiting or running doesn't add it twice. The header shows "Running: ..." while anything runs |
+| **Cancel** (on a task) | A waiting task is removed. The running one stops at its next safe point: between lists, between Plex List changes, between steps, between undo changes; during Kometa, Kometa is asked to stop (it checks every 5 seconds). What it already changed stays and is in the change journal (**Plan & changes**), where it can be undone. Recent runs shows it as *cancelled*. Debug and Sessions → Test aren't queued: they run at once and wait for the built-in browser if a run is using it |
+| **Recent runs** | The last 15 runs: start time, trigger (manual, schedule, cli, plan, test), result (OK, errors, cancelled), a summary per step, and how many changes were recorded |
 | **Live log** + **Copy** | The current or last run's log, updated every 5 seconds. **Copy** puts it on the clipboard |
 
 ### 5.2 Lists
