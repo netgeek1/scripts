@@ -24,7 +24,7 @@ Authors: netgeek1 & Claude (Anthropic)
    on every page and for the order runs process lists.
 4. **Sessions page like Lists.** Only services you've added are shown; "Add session" offers the services not yet
    added (with the ones that have a reader marked), and a service can be removed.
-5. **Select all shown / Clear selection** on Lists and Plex Lists (Full lists and Watchlists already have them;
+5. ~~**Select all shown / Clear selection**~~ Done in 1.13.0. on Lists and Plex Lists (Full lists and Watchlists already have them;
    "To remove on the service" since 1.8.12). On Lists, the selection can be turned on or off, and Test / Run /
    Plan can run only the selected lists.
 6. **Watchlist (with "remove watched from watchlists"):** watched shows newly appeared on the watchlist marked
@@ -34,7 +34,13 @@ Authors: netgeek1 & Claude (Anthropic)
 ### Asked for 2026-12-13
 7. **Sessions: select and test.** A tick box per session, Select all / Clear, and **Test selected**, which tests
    each ticked session in turn (queued) and shows each result.
-8. **Last before publishing: scrub everything.** A final privacy pass over the code, docs, test data and the built
+8. ~~**Edit several lists at once.**~~ Done in 1.13.0 (Lists → Edit selected). Tick lists, **Edit selected**: change everything except the source (outputs,
+   limits, collection settings, missing titles, watchlist profiles, Plex List options, on/off) for all of them in
+   one go; fields that differ between them show "(mixed)" and are left alone unless changed.
+9. ~~**Faster Test.**~~ Done in 1.13.0 (Test options). Skip Kometa when the collection in Plex already holds exactly the list's titles in the list's
+   order and nothing else would change (no missing titles going to Radarr/Sonarr), with a **Run Kometa anyway**
+   option; and **Test with the saved titles** (no streaming read), as Sync Plex Lists does.
+10. **Last before publishing: scrub everything.** A final privacy pass over the code, docs, test data and the built
    script (host names, user names, profile names, list ids, addresses, titles from your lists), as the last item.
 
 ### Open problems from the first real runs (checked against the 2026-12-12 full run)
