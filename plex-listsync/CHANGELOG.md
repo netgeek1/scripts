@@ -7,6 +7,15 @@ All notable changes, newest first. Two components are versioned separately:
 
 Versions follow `MAJOR.MINOR.PATCH`.
 
+## installer v1.9.4 / app v1.9.4 — 2026-12-13 — Peacock: wait for the page, Debug shows the steps
+
+### App 1.9.4
+- **A page that's still loading isn't taken for an empty list.** Peacock's second Debug found a nearly blank page
+  (title "Peacock", 4 images, no links outside the menu) and stopped after about 4 seconds. With nothing read yet, a
+  reader now waits about 15 seconds before deciding the list is empty, and says which it was.
+- **Debug shows what happened before reading:** prompts closed ("closed a prompt with 'dismiss'"), tabs or menu
+  items clicked, the final address, the buttons on the page and the start of the page's text.
+
 ## installer v1.9.3 / app v1.9.3 — 2026-12-12 — Peacock, first fixes
 
 ### App 1.9.3
