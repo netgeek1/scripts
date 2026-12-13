@@ -17,9 +17,9 @@ Authors: netgeek1 & Claude (Anthropic)
 1. ~~**Manual matching.**~~ Done in 1.9.0 (Full lists → Fix, Matching). Fix a wrong match by hand: on Full lists / Plan / the run log, pick the right TMDb title
    (search box with posters and years, movie or show). The choice is kept per service title and wins over automatic
    matching on every later run; a "reset" puts automatic matching back. The Plex List and collection follow.
-2. **Task queue with cancel.** Runs, tests, plans, "Sync Plex Lists", Debug and undo go into one queue instead of
-   "a run is already in progress". Shows what's running, what's waiting, progress; Cancel stops a waiting task or
-   the running one at the next safe point (between titles / lists), with the change journal kept for what was done.
+2. ~~**Task queue with cancel.**~~ Done in 1.12.0: runs, tests, plans, Sync Plex Lists, undo and watchlist jobs
+   queue (Dashboard → Tasks); Cancel removes a waiting task or stops the running one at its next safe point.
+   Debug and Sessions → Test stay immediate (they wait for the browser, not the queue).
 3. **Reordering.** Drag (or up/down) to order Lists, Sessions, Plex Lists and watchlist profiles; the order is used
    on every page and for the order runs process lists.
 4. **Sessions page like Lists.** Only services you've added are shown; "Add session" offers the services not yet
@@ -30,6 +30,12 @@ Authors: netgeek1 & Claude (Anthropic)
 6. **Watchlist (with "remove watched from watchlists"):** watched shows newly appeared on the watchlist marked
    "by hand" in Added by, though you didn't add them: find what added them. Also **Mark watched** from the
    Watchlists page (marks the title watched on your server).
+
+### Asked for 2026-12-13
+7. **Sessions: select and test.** A tick box per session, Select all / Clear, and **Test selected**, which tests
+   each ticked session in turn (queued) and shows each result.
+8. **Last before publishing: scrub everything.** A final privacy pass over the code, docs, test data and the built
+   script (host names, user names, profile names, list ids, addresses, titles from your lists), as the last item.
 
 ### Open problems from the first real runs (checked against the 2026-12-12 full run)
 Still open:
