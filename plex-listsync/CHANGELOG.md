@@ -7,6 +7,23 @@ All notable changes, newest first. Two components are versioned separately:
 
 Versions follow `MAJOR.MINOR.PATCH`.
 
+## installer v1.13.0 / app v1.13.0 — 2026-12-13 — select, edit several, faster Test
+
+### App 1.13.0
+- **Lists: tick boxes** (first column; the header box selects or clears all), **Select all shown**, **Clear
+  selection**, and for the ticked lists: **Turn on**, **Turn off**, **Edit selected**, **Test selected**, **Plan
+  selected**, **Run selected**.
+- **Edit selected:** the list editor for several lists at once, everything but name, type and source. Fields where
+  the lists differ show *(mixed)*; only what you change is applied to every ticked list. Ticking or unticking one
+  person under "shared with" or "watchlists" adds or removes just that person.
+- **Faster Test.** A Test dialog with two options: **Use the saved titles** (no read of the source: seconds instead
+  of minutes for streaming lists) and **Run Kometa even if the collection already matches**. Without the second,
+  Kometa is skipped when the collection already holds exactly the list's titles in its order, nothing Kometa is told
+  has changed since it last built it, and no missing titles would go to Radarr/Sonarr. Kometa's last build of each
+  list is remembered after every successful Kometa run.
+- **Plex Lists tab:** tick boxes, **Select all shown**, **Clear selection**, **Sync selected**.
+- 9 new tests (158 in all).
+
 ## installer v1.12.0 / app v1.12.0 — 2026-12-13 — task queue with cancel
 
 ### App 1.12.0
