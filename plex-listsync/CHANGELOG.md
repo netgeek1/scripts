@@ -7,6 +7,18 @@ All notable changes, newest first. Two components are versioned separately:
 
 Versions follow `MAJOR.MINOR.PATCH`.
 
+## installer v1.11.0 / app v1.11.0 — 2026-12-13 — one read per page, fewer readers
+
+### App 1.11.0
+- **Each streaming page is read once per run (roadmap).** A service's Movies and TV lists read the same page and used
+  to read it twice (Netflix My List about 3 minutes each time). During a run the first read is kept and reused; the
+  run log says so. Debug and Sessions → Test always read fresh.
+- **Removed: The Roku Channel, Fandango at Home and YouTube session readers, and Prime Video purchases** (not
+  needed). Those services keep charts and the "is it on the service" check.
+- Test data and docs no longer carry details from a real setup (a host name, a Plex user name, a list id, a profile
+  name); the roadmap's list of wrong matches is generic.
+- 2 new tests (141 in all).
+
 ## installer v1.10.0 / app v1.10.0 — 2026-12-13 — disk space
 
 ### Installer 1.10.0
