@@ -7,6 +7,29 @@ All notable changes, newest first. Two components are versioned separately:
 
 Versions follow `MAJOR.MINOR.PATCH`.
 
+## installer v1.9.6 / app v1.9.6 — 2026-12-13 — Peacock: picker after My Stuff, offer page
+
+### App 1.9.6
+- **Fix: Peacock shows "Who's watching?" only after the My Stuff click** (your second 1.9.4 Debug: address
+  `/watch/profiles?return=/watch/my-stuff`). The profile picker is now looked for after every click, not only when
+  the page opens; after picking, the reader goes on to My Stuff.
+- **Fix: Peacock's "Get 1 year of Premium" page** (`/upgrade-now`, your first 1.9.4 Debug): its DISMISS is a link,
+  not a button, so it wasn't pressed. Links with exactly those words are pressed too, never one leading to a
+  checkout, plan, subscribe, upgrade or offer page. After Dismiss the list page opens again; if the offer comes back
+  every time, the reader stays where Dismiss went and clicks through to My Stuff.
+- Debug's steps line shows "picked profile '...'".
+- 1 new test (137 in all; with Chrome).
+
+## installer v1.9.5 / app v1.9.5 — 2026-12-13 — Peacock profile picker
+
+### App 1.9.5
+- **Fix: Peacock read nothing.** Your screenshot showed it stops at "Who's watching?". Peacock now picks the profile
+  named in its Sessions row (the "profile (if asked)" box), as Netflix does. Without one, the error lists the
+  profiles shown.
+- Profile names are now found on other services' pickers too, not only Netflix's. The reader waits a few seconds for
+  a picker to appear.
+- 1 new test (136 in all; with Chrome).
+
 ## installer v1.9.4 / app v1.9.4 — 2026-12-13 — Peacock: wait for the page, Debug shows the steps
 
 ### App 1.9.4
