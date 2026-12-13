@@ -324,10 +324,15 @@ The top bar has the tabs, **Unsaved changes** (when you have edits), **Save**, a
 | **Add list** | Opens the list editor (below) |
 | **Export lists** | Downloads every list definition as JSON, without secrets |
 | **Import lists** | Adds lists from an export. Lists whose name and type already exist are skipped |
+| **Tick box** (first column), **Select all shown**, **Clear selection** | Select lists for the actions below; the header box selects or clears all |
+| **Turn on / Turn off** | Switches the ticked lists on or off. Press **Save** afterwards |
+| **Edit selected** | The list editor for all ticked lists at once (two or more). Everything but name, type and source can be changed. A field where the lists differ shows *(mixed)* (empty box, half-ticked box, "(mixed)" choice). **Only what you change is applied**, to every ticked list; everything else stays as each list has it. For "shared with" and "watchlists" boxes, ticking or unticking one person adds or removes just that person on every list. Press **Save** afterwards |
+| **Test selected** | One queued Test per ticked list (Dashboard → Tasks), with the Test options below |
+| **Plan selected / Run selected** | Plan (dry run) or a run of just the ticked lists |
 | **On** checkbox | Enables or disables the list without deleting it. Press **Save** afterwards |
 | **Last result** | Item count and time of the last read, or "failed" (hover to see why) |
 | **Edit / Copy** | Edit the list, or duplicate it (for example to make the TV twin of a Movies list) |
-| **Test** | Runs this one saved list now, even if it's switched off: reads it, then Kometa builds **only its collection** (and its Radarr/Sonarr adds). Its Seerr and watchlist outputs run too; its playlist doesn't (use Run now). It changes Plex, and the changes are recorded for Undo. Needs a collection or Radarr/Sonarr output, and a name without `\|` |
+| **Test** | Runs this one saved list now, even if it's switched off: reads it, then Kometa builds **only its collection** (and its Radarr/Sonarr adds). Its Seerr and watchlist outputs run too; its playlist doesn't (use Run now). It changes Plex, and the changes are recorded for Undo. Needs a collection or Radarr/Sonarr output, and a name without `\|`. Options: **Use the saved titles** (don't read the source again: seconds instead of minutes for streaming lists) and **Run Kometa even if the collection already matches**. Without the second, Kometa is **skipped** when the collection in Plex already holds exactly the list's titles in its order, nothing Kometa is told has changed since it last built it (name, summary, visibility, sort, order...), and no missing titles would go to Radarr/Sonarr; the run log says why. Tick it after changing the collection by hand in Plex |
 | **Plan** | Plan (dry run) for this one list |
 
 **List editor: List section**
@@ -559,7 +564,8 @@ has Plex List on)" or the error from Plex. Plan never creates anything.
 updates just the Plex Lists (and their "- Removed" lists). It uses the titles saved by the last read, so the
 streaming services aren't opened and Kometa, watchlists, Seerr and Radarr/Sonarr are skipped; it's quick and
 handy to finish a list that Plex's rate limit cut short. Tick **Read the services again first** to read My List
-before syncing. It's journaled like any run, so Undo works. Command line: `sudo plex-listsync --sync-plex-lists
+before syncing. To sync only some, tick them on the Plex Lists tab (**Select all shown** / **Clear selection**) and
+press **Sync selected**. It's journaled like any run, so Undo works. Command line: `sudo plex-listsync --sync-plex-lists
 [--reread]`, or `docker exec plex-listsync python3 /app/app.py plexlists [--reread]`.
 
 **Signing in** (Connections → Plex → **Plex Lists sign in with**): **the Plex token** (default) needs nothing else.
