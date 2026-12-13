@@ -7,6 +7,18 @@ All notable changes, newest first. Two components are versioned separately:
 
 Versions follow `MAJOR.MINOR.PATCH`.
 
+## installer v1.9.3 / app v1.9.3 — 2026-12-12 — Peacock, first fixes
+
+### App 1.9.3
+- **Peacock: "Upgrade your plan" is dismissed.** Readers can close a prompt that covers the page by pressing a
+  button named exactly *Dismiss*, *Not now*, *Maybe later* or *No thanks* (never one that upgrades, buys or accepts).
+  Peacock uses it.
+- **Peacock read 0 titles** (your Debug: no `/watch/asset/` title links). It also reads poster text in the page body
+  now. Untested on the real page.
+- **Debug shows more when a page has no title links:** every link address, the poster text with what holds each
+  poster (link, button, test id), and one poster tile's HTML. The cookie banner's links are left out.
+- 1 new test (135 in all; with Chrome).
+
 ## installer v1.9.2 / app v1.9.2 — 2026-12-12 — Prime Video: every watchlist title
 
 ### App 1.9.2
