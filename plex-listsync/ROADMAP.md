@@ -29,8 +29,9 @@ Authors: netgeek1 & Claude (Anthropic)
    Plan can run only the selected lists.
 6. ~~**Watchlist (with "remove watched from watchlists"):**~~ Done in 1.17.0 for Plex's own watch state: Added by
    tells "not by plex-listsync" from "added during a plex-listsync run, not recorded"; **Mark watched**; and taking
-   watched titles off a watchlist on each run (per person). Streaming history and Trakt as watched sources stay
-   in item 4 below.
+   watched titles off a watchlist on each run (per person). 1.18.0: Mark watched is Plex's own online Mark as
+   Watched, for any profile as that person, plus the server when the title is in your libraries; the run cleanup
+   uses each person's own server watch state. Streaming history and Trakt as watched sources stay in item 4 below.
    Was: watched shows newly appeared on the watchlist marked
    "by hand" in Added by, though you didn't add them: find what added them. Also **Mark watched** from the
    Watchlists page (marks the title watched on your server).
