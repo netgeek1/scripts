@@ -20,7 +20,7 @@ Authors: netgeek1 & Claude (Anthropic)
 2. ~~**Task queue with cancel.**~~ Done in 1.12.0: runs, tests, plans, Sync Plex Lists, undo and watchlist jobs
    queue (Dashboard → Tasks); Cancel removes a waiting task or stops the running one at its next safe point.
    Debug and Sessions → Test stay immediate (they wait for the browser, not the queue).
-3. **Reordering.** Drag (or up/down) to order Lists, Sessions, Plex Lists and watchlist profiles; the order is used
+3. ~~**Reordering.**~~ Done in 1.16.0 (drag ⋮⋮ or ▲ ▼). Drag (or up/down) to order Lists, Sessions, Plex Lists and watchlist profiles; the order is used
    on every page and for the order runs process lists.
 4. ~~**Sessions page like Lists.**~~ Done in 1.15.0 (Add session, Remove). Only services you've added are shown; "Add session" offers the services not yet
    added (with the ones that have a reader marked), and a service can be removed.
