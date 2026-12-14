@@ -325,6 +325,7 @@ The top bar has the tabs, **Unsaved changes** (when you have edits), **Save**, a
 | **Export lists** | Downloads every list definition as JSON, without secrets |
 | **Import lists** | Adds lists from an export. Lists whose name and type already exist are skipped |
 | **Tick box** (first column), **Select all shown**, **Clear selection** | Select lists for the actions below; the header box selects or clears all |
+| **Order** (⋮⋮ ▲ ▼) | Drag a list by its ⋮⋮ handle, or use the arrows. Runs go through the lists in this order. The same handles order Sessions, profiles and Plex Lists (the Plex Lists tab's order is also the order a run syncs them in). Press **Save** afterwards |
 | **Turn on / Turn off** | Switches the ticked lists on or off. Press **Save** afterwards |
 | **Edit selected** | The list editor for all ticked lists at once (two or more). Everything but name, type and source can be changed. A field where the lists differ shows *(mixed)* (empty box, half-ticked box, "(mixed)" choice). **Only what you change is applied**, to every ticked list; everything else stays as each list has it. For "shared with" and "watchlists" boxes, ticking or unticking one person adds or removes just that person on every list. Press **Save** afterwards |
 | **Test selected** | One queued Test per ticked list (Dashboard → Tasks), with the Test options below |
