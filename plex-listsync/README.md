@@ -376,7 +376,7 @@ Both only ever contain titles you already own. The **Missing titles** option dec
 | **Watchlist mode** | **all titles** (default): every title of the list goes on the watchlist. **curated: keep it short**: on each run the watchlist keeps only the person's **picks** (Full lists → Add to watchlist), the **newest N** titles of the source, and anything they **added themselves** (never touched). Everything else this source put on the watchlist is taken off: backed up first, recorded and undoable, and it stays in Full lists. A newest title you took off by hand isn't added back; the next one moves up. A source's Movies and TV lists count together (N across both, in the service's order), so give both the same settings |
 | **Newest titles to keep** | N for curated mode (default 10). "Newest" is first in the service's order (for Netflix My List, the order of your My List row) |
 | **only ones available to me now** | Curated mode: count only titles in your Plex library or streaming on My services (Full lists) towards N |
-| **Plex List** | Keeps a **Plex List** on your Plex account in step with this list ([5.8](#58-plex-lists)). Off by default. Needs a source plex-listsync reads itself (not a Kometa builder). Set **Max items** to `0` so the whole list is mirrored: titles past the limit count as gone |
+| **Plex List** | Keeps a **Plex List** on your Plex account in step with this list ([5.8](#58-plex-lists)). Off by default. Needs a source plex-listsync reads itself (not a Kometa builder, such as the Kometa watchlist source; to move titles off a watchlist onto a Plex List, use **Watchlists → Move to Plex List...**). Set **Max items** to `0` so the whole list is mirrored: titles past the limit count as gone |
 | **Plex List layout** | **one list per source** (default): the source's Movies and TV lists become one Plex List, movies and shows together in the service's order (for Netflix My List, the order of your My List row). Give both halves the same settings; the first one's name and visibility are used. **this list on its own**: one Plex List per plex-listsync list ("… - Movies", "… - TV") |
 | **Visibility** | Who can see the Plex List and its Removed companion: **Private** (default), Friends only, Friends of friends, Anyone signed in to Plex, Anyone. Changing it changes both lists on the next run |
 | **Plex List name** | Empty: the source's name (for example "Netflix My List"). The companion is always "&lt;name&gt; - Removed". Renaming renames both on the next run |
@@ -518,12 +518,18 @@ The whole Plex watchlist of one person (you or a Plex Home user), to clean up in
 | **Paste a list** | Titles (`Dark`, `Dark (2017)`) or IDs (`tmdb:70523`, `tt5753856`, `tvdb:334824`), one per line, then **Match and select**. It reports what matched, what's ambiguous (add a year) and what isn't on the watchlist. Nothing is removed yet |
 | **Select all shown** / **Clear selection** | Ticks every title the filters show, or clears the ticks |
 | **Mark watched** | Any profile's watchlist. Does what **Mark as Watched** in Plex's own watchlist menu does, as that person (Plex's online watch state; Plex Home users through their own account, with their PIN if set). Titles in your libraries are also marked watched on your server with that person's own watch state (a show: every episode). Titles already watched are skipped. Recorded in Plan & changes; Undo marks them unwatched again, online and on the server |
+| **Move to Plex List...** | Moves the ticked titles to a **Plex List for later**, as that person: pick a list you've moved titles to before, make a **new** one (private by default), or **paste the watch.plex.tv link** of another of their Plex Lists. Each title goes onto the list first and only then comes off the watchlist (if the list refuses it, it stays on the watchlist). A backup of the watchlist is made first; recorded in Plan & changes, and Undo puts them back. Lists won't add a moved title back to the watchlist. Lists plex-listsync keeps in step with a source (Plex List output) can't be used: a sync would take the titles off again |
+| **Plex Lists for later** | Below the table: pick one of the lists you've moved titles to, **Show** what's on it (titles added in Plex too), tick, **Move back to watchlist** (back on the watchlist first, then off the list; recorded and undoable). **Open on Plex**; **Forget this list** stops offering it here (the list stays on Plex) |
 | **Remove selected** | Removes the ticked titles. A backup of the whole watchlist is saved first. More than 25 titles needs `REMOVE` typed. The removal shows in Plan & changes and can be undone there. Lists won't add removed titles back |
 | **Back up now** | Saves the whole watchlist (the last 20 backups per person are kept) |
 | **Backups**, **View**, **Download** | Pick a backup; View lists its titles and whether each is on the watchlist now; Download saves it as JSON |
 | **Restore selected** / **Restore all missing** | In a backup view: puts the ticked titles (or every title not on the watchlist now) back. More than 25 needs `RESTORE` typed. Recorded in Plan & changes |
 
-Removing and restoring run in the background, like a run: watch the Dashboard's live log.
+Removing, restoring, marking watched and moving run in the background, like a run: watch the Dashboard's live log.
+
+A saved list whose source is **Server owner's Plex watchlist (Kometa)** can't have a Plex List output: Kometa reads
+that watchlist while it builds, so plex-listsync never sees the titles (and it would copy the whole watchlist, not
+move anything). To park titles for later, use **Move to Plex List...** here.
 
 ### 5.8 Plex Lists
 
