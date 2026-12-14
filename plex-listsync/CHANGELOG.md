@@ -7,6 +7,19 @@ All notable changes, newest first. Two components are versioned separately:
 
 Versions follow `MAJOR.MINOR.PATCH`.
 
+## installer v1.15.0 / app v1.15.0 — 2026-12-13 — Sessions page
+
+### App 1.15.0
+- **Sessions shows only the services you've added (roadmap).** **Add session** offers the services not on the page
+  (saying which have a saved session); **Remove** takes one off the page (its saved session stays until Forget, and
+  lists that read it keep working). Until you first add or remove one, the page shows the services with a saved
+  session or used by a list. Kept in settings (`streaming.sessions`, in the page's order).
+- **Sessions: select and test (roadmap).** Tick boxes, **Select all shown**, **Clear selection** and **Test
+  selected**: each ticked session is tested in turn and its result shows in its row (titles read and the first
+  few, or the error). **Stop after this one** stops before the next.
+- Plex List order for long lists confirmed on a real run (1.14.0).
+- 2 new tests (166 in all).
+
 ## installer v1.14.1 / app v1.14.1 — 2026-12-13 — wrong matches stay out of "- Removed"
 
 ### App 1.14.1
