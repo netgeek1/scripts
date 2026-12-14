@@ -7,6 +7,23 @@ All notable changes, newest first. Two components are versioned separately:
 
 Versions follow `MAJOR.MINOR.PATCH`.
 
+## installer v1.18.0 / app v1.18.0 — 2026-12-14 — Mark as Watched, as each person
+
+### App 1.18.0
+- **Mark watched is Plex's own Mark as Watched.** The same call as the button in Plex's watchlist menu (from your
+  capture: `PUT luma.plex.tv/api/action/metadata/<id>/watched`; Mark as Unwatched is the `DELETE`). It now works on
+  **any profile's** watchlist and acts **as that person**: Plex Home users through their own account (PIN if set).
+- **And on your server too** when the title is in your libraries, with that person's own watch state (their server
+  token, not the owner's). A show: every episode.
+- **Undo** marks the titles unwatched again, online and on the server, as the same person. Marks made with 1.17.0
+  still undo as before (the owner, server only).
+- **Watched titles off the watchlist use each person's own server watch state.** Before, only the owner was read
+  on the server and everyone else used Plex's online state. Now every profile is read as themselves on your server;
+  a title not on your server counts once it's marked watched on Plex. If a person can't be read on your server,
+  their watchlist is left alone that run (shown as an error) rather than guessed.
+- The Watchlists page's Watched column is that person's own state too.
+- 4 new tests (178 in all).
+
 ## installer v1.17.0 / app v1.17.0 — 2026-12-14 — watched titles
 
 ### App 1.17.0
