@@ -134,7 +134,7 @@ Follow these in order. Every key and token below has its own how-to in [section 
 
 **Step 4: Profiles.** The server owner profile always exists.
 - To use your Trakt data, press **Authorize Trakt** on your profile. See [4.3](#43-trakt-api-app-client-id-and-secret).
-- For each Plex Home member, press **Add profile** and fill in the fields described in [5.3](#53-profiles).
+- For each Plex Home member, pick them next to **Add profile**, press it, and fill in the rest ([5.3](#53-profiles)).
 - Press **Save**.
 
 **Step 5: Sessions (streaming accounts)**
@@ -393,12 +393,16 @@ Both only ever contain titles you already own. The **Missing titles** option dec
 
 ### 5.3 Profiles
 
-A profile is a person. Each field:
+A profile is a person **already on your Plex server**; nothing is created on Plex. **Add profile** offers your Plex
+Home and shared users who don't have a profile yet (each disappears from the list once added, as on Add session);
+pick one, or **Someone else** to type a Plex user name. The Plex user (and, for a Plex Home user, the Home user) are
+filled in. A shared (non-Home) user gets playlists, but only Plex Home users have a watchlist plex-listsync can add
+to. Each field:
 
 | Field | Meaning |
 |---|---|
 | **Name** | Any display name |
-| **Plex user (playlists)** | Their Plex username or title. Playlists are shared to it. Use **Show Plex users** to see the exact names |
+| **Plex user (playlists)** | Their Plex username or title. Playlists are shared to it. Filled in when you pick the person under Add profile |
 | **Plex Home user (watchlist)** | Their Plex Home user name, for watchlist adds. Leave it blank to use the Plex user above |
 | **Home user PIN** | Their Plex Home PIN, if they have one. Stored encrypted |
 | **Seerr user ID** | Requests for this person are made as this Seerr user ([4.4](#44-overseerr--jellyseerr--seerr-api-key)) |
