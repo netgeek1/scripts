@@ -7,6 +7,22 @@ All notable changes, newest first. Two components are versioned separately:
 
 Versions follow `MAJOR.MINOR.PATCH`.
 
+## installer v1.17.0 / app v1.17.0 — 2026-12-14 — watched titles
+
+### App 1.17.0
+- **Added by tells you more (roadmap).** "by hand" only meant "plex-listsync has no record of adding it". Now:
+  the list that added it; *not by plex-listsync* (by hand, the Plex apps or another tool); or *not recorded; added
+  during a plex-listsync run* when Plex's "added" time falls inside a run (shown in amber; that's the case to send
+  me). Filters for each. Hover a date for the time.
+- **Mark watched (roadmap).** Watchlists page, your own watchlist: marks the ticked titles watched on your server
+  (a show: every episode). Recorded; Undo marks them unwatched again.
+- **Watched titles off the watchlist (roadmap item 4, Plex part).** Per profile, off by default: "Take them off
+  this watchlist on each run", at most N per run (25). Any title on the watchlist, not only ones a list added.
+  Watched = your watch state on your server (a show once every episode outside Specials is watched); for others,
+  Plex's online watch state. Plan shows what would come off; backup first; recorded and undoable; a list won't add
+  a title back once it's been taken off. Full runs only (not Test, Plan of some lists or Sync Plex Lists).
+- 6 new tests (174 in all).
+
 ## installer v1.16.1 / app v1.16.1 — 2026-12-14 — Add profile picks a Plex user
 
 ### App 1.16.1
