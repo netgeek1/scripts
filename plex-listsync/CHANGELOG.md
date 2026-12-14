@@ -7,6 +7,18 @@ All notable changes, newest first. Two components are versioned separately:
 
 Versions follow `MAJOR.MINOR.PATCH`.
 
+## installer v1.16.0 / app v1.16.0 — 2026-12-13 — reordering
+
+### App 1.16.0
+- **Reorder Lists, Sessions, Plex Lists and profiles (roadmap):** drag a row by its ⋮⋮ handle, or use ▲ ▼. Press
+  Save to keep it.
+  - Lists: runs go through the lists in this order (as before, now you choose it).
+  - Sessions: the page's order (`streaming.sessions`).
+  - Plex Lists: the tab's order, and the order a run syncs them in (`plex_list_order`; ones not placed yet follow,
+    by title).
+  - Profiles: the Profiles page and the profile pickers.
+- 2 new tests (168 in all).
+
 ## installer v1.15.0 / app v1.15.0 — 2026-12-13 — Sessions page
 
 ### App 1.15.0
