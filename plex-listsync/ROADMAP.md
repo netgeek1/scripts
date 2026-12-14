@@ -22,7 +22,7 @@ Authors: netgeek1 & Claude (Anthropic)
    Debug and Sessions → Test stay immediate (they wait for the browser, not the queue).
 3. **Reordering.** Drag (or up/down) to order Lists, Sessions, Plex Lists and watchlist profiles; the order is used
    on every page and for the order runs process lists.
-4. **Sessions page like Lists.** Only services you've added are shown; "Add session" offers the services not yet
+4. ~~**Sessions page like Lists.**~~ Done in 1.15.0 (Add session, Remove). Only services you've added are shown; "Add session" offers the services not yet
    added (with the ones that have a reader marked), and a service can be removed.
 5. ~~**Select all shown / Clear selection**~~ Done in 1.13.0. on Lists and Plex Lists (Full lists and Watchlists already have them;
    "To remove on the service" since 1.8.12). On Lists, the selection can be turned on or off, and Test / Run /
@@ -32,7 +32,7 @@ Authors: netgeek1 & Claude (Anthropic)
    Watchlists page (marks the title watched on your server).
 
 ### Asked for 2026-12-13
-7. **Sessions: select and test.** A tick box per session, Select all / Clear, and **Test selected**, which tests
+7. ~~**Sessions: select and test.**~~ Done in 1.15.0 (Test selected). A tick box per session, Select all / Clear, and **Test selected**, which tests
    each ticked session in turn (queued) and shows each result.
 8. ~~**Edit several lists at once.**~~ Done in 1.13.0 (Lists → Edit selected). Tick lists, **Edit selected**: change everything except the source (outputs,
    limits, collection settings, missing titles, watchlist profiles, Plex List options, on/off) for all of them in
@@ -47,7 +47,7 @@ Authors: netgeek1 & Claude (Anthropic)
 Still open:
 - ~~**Read each streaming page once per run.**~~ Done in 1.11.0: the Movies and TV lists of one service share one
   read per run.
-- ~~**Plex List order** for lists over 15 titles~~: follows `pagination.nextUrl` (1.14.0); confirm on a real run.
+- ~~**Plex List order** for lists over 15 titles~~: follows `pagination.nextUrl` (1.14.0, confirmed).
 - **Wrong matches** are fixed by hand (Full lists → Fix, since 1.9.0). Better rules where a pattern shows: a film
   matched for a series of the same name (or the reverse) on pages without a movie/show marker; "(Remastered)"-style
   suffixes; Apple TV+ label clutter; specials, games and audio series TMDb doesn't list (expected).
