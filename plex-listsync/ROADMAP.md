@@ -27,7 +27,11 @@ Authors: netgeek1 & Claude (Anthropic)
 5. ~~**Select all shown / Clear selection**~~ Done in 1.13.0. on Lists and Plex Lists (Full lists and Watchlists already have them;
    "To remove on the service" since 1.8.12). On Lists, the selection can be turned on or off, and Test / Run /
    Plan can run only the selected lists.
-6. **Watchlist (with "remove watched from watchlists"):** watched shows newly appeared on the watchlist marked
+6. ~~**Watchlist (with "remove watched from watchlists"):**~~ Done in 1.17.0 for Plex's own watch state: Added by
+   tells "not by plex-listsync" from "added during a plex-listsync run, not recorded"; **Mark watched**; and taking
+   watched titles off a watchlist on each run (per person). Streaming history and Trakt as watched sources stay
+   in item 4 below.
+   Was: watched shows newly appeared on the watchlist marked
    "by hand" in Added by, though you didn't add them: find what added them. Also **Mark watched** from the
    Watchlists page (marks the title watched on your server).
 
