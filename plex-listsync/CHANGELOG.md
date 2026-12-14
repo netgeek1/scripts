@@ -7,6 +7,22 @@ All notable changes, newest first. Two components are versioned separately:
 
 Versions follow `MAJOR.MINOR.PATCH`.
 
+## installer v1.18.1 / app v1.18.1 — 2026-12-14 — fewer amber "Added by" titles
+
+### App 1.18.1
+- **Added by matches a title by its TMDb id too.** plex-listsync remembered each add by the Plex id it added.
+  Plex sometimes puts the title on the watchlist under another id (it merges duplicate entries), so the app's own
+  add showed in amber as "not recorded; added during a run". Now a title whose TMDb id matches an add from a list
+  (same movie/show kind) shows that list. Adds from now on also remember their TMDb id and title; older adds are
+  matched through the change journal, which already had them.
+- **Diagnostics lists the amber titles that are left** (from the last time each watchlist was opened on the
+  Watchlists page): Plex ids, TMDb/IMDb ids, when Plex says they were added, online views, and anything
+  plex-listsync recorded about the same title name under another id. Send me that section if any remain.
+- Note: Plex itself doesn't add titles on its own; its support page says it only *asks* to add a show after you
+  start it on another streaming service from a Plex details page. Saying yes there shows in amber if it happens
+  during a run.
+- 3 new tests (181 in all).
+
 ## installer v1.18.0 / app v1.18.0 — 2026-12-14 — Mark as Watched, as each person
 
 ### App 1.18.0
