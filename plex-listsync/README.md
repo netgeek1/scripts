@@ -411,6 +411,10 @@ A profile is a person. Each field:
 | **Open browser** | Opens the built-in Chromium in a new tab (noVNC), behind the same login. Sign in to services here yourself |
 | **Refresh** | Reloads the table |
 | Status line | Whether the browser container is up, and its Chromium version |
+| **Add session** | The page shows only the services you've added. Pick one from the list (services with a saved session say so) and press **Add session**; then **Save** (top right), **Open browser**, sign in, **Save session**. Until you first add or remove one, the page shows the services with a saved session or used by a list |
+| **Remove** (per row) | Takes the service off this page. Its saved session stays (**Forget** deletes it) and lists that read it keep working; it's offered under Add session again. Press **Save** |
+| **Tick box**, **Select all shown**, **Clear selection** | Select sessions for **Test selected** |
+| **Test selected** | Tests each ticked session in turn, as **Test** does, and shows each result in its Last read cell (titles read and the first few, or the error). **Stop after this one** stops before the next. Stays on this page: leaving it stops the rest |
 | **Service** + **Profile** box | The profile to pick when a service asks "Who's watching?" (Netflix, Peacock). A PIN-locked profile is never unlocked for you. Press **Save** after changing it |
 | **Lists** | The list kinds this service's reader supports (`mylist`, `history`, `library`) |
 | **Session** | When the session was saved, where it came from (browser or cookies.txt), and when it expires |
