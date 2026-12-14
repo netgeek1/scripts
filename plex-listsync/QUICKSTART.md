@@ -33,8 +33,9 @@ libraries: put the exact movie and TV library names in *Movie library* / *TV lib
 
 - **Server owner** exists already. To use your Trakt data, press **Authorize Trakt**, open the link, and enter the
   code. To feed Trakt from your streaming services, connect **Younify** inside the Trakt app.
-- For each family member on **Plex Home**, choose **Add profile**. Set their Plex user (shared playlists), their
-  Home user name and PIN (watchlist adds), optionally their Trakt account, and their Seerr user ID. **Save**.
+- For each family member on **Plex Home**, pick them from your Plex users next to **Add profile** and press it
+  (their Plex and Home user are filled in). Add their PIN if their Home user has one, optionally their Trakt
+  account and Seerr user ID. **Save**.
 
 ## 5. Sessions tab (streaming accounts)
 
