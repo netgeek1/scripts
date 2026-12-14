@@ -7,6 +7,15 @@ All notable changes, newest first. Two components are versioned separately:
 
 Versions follow `MAJOR.MINOR.PATCH`.
 
+## installer v1.16.1 / app v1.16.1 — 2026-12-14 — Add profile picks a Plex user
+
+### App 1.16.1
+- **Add profile picks a person already on your Plex server** (it never created anything on Plex, but took any
+  name). The list offers your Plex Home and shared users who don't have a profile yet; each disappears once added,
+  as on Add session. "Someone else" still lets you type a Plex user name. The profile's Plex user (and, for a Plex
+  Home user, its Home user) are filled in.
+- "Show Plex users" is gone; the picker replaces it.
+
 ## installer v1.16.0 / app v1.16.0 — 2026-12-13 — reordering
 
 ### App 1.16.0
