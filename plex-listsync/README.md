@@ -404,6 +404,7 @@ to. Each field:
 | **Name** | Any display name |
 | **Plex user (playlists)** | Their Plex username or title. Playlists are shared to it. Filled in when you pick the person under Add profile |
 | **Plex Home user (watchlist)** | Their Plex Home user name, for watchlist adds. Leave it blank to use the Plex user above |
+| **Watched titles: take them off this watchlist on each run** | Off by default. On each full run, any title on this person's watchlist that they've watched is taken off, not only ones a list added: for you, your watch state on your server (a show once every episode outside Specials is watched); for others, what Plex's online service reports for them. **at most N per run** (25 by default; 0 = no limit). Plan shows what would come off; a backup is made first; it's recorded and can be undone; a list won't add a title back once it's been taken off |
 | **Home user PIN** | Their Plex Home PIN, if they have one. Stored encrypted |
 | **Seerr user ID** | Requests for this person are made as this Seerr user ([4.4](#44-overseerr--jellyseerr--seerr-api-key)) |
 | **Trakt** | **Authorize Trakt** (device code, [4.3](#43-trakt-api-app-client-id-and-secret)) or a **public username**. **Disconnect** removes the stored tokens |
@@ -512,10 +513,11 @@ The whole Plex watchlist of one person (you or a Plex Home user), to clean up in
 | Item | What it does |
 |---|---|
 | **Person**, **Load watchlist** | Reads that person's entire watchlist from Plex: titles you added by hand as well as ones plex-listsync added |
-| Columns | Title (year), Movie or TV, date added, **In library** (the title is on your server), **Watched** (on your server, by the owner; for others, what Plex's online service reports; a show counts once every episode outside Specials is watched, and shows watched/total episodes), **Added by** (the plex-listsync list that added it, or "by hand") |
+| Columns | Title (year), Movie or TV, date added, **In library** (the title is on your server), **Watched** (on your server, by the owner; for others, what Plex's online service reports; a show counts once every episode outside Specials is watched, and shows watched/total episodes), **Added by**: the plex-listsync list that added it; *not by plex-listsync* (by hand, the Plex apps or another tool); or *not recorded; added during a plex-listsync run* (Plex's "added" time falls inside a run, but plex-listsync has no record of adding it: worth a look). Hover the date for the time. The **Added by** filter has each of these |
 | Filters | Movies / TV; in my library / not; watched / not; added by plex-listsync (any list or one list) or by hand; added more than N days ago; release year from–to; title contains. They combine |
 | **Paste a list** | Titles (`Dark`, `Dark (2017)`) or IDs (`tmdb:70523`, `tt5753856`, `tvdb:334824`), one per line, then **Match and select**. It reports what matched, what's ambiguous (add a year) and what isn't on the watchlist. Nothing is removed yet |
 | **Select all shown** / **Clear selection** | Ticks every title the filters show, or clears the ticks |
+| **Mark watched** | Your own watchlist only: marks the ticked titles watched on your server (the server owner's watch state; a show: every episode). Titles not in your libraries, or already watched, are skipped. Recorded in Plan & changes; Undo marks them unwatched again |
 | **Remove selected** | Removes the ticked titles. A backup of the whole watchlist is saved first. More than 25 titles needs `REMOVE` typed. The removal shows in Plan & changes and can be undone there. Lists won't add removed titles back |
 | **Back up now** | Saves the whole watchlist (the last 20 backups per person are kept) |
 | **Backups**, **View**, **Download** | Pick a backup; View lists its titles and whether each is on the watchlist now; Download saves it as JSON |
@@ -615,6 +617,8 @@ there; use it only if Plex stops accepting the token for Lists. **Check Plex Lis
 | Radarr/Sonarr add | Removed from Radarr/Sonarr, files kept, no import exclusion. Titles already downloaded are left alone |
 | Seerr request | The request is deleted |
 | Watchlist add | Removed from that person's watchlist |
+| Watchlist remove (Watchlists page, or watched titles taken off) | Put back on that person's watchlist |
+| Marked watched | Marked unwatched again |
 | Collection or playlist deleted | Can't be recreated; the next run with its list on rebuilds it |
 
 - Steps that are no longer needed (already gone, changed by hand) are skipped and shown.
