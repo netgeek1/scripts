@@ -7,6 +7,24 @@ All notable changes, newest first. Two components are versioned separately:
 
 Versions follow `MAJOR.MINOR.PATCH`.
 
+## installer v1.19.0 / app v1.19.0 — 2026-12-14 — move watchlist titles to a Plex List for later
+
+### App 1.19.0
+- **Move to Plex List...** (Watchlists page). Tick titles and move them off the watchlist onto a Plex List, as
+  that person (Plex Home users with their own account). Pick a list you've moved titles to before, make a new one
+  (private by default), or paste the watch.plex.tv link of another of their Plex Lists. Each title goes onto the
+  list first and only comes off the watchlist once it's there. A backup of the watchlist is made first; it's
+  recorded in Plan & changes and Undo puts things back. Lists won't add a moved title back to the watchlist.
+- **Plex Lists for later** (below the watchlist): Show what's on one (titles added to it in Plex too), tick, and
+  **Move back to watchlist**: back on the watchlist first, then off the list; recorded and undoable. Open on Plex;
+  Forget this list (the list stays on Plex).
+- Lists that plex-listsync keeps in step with a source can't be used for moves: a sync would take the titles off.
+- Why the "Server owner's Plex watchlist (Kometa)" source can't have a Plex List output is now explained in the
+  README (Kometa reads that watchlist, plex-listsync never sees the titles, and it would copy, not move).
+- Only lists you've used here, made here or pasted are offered: plex-listsync can't yet list every Plex List on an
+  account (that call hasn't been seen in a capture yet).
+- 5 new tests (186 in all).
+
 ## installer v1.18.1 / app v1.18.1 — 2026-12-14 — fewer amber "Added by" titles
 
 ### App 1.18.1
