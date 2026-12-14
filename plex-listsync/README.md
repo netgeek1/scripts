@@ -404,7 +404,7 @@ to. Each field:
 | **Name** | Any display name |
 | **Plex user (playlists)** | Their Plex username or title. Playlists are shared to it. Filled in when you pick the person under Add profile |
 | **Plex Home user (watchlist)** | Their Plex Home user name, for watchlist adds. Leave it blank to use the Plex user above |
-| **Watched titles: take them off this watchlist on each run** | Off by default. On each full run, any title on this person's watchlist that they've watched is taken off, not only ones a list added: for you, your watch state on your server (a show once every episode outside Specials is watched); for others, what Plex's online service reports for them. **at most N per run** (25 by default; 0 = no limit). Plan shows what would come off; a backup is made first; it's recorded and can be undone; a list won't add a title back once it's been taken off |
+| **Watched titles: take them off this watchlist on each run** | Off by default. On each full run, any title on this person's watchlist that they've watched is taken off, not only ones a list added: each person's own watch state on your server (Plex Home users are read as themselves; a show once every episode outside Specials is watched). A title that isn't on your server counts once it's marked watched on Plex (Mark as Watched, here or in Plex). If a person's server watch state can't be read, their watchlist is left alone that run. **at most N per run** (25 by default; 0 = no limit). Plan shows what would come off; a backup is made first; it's recorded and can be undone; a list won't add a title back once it's been taken off |
 | **Home user PIN** | Their Plex Home PIN, if they have one. Stored encrypted |
 | **Seerr user ID** | Requests for this person are made as this Seerr user ([4.4](#44-overseerr--jellyseerr--seerr-api-key)) |
 | **Trakt** | **Authorize Trakt** (device code, [4.3](#43-trakt-api-app-client-id-and-secret)) or a **public username**. **Disconnect** removes the stored tokens |
@@ -517,7 +517,7 @@ The whole Plex watchlist of one person (you or a Plex Home user), to clean up in
 | Filters | Movies / TV; in my library / not; watched / not; added by plex-listsync (any list or one list) or by hand; added more than N days ago; release year from–to; title contains. They combine |
 | **Paste a list** | Titles (`Dark`, `Dark (2017)`) or IDs (`tmdb:70523`, `tt5753856`, `tvdb:334824`), one per line, then **Match and select**. It reports what matched, what's ambiguous (add a year) and what isn't on the watchlist. Nothing is removed yet |
 | **Select all shown** / **Clear selection** | Ticks every title the filters show, or clears the ticks |
-| **Mark watched** | Your own watchlist only: marks the ticked titles watched on your server (the server owner's watch state; a show: every episode). Titles not in your libraries, or already watched, are skipped. Recorded in Plan & changes; Undo marks them unwatched again |
+| **Mark watched** | Any profile's watchlist. Does what **Mark as Watched** in Plex's own watchlist menu does, as that person (Plex's online watch state; Plex Home users through their own account, with their PIN if set). Titles in your libraries are also marked watched on your server with that person's own watch state (a show: every episode). Titles already watched are skipped. Recorded in Plan & changes; Undo marks them unwatched again, online and on the server |
 | **Remove selected** | Removes the ticked titles. A backup of the whole watchlist is saved first. More than 25 titles needs `REMOVE` typed. The removal shows in Plan & changes and can be undone there. Lists won't add removed titles back |
 | **Back up now** | Saves the whole watchlist (the last 20 backups per person are kept) |
 | **Backups**, **View**, **Download** | Pick a backup; View lists its titles and whether each is on the watchlist now; Download saves it as JSON |
@@ -618,7 +618,7 @@ there; use it only if Plex stops accepting the token for Lists. **Check Plex Lis
 | Seerr request | The request is deleted |
 | Watchlist add | Removed from that person's watchlist |
 | Watchlist remove (Watchlists page, or watched titles taken off) | Put back on that person's watchlist |
-| Marked watched | Marked unwatched again |
+| Marked watched | Marked unwatched again: online, and on your server if it was marked there, as that person |
 | Collection or playlist deleted | Can't be recreated; the next run with its list on rebuilds it |
 
 - Steps that are no longer needed (already gone, changed by hand) are skipped and shown.
