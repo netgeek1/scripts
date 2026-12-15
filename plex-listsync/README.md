@@ -404,7 +404,7 @@ to. Each field:
 | **Name** | Any display name |
 | **Plex user (playlists)** | Their Plex username or title. Playlists are shared to it. Filled in when you pick the person under Add profile |
 | **Plex Home user (watchlist)** | Their Plex Home user name, for watchlist adds. Leave it blank to use the Plex user above |
-| **Watched titles: take them off this watchlist on each run** | Off by default. On each full run, any title on this person's watchlist that they've watched is taken off, not only ones a list added: each person's own watch state on your server (Plex Home users are read as themselves; a show once every episode outside Specials is watched). A title that isn't on your server counts once it's marked watched on Plex (Mark as Watched, here or in Plex). If a person's server watch state can't be read, their watchlist is left alone that run. **at most N per run** (25 by default; 0 = no limit). Plan shows what would come off; a backup is made first; it's recorded and can be undone; a list won't add a title back once it's been taken off |
+| **Watched titles: take them off this watchlist on each run** | Off by default. On each full run, any title on this person's watchlist that they've watched is taken off, not only ones a list added: each person's own watch state on your server (Plex Home users are read as themselves; a show once every episode outside Specials is watched). A title that isn't on your server counts once it's marked watched on Plex (Mark as Watched, here or in Plex). If a person's server watch state can't be read, their watchlist is left alone that run. **at most N per run** (25 by default; 0 = no limit). Plan shows what would come off; a backup is made first; it's recorded and can be undone; a list won't add a title back once it's been taken off. **Shows still getting new seasons**: a show taken off for being watched goes **back on** when a new episode airs anywhere (by TMDb), shown as added by "new season" (recorded, undoable); until they watch it again it doesn't count as watched. Shows taken off before 1.21.0 aren't put back |
 | **Home user PIN** | Their Plex Home PIN, if they have one. Stored encrypted |
 | **Seerr user ID** | Requests for this person are made as this Seerr user ([4.4](#44-overseerr--jellyseerr--seerr-api-key)) |
 | **Trakt** | **Authorize Trakt** (device code, [4.3](#43-trakt-api-app-client-id-and-secret)) or a **public username**. **Disconnect** removes the stored tokens |
@@ -559,7 +559,9 @@ the same calls watch.plex.tv makes.
 3. A title that **left the source** (taken off Netflix My List, or gone from Netflix), or that you **watched in
    Plex** (a movie watched; a show with every episode on your server watched), moves to the companion list
    **"&lt;name&gt; - Removed"**. That list is made the first time it's needed.
-4. A title in Removed that is **back on the source** and not watched moves back.
+4. A title in Removed that is **back on the source** and not watched moves back. A **show that gets a new episode**
+   (it airs anywhere, by TMDb, not only once it's on your server) counts as not watched again, so a watched show
+   that's still on the source moves back when its next season starts.
 5. The main list is put in the source's order. Titles you add to it yourself on watch.plex.tv stay, at the end.
    A title of the source you take off the main list by hand is put back (it's a mirror); take it off the source
    instead.
