@@ -490,7 +490,20 @@ actually want to watch.
 | **Add to watchlist** | Puts the ticked titles on the person's Plex watchlist and remembers them as **picks**. A pick is added even if a list added it once before and it was later removed |
 | **Take off watchlist** | Takes the ticked titles off the watchlist and forgets the picks. They stay in the full list. A backup is made first, more than 25 needs `REMOVE` typed, and it can be undone in Plan & changes |
 | **Fix** (on each row) | The title matched the wrong movie or show. Search TMDb (posters, years, Movie/TV, "on the service"), then **Use this**; or **Not a title: leave it out**. See *Manual matching* below |
+| **Add titles...** / **Remove from the list** | Only for a list whose source is a title set: opens the title set's editor (search TMDb and add), or takes the ticked titles out of the set. The full list changes at once |
+| **Add to a title set...** | Copies the ticked titles into a title set (pick one or name a new one). Also on **Watchlists** and in **Plex Lists for later** |
 | **Matching** | The titles you matched by hand (each with **Back to automatic**), and the titles the service lists that matched nothing on TMDb, each with **Fix** |
+
+<a id="title-sets"></a>**Title sets (hand-picked titles).** A title set is a named list of movies and shows that you pick yourself,
+each with its TMDb ID, so nothing is guessed from a name. Make one in a list's source (**Hand-picked titles** →
+**New set...**) and fill it in **Edit titles...**: search TMDb (posters, years, Movie/TV, **Add**), or paste many at
+once (titles or IDs, the fixed-list format, each looked up for you). Each title has ↑ ↓ (its order in the collection)
+and × (remove). **Make the TV list** / **Make the Movies list** copies the list that uses the set, with the same
+outputs, for the other type (then Save). Changes to a set are saved at once, not with the Save button, and Full lists
+show them straight away; collections, Plex Lists and watchlists follow on the next run. A typed **Fixed list of
+titles or IDs** has **Convert to a title set...**: it looks the titles up once, makes the set, and switches every
+list with the same typed text (its Movies and TV pair) to it; check the titles, then Save. Sets are kept in the app's
+state (`/data`), and a set a list still uses can't be deleted.
 
 **Manual matching.** A fix belongs to the title as the service shows it (shown in [brackets] when it differs) and is
 shared by every list from that service: its watchlist and purchases, Movies and TV. It wins over automatic matching
@@ -520,6 +533,7 @@ The whole Plex watchlist of one person (you or a Plex Home user), to clean up in
 | **Mark watched** | Any profile's watchlist. Does what **Mark as Watched** in Plex's own watchlist menu does, as that person (Plex's online watch state; Plex Home users through their own account, with their PIN if set). Titles in your libraries are also marked watched on your server with that person's own watch state (a show: every episode). Titles already watched are skipped. Recorded in Plan & changes; Undo marks them unwatched again, online and on the server |
 | **Move to Plex List...** | Moves the ticked titles to a **Plex List for later**, as that person: pick a list you've moved titles to before, make a **new** one (private by default), or **paste the watch.plex.tv link** of another of their Plex Lists. Each title goes onto the list first and only then comes off the watchlist (if the list refuses it, it stays on the watchlist). A backup of the watchlist is made first; recorded in Plan & changes, and Undo puts them back. Lists won't add a moved title back to the watchlist. Lists plex-listsync keeps in step with a source (Plex List output) can't be used: a sync would take the titles off again |
 | **Plex Lists for later** | Below the table: pick one of the lists you've moved titles to, **Show** what's on it (titles added in Plex too), tick, **Move back to watchlist** (back on the watchlist first, then off the list; recorded and undoable). **Open on Plex**; **Forget this list** stops offering it here (the list stays on Plex) |
+| **Add to a title set...** | Copies the ticked titles into a title set ([Title sets](#title-sets)); they stay on the watchlist |
 | **Remove selected** | Removes the ticked titles. A backup of the whole watchlist is saved first. More than 25 titles needs `REMOVE` typed. The removal shows in Plan & changes and can be undone there. Lists won't add removed titles back |
 | **Back up now** | Saves the whole watchlist (the last 20 backups per person are kept) |
 | **Backups**, **View**, **Download** | Pick a backup; View lists its titles and whether each is on the watchlist now; Download saves it as JSON |
@@ -677,6 +691,7 @@ on with the rest.
 | **Netflix official Top 10** | plex-listsync | **Region**: `global` or a 2-letter country code. **Language**: `all`, `english`, `non-english` (the global data only) |
 | **JustWatch** | plex-listsync | **Service** code (`nfx`, `amp`, `dnp`, `mxx`, `atp`, `pmp`, `hlu`, `pct`, ...), **Country**, **Sort** (`popular` / `trending`). Unofficial API |
 | **FlixPatrol Top 10** | plex-listsync | **Service**, **Country slug** (`world`, `united-states`, ...). Experimental page scrape |
+| **Hand-picked titles** | plex-listsync | **Title set**: titles you pick with a TMDb search and keep in a named set ([Title sets](#title-sets)). One set can feed a Movies list and a TV list: each takes its own type, and one edit changes both |
 | **Fixed list of titles or IDs** | plex-listsync | **Titles or IDs**, one title per line with an optional `(year)` and `[movie]` / `[tv]` (`Violent Night 2`, `The Matrix (1999)`, `Dune [movie]`), or lines of IDs: `tt0133093`, `603`, `movie:603`, `tv:1399`, `tvdb:81189` (commas or spaces between them). The same text works for a Movies list and a TV list; each keeps its own type, and a name without `[movie]`/`[tv]` goes to the better-known title. A bare number is a TMDb ID of the list's type (write a film called 2012 as `2012 (2009)`); `#` starts a comment |
 | **IMDb chart** | Kometa | **Chart**: `top_movies`, `popular_movies`, `top_english`, `top_indian`, `lowest_rated`, `box_office`, `top_shows`, `popular_shows` |
 | **IMDb list or search URL** | Kometa | **URL** of an IMDb list (`/list/ls...`) or an IMDb advanced search |
