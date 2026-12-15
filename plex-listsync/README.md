@@ -677,7 +677,7 @@ on with the rest.
 | **Netflix official Top 10** | plex-listsync | **Region**: `global` or a 2-letter country code. **Language**: `all`, `english`, `non-english` (the global data only) |
 | **JustWatch** | plex-listsync | **Service** code (`nfx`, `amp`, `dnp`, `mxx`, `atp`, `pmp`, `hlu`, `pct`, ...), **Country**, **Sort** (`popular` / `trending`). Unofficial API |
 | **FlixPatrol Top 10** | plex-listsync | **Service**, **Country slug** (`world`, `united-states`, ...). Experimental page scrape |
-| **Fixed list of IDs** | plex-listsync | **IDs**: `603`, `tmdb:603`, `tt0133093`, `tvdb:81189`, separated by commas or one per line |
+| **Fixed list of titles or IDs** | plex-listsync | **Titles or IDs**, one title per line with an optional `(year)` and `[movie]` / `[tv]` (`Violent Night 2`, `The Matrix (1999)`, `Dune [movie]`), or lines of IDs: `tt0133093`, `603`, `movie:603`, `tv:1399`, `tvdb:81189` (commas or spaces between them). The same text works for a Movies list and a TV list; each keeps its own type, and a name without `[movie]`/`[tv]` goes to the better-known title. A bare number is a TMDb ID of the list's type (write a film called 2012 as `2012 (2009)`); `#` starts a comment |
 | **IMDb chart** | Kometa | **Chart**: `top_movies`, `popular_movies`, `top_english`, `top_indian`, `lowest_rated`, `box_office`, `top_shows`, `popular_shows` |
 | **IMDb list or search URL** | Kometa | **URL** of an IMDb list (`/list/ls...`) or an IMDb advanced search |
 | **IMDb award event** | Kometa | **Event**: `oscars`, `golden_globes`, `emmys`, `bafta`, `cannes`, `sundance`, `sag`, or any `ev#######` ID; **Year**: a year or `latest`; **Winners only** |
