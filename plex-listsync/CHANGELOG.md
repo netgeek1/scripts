@@ -7,6 +7,13 @@ All notable changes, newest first. Two components are versioned separately:
 
 Versions follow `MAJOR.MINOR.PATCH`.
 
+## installer v1.19.2 / app v1.19.2 — 2026-12-14 — fix: the web page stopped working in 1.19.1
+
+### App 1.19.2
+- **Fixed: no tab worked and the version didn't show in 1.19.1.** The new help text for the fixed list had quote
+  marks inside a quoted string, a syntax error that stopped the page's whole script.
+- New test: the page's script is parsed on every test run (it fails on 1.19.1's page), so this can't ship again.
+
 ## installer v1.19.1 / app v1.19.1 — 2026-12-14 — fixed lists take titles; no more blank rows
 
 ### App 1.19.1
