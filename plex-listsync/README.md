@@ -505,6 +505,13 @@ titles or IDs** has **Convert to a title set...**: it looks the titles up once, 
 list with the same typed text (its Movies and TV pair) to it; check the titles, then Save. Sets are kept in the app's
 state (`/data`), and a set a list still uses can't be deleted.
 
+**Stable reads.** A title read by name from a service keeps the match it got the first time (movie or show, and
+which one), so a read that misses a tile's "1 Season" label can't swap a series for the film of the same name and
+make the series look as if it left the service. The service's own movie/show label still wins, and a manual fix
+always wins (fixing a title also forgets its remembered match). A list of 20+ titles that suddenly reads as less than
+half is treated as a short read: the last good titles are kept until two reads in a row agree on the smaller size.
+Movies Anywhere's page says how many movies you have; a read of far fewer is a short read too.
+
 **Manual matching.** A fix belongs to the title as the service shows it (shown in [brackets] when it differs) and is
 shared by every list from that service: its watchlist and purchases, Movies and TV. It wins over automatic matching
 on every run. A fix to the other type moves the title to the other list (a "movie" that's really a series goes to the
