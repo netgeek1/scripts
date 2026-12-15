@@ -7,6 +7,21 @@ All notable changes, newest first. Two components are versioned separately:
 
 Versions follow `MAJOR.MINOR.PATCH`.
 
+## installer v1.21.0 / app v1.21.0 — 2026-12-14 — shows still getting new seasons come back
+
+### App 1.21.0
+- **A watched show that gets a new episode counts as not watched again.** "New" means it aired anywhere: TMDb's
+  latest aired episode is later than the one that was latest when the person finished the show (not only once the
+  episodes are on your server). Kept per person; TMDb's answer is cached for 12 hours.
+- **Plex Lists:** such a show moves back from "- Removed" to the main list (while the source still lists it).
+- **Watchlists ("take watched titles off"):** a show taken off for being watched goes **back on** when a new episode
+  airs. Recorded in Plan & changes as added by "new season" (undoable), and Plan shows what would go back on. Until
+  the person watches it again it doesn't count as watched (also for shows not on your server). Shows taken off
+  before this version aren't put back (the latest episode then wasn't recorded).
+- **Watchlists page:** such a show shows "new: S28E1 aired …" in the Watched column.
+- Watching the new episodes on your server makes it watched again from then on.
+- 4 new tests (200 in all).
+
 ## installer v1.20.0 / app v1.20.0 — 2026-12-14 — title sets: pick titles with a search, one set for Movies and TV
 
 ### App 1.20.0
