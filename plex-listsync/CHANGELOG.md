@@ -7,6 +7,22 @@ All notable changes, newest first. Two components are versioned separately:
 
 Versions follow `MAJOR.MINOR.PATCH`.
 
+## installer v1.19.1 / app v1.19.1 — 2026-12-14 — fixed lists take titles; no more blank rows
+
+### App 1.19.1
+- **Fixed: blank titles from a fixed ID list.** Titles found by IMDb/TVDb ID (or a bare TMDb number) kept their
+  TMDb ID but not their name, so Full lists showed empty rows. They now get their name and year from TMDb.
+- **Fixed: an ID of the other type** (The Boys in a Movies list) was reported as "not found on TMDb: (?)". It's
+  now "is a TV show, skipped in this Movies list", like the other mixed lists.
+- **"Fixed list of titles or IDs"** (was "Fixed list of TMDb / IMDb IDs"): one title per line, with an optional
+  `(year)` and `[movie]` / `[tv]`, e.g. `Violent Night 2`, `The Matrix (1999)`, `Dune [movie]`. IDs still work,
+  as before, on lines of their own: `tt…`, `603`, `tvdb:81189`, and now `movie:603` / `tv:1399` to say which type
+  a TMDb number is. The same text works for a Movies list and a TV list: each keeps its own type; a name without
+  `[movie]`/`[tv]` goes to whichever is the better-known title. `#` starts a comment line. A film whose name is
+  only a number is written with its year: `2012 (2009)`.
+- Change: a line mixing IDs and words is now one title; TVDb IDs only go to TV lists.
+- Run or Test the lists again to refresh their saved titles. 4 new tests (190 in all).
+
 ## installer v1.19.0 / app v1.19.0 — 2026-12-14 — move watchlist titles to a Plex List for later
 
 ### App 1.19.0
