@@ -7,6 +7,22 @@ All notable changes, newest first. Two components are versioned separately:
 
 Versions follow `MAJOR.MINOR.PATCH`.
 
+## installer v1.21.1 / app v1.21.1 — 2026-12-15 — stable reads: no flipping matches, no short reads
+
+### App 1.21.1
+- **Fixed: The Day of the Jackal (2024) "left Peacock".** It was still on My Stuff. Most likely a read missed the
+  tile's "1 Season" label; the name then matched the 1973 film (more TMDb votes, a Universal title likely on Peacock
+  too), the series dropped out of Peacock - TV and was moved to "- Removed". Now a title read by name from a service
+  **keeps the match it got the first time** (movie or show, and which one). The service's own label still wins, and
+  a manual fix always wins (fixing a title also forgets its remembered match).
+- **Short reads keep the last good titles.** A list of 20+ titles that suddenly reads as less than half is treated
+  as a page that didn't finish loading: the run logs it, keeps the last good titles, and accepts the smaller list
+  only when the next read agrees. Plex Lists already had a guard; this protects collections and watchlists too.
+- **Movies Anywhere:** your Debug read got 30 of the 134 movies the page says you have. The reader now checks the
+  page's own count ("134 Movies") and treats a read of under 90% as short, and it also scrolls a grid that scrolls
+  inside its own panel instead of the page.
+- 5 new tests (205 in all).
+
 ## installer v1.21.0 / app v1.21.0 — 2026-12-14 — shows still getting new seasons come back
 
 ### App 1.21.0
