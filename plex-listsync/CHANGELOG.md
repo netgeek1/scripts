@@ -7,6 +7,25 @@ All notable changes, newest first. Two components are versioned separately:
 
 Versions follow `MAJOR.MINOR.PATCH`.
 
+## installer v1.20.0 / app v1.20.0 — 2026-12-14 — title sets: pick titles with a search, one set for Movies and TV
+
+### App 1.20.0
+- **New source: Hand-picked titles (a title set).** A named set of movies and shows you pick with a TMDb search
+  (posters, years, Movie/TV), each kept with its TMDb ID, so there's no guessing from names.
+- **One set feeds a Movies list and a TV list.** Each takes its own type, they show as one full list, and one edit
+  changes both. **Make the TV list** / **Make the Movies list** copies the list for the other type.
+- **Title set editor** (Lists → source **Hand-picked titles** → **Edit titles...**): search and **Add**; ↑ ↓ to order;
+  × to remove; **Add many at once** (titles or IDs, looked up for you); rename; delete (not while a list uses it).
+  Changes are saved at once and Full lists show them straight away; collections and Plex Lists follow on the next run.
+- **Convert to a title set...** on a typed fixed list: looks the titles up once, makes the set and switches every
+  list with the same text (its Movies/TV pair) to it.
+- **Full lists**, for a title set's list: **Add titles...** and **Remove from the list**. Fix isn't offered there
+  (remove the wrong one and add the right one).
+- **Add to a title set...** from **Watchlists**, **Full lists** (any list) and **Plex Lists for later**: copies the
+  ticked titles into a set, or a new one.
+- Title sets live in the app's state, not in settings, so Save on the Lists page can't overwrite an edit made
+  elsewhere. Checked in a headless browser as well as by tests. 5 new tests (196 in all).
+
 ## installer v1.19.2 / app v1.19.2 — 2026-12-14 — fix: the web page stopped working in 1.19.1
 
 ### App 1.19.2
