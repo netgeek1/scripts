@@ -61,8 +61,13 @@ Still open:
 - ~~**Peacock**~~: offer page, profile picker (1.9.6) and My Stuff tiles (1.9.7): 14 of 14 titles, all typed (confirmed).
 - ~~Prime Video full watchlist~~ (1.9.1-1.9.2, confirmed). ~~Manual matching~~ (1.9.0, confirmed).
 - ~~Roku Channel, Fandango at Home, YouTube purchases, Prime purchases~~: readers removed (1.10.1, not needed).
-- **Kometa 2.5.5** is out (we pin 2.5.4). Check it with `dev/kometa-compat/run.sh v2.5.5`, then make it the default.
-- **Kometa warning "Path does not exist: /config/assets"** (harmless): create the folder or leave the setting out.
+- ~~**Kometa 2.5.5**~~ checked with `dev/kometa-compat/run.sh v2.5.5` and made the default (1.22.0).
+- ~~**Kometa warning "Path does not exist: /config/assets"**~~: the folder is made (1.22.0), and the ~25 "settings
+  sub-attribute not found" warnings are gone (Kometa's defaults written out).
+- **Special/extended editions don't go on Plex Lists** (2026-12-16, Movies Anywhere): Aliens (Special Edition),
+  Ghostbusters (2016) Extended Edition, Alien3 (Special Edition). They match on TMDb but aren't added to the Plex
+  List, probably because Plex's catalogue has no separate entry for the edition. To look at: match the edition to
+  the regular film for Plex Lists (it already is for TMDb), or show why Plex didn't take it.
 
 Done since the first runs:
 - ~~HBO Max reads a different number of titles each time~~ (1.7.5, confirmed).
