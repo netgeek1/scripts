@@ -490,9 +490,14 @@ actually want to watch.
 | **Add to watchlist** | Puts the ticked titles on the person's Plex watchlist and remembers them as **picks**. A pick is added even if a list added it once before and it was later removed |
 | **Take off watchlist** | Takes the ticked titles off the watchlist and forgets the picks. They stay in the full list. A backup is made first, more than 25 needs `REMOVE` typed, and it can be undone in Plan & changes |
 | **Fix** (on each row) | The title matched the wrong movie or show. Search TMDb (posters, years, Movie/TV, "on the service"), then **Use this**; or **Not a title: leave it out**. See *Manual matching* below |
+| **Plex Lists for later** | Each one is a full list too, named "… (for later, person)", read from Plex as it is now. **Move back to watchlist** and **Take off the list** (not back on the watchlist) for the ticked titles; both recorded and undoable. If a list uses it as its source, that list's full list has these tools instead |
 | **Add titles...** / **Remove from the list** | Only for a list whose source is a title set: opens the title set's editor (search TMDb and add), or takes the ticked titles out of the set. The full list changes at once |
 | **Add to a title set...** | Copies the ticked titles into a title set (pick one or name a new one). Also on **Watchlists** and in **Plex Lists for later** |
 | **Matching** | The titles you matched by hand (each with **Back to automatic**), and the titles the service lists that matched nothing on TMDb, each with **Fix** |
+
+**Plex Lists page: Plex Lists for later.** Below the synced lists: every person's lists for later, with the number of
+titles (as last read), a link to Plex, what was moved there and back (from the change journal), **Full list** and
+**Forget** (stops offering it; the list stays on Plex).
 
 <a id="title-sets"></a>**Title sets (hand-picked titles).** A title set is a named list of movies and shows that you pick yourself,
 each with its TMDb ID, so nothing is guessed from a name. Make one in a list's source (**Hand-picked titles** →
@@ -701,6 +706,7 @@ on with the rest.
 | **Netflix official Top 10** | plex-listsync | **Region**: `global` or a 2-letter country code. **Language**: `all`, `english`, `non-english` (the global data only) |
 | **JustWatch** | plex-listsync | **Service** code (`nfx`, `amp`, `dnp`, `mxx`, `atp`, `pmp`, `hlu`, `pct`, ...), **Country**, **Sort** (`popular` / `trending`). Unofficial API |
 | **FlixPatrol Top 10** | plex-listsync | **Service**, **Country slug** (`world`, `united-states`, ...). Experimental page scrape |
+| **A Plex List for later** | plex-listsync | **Plex List**: one of the lists titles were moved to from a watchlist (Watchlists → Move to Plex List...), anyone's. Read from Plex on each run, in its order; a Movies list takes its movies and a TV list its shows. Titles added to it in Plex count too |
 | **Hand-picked titles** | plex-listsync | **Title set**: titles you pick with a TMDb search and keep in a named set ([Title sets](#title-sets)). One set can feed a Movies list and a TV list: each takes its own type, and one edit changes both |
 | **Fixed list of titles or IDs** | plex-listsync | **Titles or IDs**, one title per line with an optional `(year)` and `[movie]` / `[tv]` (`Violent Night 2`, `The Matrix (1999)`, `Dune [movie]`), or lines of IDs: `tt0133093`, `603`, `movie:603`, `tv:1399`, `tvdb:81189` (commas or spaces between them). The same text works for a Movies list and a TV list; each keeps its own type, and a name without `[movie]`/`[tv]` goes to the better-known title. A bare number is a TMDb ID of the list's type (write a film called 2012 as `2012 (2009)`); `#` starts a comment |
 | **IMDb chart** | Kometa | **Chart**: `top_movies`, `popular_movies`, `top_english`, `top_indian`, `lowest_rated`, `box_office`, `top_shows`, `popular_shows` |
