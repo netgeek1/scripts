@@ -7,6 +7,16 @@ All notable changes, newest first. Two components are versioned separately:
 
 Versions follow `MAJOR.MINOR.PATCH`.
 
+## installer v1.22.3 / app v1.22.3 — 2026-12-16 — special and extended editions go on Plex Lists
+
+### App 1.22.3
+- **Fixed: Aliens (Special Edition), Ghostbusters (2016) Extended Edition and Alien3 (Special Edition) didn't go on
+  the Movies Anywhere Plex List.** They matched on TMDb, but Plex's catalogue was searched with the service's own
+  name, and it has no entry for most editions. The search now tries the service's name first, then the name without
+  the edition label ("Aliens"), and a "³" compares as "3" ("Alien³"). The year still has to agree.
+- Titles Plex couldn't find before are searched again on the next run instead of waiting a week.
+- 1 new test (210 in all).
+
 ## installer v1.22.2 / app v1.22.2 — 2026-12-16 — fix: Plex List changes were empty in the change journal
 
 ### App 1.22.2
