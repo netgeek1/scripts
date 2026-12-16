@@ -64,10 +64,9 @@ Still open:
 - ~~**Kometa 2.5.5**~~ checked with `dev/kometa-compat/run.sh v2.5.5` and made the default (1.22.0).
 - ~~**Kometa warning "Path does not exist: /config/assets"**~~: the folder is made (1.22.0), and the ~25 "settings
   sub-attribute not found" warnings are gone (Kometa's defaults written out).
-- **Special/extended editions don't go on Plex Lists** (2026-12-16, Movies Anywhere): Aliens (Special Edition),
-  Ghostbusters (2016) Extended Edition, Alien3 (Special Edition). They match on TMDb but aren't added to the Plex
-  List, probably because Plex's catalogue has no separate entry for the edition. To look at: match the edition to
-  the regular film for Plex Lists (it already is for TMDb), or show why Plex didn't take it.
+- ~~**Special/extended editions don't go on Plex Lists**~~ (2026-12-16, Movies Anywhere): the Plex catalogue was
+  searched with the service's name ("Aliens (Special Edition)"); it now also tries the name without the edition
+  label, and "Alien³" compares as "Alien3" (1.22.3).
 
 Done since the first runs:
 - ~~HBO Max reads a different number of titles each time~~ (1.7.5, confirmed).
