@@ -664,6 +664,7 @@ there; use it only if Plex stops accepting the token for Lists. **Check Plex Lis
 | **Every N hours** | Run every N hours (default 6). `0` = only the fixed times |
 | **And/or at times** | Fixed times, comma separated, for example `06:00, 18:00`. These use the installer's `TIMEZONE`. A fixed time that passes while the app is down runs when it comes back |
 | **Watchlist adds per run** | Most watchlist adds in one run, all lists and people together (default 50). The rest follow on the next run. `0` = no limit |
+| **Adds to a watchlist Seerr auto-requests** | **Request-loop guard.** Overseerr/Jellyseerr can auto-request everything on a person's Plex watchlist; then each title plex-listsync adds becomes a request and a download. plex-listsync reads it from Seerr for each watchlist person (the user's auto-request permission, or admin, **and** their own "auto-request movies/series" switch) and adds at most this many per type per run to such a watchlist (default 3; 0 = none). The rest are held back and shown in the run. A profile's **Seerr auto-requests: Wanted** lifts the limit for that person. The list editor and Plan say which watchlists Seerr auto-requests |
 | **Seerr requests per run** | Most Seerr requests in one run (default 25). `0` = no limit: every missing title is requested at once |
 | **Source timeout (s)** | How long to wait for each website (default 30) |
 | **Use Kometa** | Write Kometa's files and run it. Off = lists, watchlists and Seerr only |
