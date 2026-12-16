@@ -7,6 +7,15 @@ All notable changes, newest first. Two components are versioned separately:
 
 Versions follow `MAJOR.MINOR.PATCH`.
 
+## installer v1.22.2 / app v1.22.2 — 2026-12-16 — fix: Plex List changes were empty in the change journal
+
+### App 1.22.2
+- **Fixed: expanding a Plex List change in Plan & changes → Change journal showed nothing.** Plex List changes are
+  kept as add/remove steps, which the page didn't know how to show. Each title now gets one line: `+ added`,
+  `-> to '… - Removed'`, `<- back from '… - Removed'`, `-> straight to '… - Removed'` (watched), or taken off; and
+  lists the run made. Works for entries already in the journal too.
+- 1 new test (209 in all).
+
 ## installer v1.22.1 / app v1.22.1 — 2026-12-16 — fix: running one list emptied the other half of its Plex List
 
 ### App 1.22.1
