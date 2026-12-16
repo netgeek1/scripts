@@ -7,6 +7,20 @@ All notable changes, newest first. Two components are versioned separately:
 
 Versions follow `MAJOR.MINOR.PATCH`.
 
+## installer v1.24.0 / app v1.24.0 — 2026-12-16 — request-loop guard
+
+### App 1.24.0
+- **Request-loop guard.** Overseerr/Jellyseerr can auto-request everything on a person's Plex watchlist, so each
+  title plex-listsync adds there becomes a request and a download. plex-listsync now reads that from Seerr for each
+  watchlist person: the auto-request permission (or admin, which implies it) **and** the person's own
+  watchlistSyncMovies / watchlistSyncTv switch, per type.
+- A run adds **at most 3 per type** to such a watchlist (Kometa & schedule → "Adds to a watchlist Seerr
+  auto-requests"; 0 = none). The rest are held back and listed in the run. A profile's **Seerr auto-requests:
+  Wanted** lifts the limit for that person. Normal and curated watchlists alike.
+- The **list editor** warns under the watchlist people, **Profiles** show what Seerr does for each person, and
+  **Plan** notes each auto-requesting watchlist. Without Seerr connected nothing changes.
+- 3 new tests (214 in all).
+
 ## installer v1.23.0 / app v1.23.0 — 2026-12-16 — the Move picker shows your own Plex Lists
 
 ### App 1.23.0
