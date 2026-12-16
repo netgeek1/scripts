@@ -7,6 +7,15 @@ All notable changes, newest first. Two components are versioned separately:
 
 Versions follow `MAJOR.MINOR.PATCH`.
 
+## installer v1.21.2 / app v1.21.2 — 2026-12-15 — "Back to the Future II" matches "Part II"
+
+### App 1.21.2
+- **Fixed: Movies Anywhere's "Back to the Future II" and "III" weren't found.** TMDb names them "Back to the Future
+  Part II" / "Part III"; matching now ignores "Part" before a closing sequel number ("Back to the Future" still
+  doesn't match "Part II").
+- Confirmed with your Debug read: 1.21.1's panel scrolling reads all 134 Movies Anywhere titles (30 before).
+- 1 new test (206 in all).
+
 ## installer v1.21.1 / app v1.21.1 — 2026-12-15 — stable reads: no flipping matches, no short reads
 
 ### App 1.21.1
