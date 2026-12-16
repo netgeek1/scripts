@@ -7,6 +7,19 @@ All notable changes, newest first. Two components are versioned separately:
 
 Versions follow `MAJOR.MINOR.PATCH`.
 
+## installer v1.24.1 / app v1.24.1 — 2026-12-16 — fix: only the first 15 titles of a Plex List were read
+
+### App 1.24.1
+- **Fixed: Plex Lists for later showed only 15 titles**, so only those could be moved back. Plex sends a list's
+  later pages with the titles under "content" (your Diagnostics: "next page sample: top keys ['content',
+  'pagination']"); plex-listsync looked for "list"/"items", saw an empty page and stopped. Every page is read now.
+- The same reader checks the **order of your synced Plex Lists**, which said "not checked: Plex showed 15 of 440
+  titles". Those are now read in full, so the next sync puts long lists such as Netflix (440) in the service's order
+  the first time (moves go in batches, within Plex's rate limit; if Plex stops it, the rest follow next run), and
+  puts back any title that was taken off a synced list by hand.
+- 1 new test (215 in all); the test's stand-in for Plex now sends later pages the way Plex does. On 1.24.0 it reads
+  15 of 40.
+
 ## installer v1.24.0 / app v1.24.0 — 2026-12-16 — request-loop guard
 
 ### App 1.24.0
