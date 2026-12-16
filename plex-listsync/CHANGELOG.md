@@ -7,6 +7,19 @@ All notable changes, newest first. Two components are versioned separately:
 
 Versions follow `MAJOR.MINOR.PATCH`.
 
+## installer v1.23.0 / app v1.23.0 — 2026-12-16 — the Move picker shows your own Plex Lists
+
+### App 1.23.0
+- **Move to Plex List... lists the person's own Plex Lists.** They're read from their Plex profile's lists page
+  (`/u/<user>/lists`), the same way plex-listsync already opens a list, so no capture was needed. Lists that
+  plex-listsync keeps in step with a source are shown but can't be picked. Used-before lists, New and Paste a link
+  are still there.
+- If Plex's lists page has a layout plex-listsync doesn't read yet, the picker says so, and **Diagnostics** has a
+  new section "Your own Plex Lists" with a cleaned sample of the page to fix it from.
+- **Network recorder** keeps Plex's own page payloads for list pages and "Add to List" (cleaned of tokens, emails
+  and cookies), so a capture can show them if they're ever needed.
+- 1 new test (211 in all).
+
 ## installer v1.22.3 / app v1.22.3 — 2026-12-16 — special and extended editions go on Plex Lists
 
 ### App 1.22.3
