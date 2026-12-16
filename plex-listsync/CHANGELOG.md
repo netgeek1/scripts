@@ -7,6 +7,23 @@ All notable changes, newest first. Two components are versioned separately:
 
 Versions follow `MAJOR.MINOR.PATCH`.
 
+## installer v1.22.0 / app v1.22.0 — 2026-12-16 — Kometa 2.5.5, no more Kometa config warnings
+
+### Installer 1.22.0
+- **Kometa 2.5.5** is the pinned image (checked with `dev/kometa-compat/run.sh v2.5.5`). Its notes list no
+  config changes; the one breaking change is that 32-bit ARM images are no longer made, so a 32-bit ARM host stays
+  on 2.5.4. 2.5.5 also keeps a collection's titles when a builder fails to fetch.
+- An install still on the earlier default (2.5.4) moves to 2.5.5 on the next apply. **KOMETA_FOLLOW_DEFAULT=no**
+  keeps your pin; a pin you chose that was never a default is never moved. 3 new self-tests (47).
+
+### App 1.22.0
+- **Fixed: Kometa's "Path does not exist: /config/assets" warning**: the folder is made with the config.
+- **The ~25 "settings sub-attribute ... not found using ... as default" warnings are gone**: Kometa's own defaults
+  are written into the config, so nothing changes in what it does. The next Test rebuilds once (the config changed).
+- Noted for later: special/extended editions (Aliens Special Edition, Ghostbusters 2016 Extended, Alien3 Special
+  Edition) don't go on Plex Lists.
+- 1 new test (207 in all).
+
 ## installer v1.21.2 / app v1.21.2 — 2026-12-15 — "Back to the Future II" matches "Part II"
 
 ### App 1.21.2
