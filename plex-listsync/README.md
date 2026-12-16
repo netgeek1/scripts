@@ -77,7 +77,7 @@ The installer does the following, in order:
    injected when the containers start and are never written to the compose file. The app encrypts every API key,
    token, PIN and saved session with that key.
 4. Copies the embedded source to `/opt/plex-listsync/src`. It builds the app and browser images, pulls the pinned
-   Kometa image (`kometateam/kometa:v2.5.4`), starts the containers and waits for the health checks.
+   Kometa image (`kometateam/kometa:v2.5.5`; 2.5.4 on 32-bit ARM, which 2.5.5 no longer supports), starts the containers and waits for the health checks.
 5. If **docker-dashboard** is on the host, writes a custom-app entry for it (see below).
 6. Installs itself as **`/usr/local/sbin/plex-listsync`**. From then on, run `sudo plex-listsync`.
 
@@ -880,7 +880,8 @@ When a disk the app uses (data folder, install folder, Docker's folder) has **10
 | `IMAGE_NAME` | `plex-listsync` | Local image name (tag = app version). The browser image is `<name>-browser` |
 | `BASE_IMAGE` | `python:3.13-slim-bookworm` | App base image (pin by tag or `@sha256:` digest) |
 | `BUILD_NETWORK` | `default` | `host` helps behind a local proxy |
-| `KOMETA_IMAGE` | `kometateam/kometa:v2.5.4` | Kometa image (pin by tag or digest) |
+| `KOMETA_IMAGE` | `kometateam/kometa:v2.5.5` | Kometa image (pin by tag or digest). 2.5.4 on 32-bit ARM |
+| `KOMETA_FOLLOW_DEFAULT` | `yes` | An install still on an earlier default pin (2.5.4) moves to this installer's pin. `no` keeps yours; a pin you chose that was never a default is never moved |
 | `KOMETA_MEM_LIMIT` | `2g` | Kometa memory limit (empty = none) |
 | `BROWSER_ENABLED` | `yes` | Run the browser container for streaming sign-ins |
 | `BROWSER_PROFILE` | `memory` | `memory`: nothing on disk, sessions put back from the app's encrypted copy. `disk`: profile kept in `DATA_DIR/browser` (unencrypted, like any browser profile; not backed up) |
