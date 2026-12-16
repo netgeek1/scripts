@@ -7,6 +7,20 @@ All notable changes, newest first. Two components are versioned separately:
 
 Versions follow `MAJOR.MINOR.PATCH`.
 
+## installer v1.25.0 / app v1.25.0 — 2026-12-16 — Plex Lists for later in Full lists, Plex Lists and as a source
+
+### App 1.25.0
+- **Full lists:** every Plex List for later is a full list of its own ("… (for later, person)"), read from Plex as
+  it is now, with the usual columns (in library, streaming on, on the watchlist, picked). Tools: **Move back to
+  watchlist**, **Take off the list** (new: off the list without going back on the watchlist; recorded, undoable),
+  Add to a title set, Add to watchlist.
+- **A list source:** "A Plex List for later". A Movies list takes its movies and a TV list its shows, read from Plex
+  on each run in the list's order, so a list for later can become a collection, playlist or Plex List like any other.
+  A list that uses it shares its full list (with the same tools).
+- **Plex Lists page:** a "Plex Lists for later" section with everyone's lists: titles (as last read), a link to Plex,
+  what was moved there and back, Full list, Forget.
+- 1 new test (216 in all); checked in a headless browser too.
+
 ## installer v1.24.1 / app v1.24.1 — 2026-12-16 — fix: only the first 15 titles of a Plex List were read
 
 ### App 1.24.1
