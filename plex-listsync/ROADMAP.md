@@ -101,7 +101,7 @@ watchlist holds only what you want next.
    with the Plex token, which your check (2026-12-10) showed works; your server can't make Lists.
 
 ### Watchlists (before turning any watchlist output on)
-1. **Request-loop guard.** Overseerr/Jellyseerr can auto-request everything on a user's Plex watchlist (a per-user
+1. ~~**Request-loop guard.**~~ Done in 1.24.0. Overseerr/Jellyseerr can auto-request everything on a user's Plex watchlist (a per-user
    permission). Then each title plex-listsync adds becomes a request and a download. Plan and the list editor should
    read that permission from Seerr for each watchlist person and warn. A run should also refuse more than N adds to
    an auto-requesting watchlist unless you confirm.
