@@ -7,6 +7,17 @@ All notable changes, newest first. Two components are versioned separately:
 
 Versions follow `MAJOR.MINOR.PATCH`.
 
+## installer v1.22.1 / app v1.22.1 — 2026-12-16 — fix: running one list emptied the other half of its Plex List
+
+### App 1.22.1
+- **Fixed: running or testing one list of a Movies + TV pair moved the other list's titles to "- Removed".**
+  Running only Shudder - TV moved Red Snow and Unholy Night (Shudder - Movies) to Removed as "left Shudder - TV",
+  and running Shudder - Movies did the same to the shows. The combined Plex List was built from only the lists in
+  that run. Now every enabled list that shares the Plex List is included, and a list that wasn't run keeps its last
+  good titles. Plan uses the same rule.
+- Your Shudder titles move back by themselves on the next run that includes Shudder (they're "back on the source").
+- 1 new test (208 in all); it fails on 1.22.0 exactly as your log did.
+
 ## installer v1.22.0 / app v1.22.0 — 2026-12-16 — Kometa 2.5.5, no more Kometa config warnings
 
 ### Installer 1.22.0
