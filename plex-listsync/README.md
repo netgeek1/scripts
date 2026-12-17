@@ -689,6 +689,17 @@ there; use it only if Plex stops accepting the token for Lists. **Check Plex Lis
 | **Forget pushed watchlist items** | Clears the memory of what was added to watchlists. The next run checks again; titles still on a watchlist aren't added twice |
 | **Forget Seerr requests** | Clears the memory of what was requested. The next run checks again; Seerr skips what it already has |
 
+**Alerts (running unattended)**
+
+| Field | Meaning |
+|---|---|
+| **Apprise URLs** | Where messages go: one or more [Apprise URLs](https://github.com/caronc/apprise/wiki), separated by commas or new lines, for example `ntfys://ntfy.sh/my-topic`, `discord://id/token`, `tgram://bottoken/chatid`, `mailtos://user:pass@example.com`. Stored encrypted, never shown again (the box shows dots) |
+| **Send a test message** | Sends one message to the URLs in the box (or the saved ones) and says whether Apprise delivered it |
+| **Send a message when** | A scheduled run had errors; a list read came back short (the last good titles were kept); titles were held back by the request-loop guard; a streaming sign-in stopped working; a scheduled backup failed; the daily summary. Manual runs never send alerts. The same problem is sent at most once a day |
+| **Daily summary at** | Time (the installer's `TIMEZONE`) for the summary: runs and failures in the last day, journal changes, failed sign-ins, the last backup, Plex List titles without a match, titles waiting in "To remove on the service" |
+| **Check the sign-ins at** | Each day every added streaming service is read once (queued; shown in Tasks). One that stopped working, or whose sign-in expires within 3 days, sends a message. It changes nothing |
+| **Last backup** | The result of the installer's daily backup (`BACKUP_SCHEDULE`) |
+
 ---
 
 ## 6. List sources reference
@@ -885,6 +896,7 @@ When a disk the app uses (data folder, install folder, Docker's folder) has **10
 | `DATA_DIR` | `/opt/plex-listsync/data` | `app/` (lists, connections, history, sessions), `kometa/` (Kometa config, cache, logs), `browser/` (disk profile only). Service account only |
 | `BACKUP_DIR` | `/var/backups/plex-listsync` | Where `--backup` writes |
 | `BACKUP_KEEP` | `10` | Backups to keep (oldest pruned) |
+| `BACKUP_SCHEDULE` | `03:17` | Daily automatic backup at HH:MM (host time), or `off`. Written to `/etc/cron.d/plex-listsync-backup` on `--apply`; uses `BACKUP_FORMAT` (portable needs `BACKUP_PASSPHRASE_FILE`) and `BACKUP_KEEP`. Needs cron on the host |
 | `BIND_ADDRESS` | `0.0.0.0` | Address the web UI is published on. `127.0.0.1` behind a reverse proxy |
 | `HOST_PORT` | `8087` | Web UI port (HTTP) |
 | `CONTAINER_NAME` | `plex-listsync` | App container name. Kometa and the browser get `-kometa` / `-browser` added |
@@ -950,10 +962,18 @@ When a disk the app uses (data folder, install folder, Docker's folder) has **10
 | `<DATA_DIR>/kometa/.plex-listsync/` | Runner state, heartbeat, last Kometa run log |
 | `<DATA_DIR>/browser/` | Browser profile, only with `BROWSER_PROFILE=disk` (never backed up) |
 | `/var/log/plex-listsync/installer-*.log` | Installer run logs (20 kept) |
+| `/etc/cron.d/plex-listsync-backup`, `/var/log/plex-listsync-backup.log` | Daily backup (`BACKUP_SCHEDULE`) and its log |
+| `<DATA_DIR>/app/backup-status.json` | Result of the last daily backup, shown under Alerts |
+| `<DATA_DIR>/app/notify-log.json` | When each alert was last sent (repeats are held for a day) |
 
 **Backups:** `sudo plex-listsync --backup --portable` writes a passphrase-encrypted `.plsbak` that restores on any
 host with `--restore FILE`. It includes the app key and the saved sessions. Without the app key, the stored API
 keys can't be decrypted, so keep the passphrase somewhere other than the backup.
+
+**Daily backups:** on by default at 03:17 (`BACKUP_SCHEDULE`). For portable daily backups, put the passphrase in a
+root-only file and point to it: `sudo plex-listsync --set BACKUP_FORMAT portable`, `--set BACKUP_PASSPHRASE_FILE
+/root/.pls-pass`, then `--apply`. Turn them off with `--set BACKUP_SCHEDULE off` and `--apply`. A failed backup
+shows under Kometa & schedule → Alerts and sends an alert.
 
 ## 11. Known limits and risks
 
