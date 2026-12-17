@@ -7,6 +7,20 @@ All notable changes, newest first. Two components are versioned separately:
 
 Versions follow `MAJOR.MINOR.PATCH`.
 
+## installer v1.26.0 / app v1.26.0 — 2026-12-16 — add to your Plex Lists without a Lists entry
+
+### App 1.26.0
+- **Add to a Plex List...** (a copy, not a move) on **Watchlists**, **Full lists** (any list) and **Plex Lists for
+  later**: the ticked titles go onto Watch later, any of the person's own Plex Lists, a new one, or a pasted link.
+  The watchlist keeps them. A title that only has a TMDb id is found in Plex's catalogue first. Recorded and
+  undoable; the list is offered as a list for later from then on.
+- **Add titles...** on a Plex List for later's full list: search TMDb and **Add** straight onto the list.
+- Move and Add share one dialog, so the list picker is the same everywhere.
+- **Fixed:** Move back and Take off on Full lists (1.25.0) showed an error after starting the job (they worked).
+  A page test now catches that pattern.
+- Roadmap: removing titles from the streaming services themselves is on the open-problems list.
+- 2 new tests (218 in all); checked in a headless browser too.
+
 ## installer v1.25.1 / app v1.25.1 — 2026-12-16 — fixes: Full lists HTTP 500; old images piled up
 
 ### Installer 1.25.1
