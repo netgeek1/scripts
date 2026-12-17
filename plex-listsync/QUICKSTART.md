@@ -109,3 +109,8 @@ sudo plex-listsync --backup --portable   # passphrase-encrypted .plsbak, restore
 The backup includes the app key and the saved streaming sessions (encrypted). It never includes the browser
 profile. Without the app key, the API keys stored in the app can't be decrypted. Keep the
 passphrase somewhere other than the backup.
+
+A host-format backup also runs every day at 03:17 (`BACKUP_SCHEDULE`; the last 10 are kept). To get a message when
+something goes wrong while you're not watching (a failed run, a streaming sign-in that stopped working, a failed
+backup) and a daily summary, paste an Apprise URL (for example `ntfys://ntfy.sh/your-topic`) into **Kometa &
+schedule → Alerts**, press **Send a test message**, then Save.
