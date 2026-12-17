@@ -7,6 +7,18 @@ All notable changes, newest first. Two components are versioned separately:
 
 Versions follow `MAJOR.MINOR.PATCH`.
 
+## installer v1.28.0 / app v1.28.0 — 2026-12-16 — paste many, check, then add; Add titles on Watchlists
+
+### App 1.28.0
+- **Watchlists → Add titles...**: the same dialog as a Plex List for later's: search TMDb or paste many, tick, and add
+  to the person's watchlist (or send the ticked ones to a Plex List or title set). Recorded and undoable.
+- **Add many at once** in all three places (a Plex List for later, a title set, a watchlist): pasted titles or IDs
+  are looked up and shown as ticked results with poster and year, in the pasted order. Untick any wrong match, then
+  add. (A title set's paste used to add straight away.)
+- New page test: every element the page's script looks up must exist in the page. It would have caught a renamed
+  element during this change before it shipped.
+- 2 new tests (221 in all); checked in a headless browser too.
+
 ## installer v1.27.0 / app v1.27.0 — 2026-12-16 — tick several search results; add them to a watchlist
 
 ### App 1.27.0
