@@ -51,12 +51,6 @@ Authors: netgeek1 & Claude (Anthropic)
 
 ### Open problems from the first real runs (checked against the 2026-12-12 full run)
 
-- **Remove titles from the streaming services themselves** (asked 2026-12-16): e.g. take a title off Netflix My
-  List from plex-listsync. Until now plex-listsync never changes anything on a streaming account (Netflix's terms
-  forbid automated access; the others are similar), and offers the manual **To remove on the service** list (Plex
-  Lists tab) with a search link per title instead. Options to weigh: (a) keep it manual but faster (open each
-  title's page on the service in the built-in browser, you click Remove); (b) automate it per service, only where
-  the service's terms allow it, with a confirmation per batch. Needs a decision per service before building.
 Still open:
 - ~~**Read each streaming page once per run.**~~ Done in 1.11.0: the Movies and TV lists of one service share one
   read per run.
@@ -218,7 +212,9 @@ server, and have their own visibility. A new output, next to collections, playli
 - Check JustWatch new/leaving and popularity against real data; FlixPatrol fallback; Netflix Top 10.
 
 ### Phase E: running unattended
-- Schedule on; docker-dashboard entry; backups (portable); regression tests built from Debug reports.
+- ~~Alerts (Apprise), daily sign-in check, daily summary, daily backups with their result in the app~~ (1.29.0).
+- ~~Schedule; docker-dashboard entry~~ (done earlier).
+- Still to do: regression tests built from Debug reports.
 
 ### Phase F: more streaming readers
 - Session readers for more services (Hulu, Peacock, Prime Video, Disney+, Apple TV+, ...); Younify checks.
