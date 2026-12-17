@@ -7,6 +7,22 @@ All notable changes, newest first. Two components are versioned separately:
 
 Versions follow `MAJOR.MINOR.PATCH`.
 
+## installer v1.25.1 / app v1.25.1 — 2026-12-16 — fixes: Full lists HTTP 500; old images piled up
+
+### Installer 1.25.1
+- **Fixed: old plex-listsync images weren't removed.** Each build tags its images with the version
+  (plex-listsync:1.24.1, plex-listsync-browser:1.24.1, about 1.7 GB a version), and the cleanup only removed untagged
+  ones, so they piled up (10 versions, 13 GB on your host). After each build, and from the cleanup menu (K → 1) and
+  `--prune-images`, every image this installer labelled is removed except the current version's and any image a
+  container still uses. Other projects' images are never touched. 1 new self-test (48).
+- Docker's build cache (about 15 GB reclaimable on your host) is shared by every project, so it's still your call:
+  K → 2 removes what's older than 7 days.
+
+### App 1.25.1
+- **Fixed: HTTP 500 on Full lists** once a Plex List for later existed (1.25.0): the check for "is this a streaming
+  My List" read the first list of every full list, and a list for later has none. It affected every full list, not
+  only Watch later. 1 new check in the tests (216).
+
 ## installer v1.25.0 / app v1.25.0 — 2026-12-16 — Plex Lists for later in Full lists, Plex Lists and as a source
 
 ### App 1.25.0
