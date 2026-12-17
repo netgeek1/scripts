@@ -50,6 +50,13 @@ Authors: netgeek1 & Claude (Anthropic)
    script (host names, user names, profile names, list ids, addresses, titles from your lists), as the last item.
 
 ### Open problems from the first real runs (checked against the 2026-12-12 full run)
+
+- **Remove titles from the streaming services themselves** (asked 2026-12-16): e.g. take a title off Netflix My
+  List from plex-listsync. Until now plex-listsync never changes anything on a streaming account (Netflix's terms
+  forbid automated access; the others are similar), and offers the manual **To remove on the service** list (Plex
+  Lists tab) with a search link per title instead. Options to weigh: (a) keep it manual but faster (open each
+  title's page on the service in the built-in browser, you click Remove); (b) automate it per service, only where
+  the service's terms allow it, with a confirmation per batch. Needs a decision per service before building.
 Still open:
 - ~~**Read each streaming page once per run.**~~ Done in 1.11.0: the Movies and TV lists of one service share one
   read per run.
