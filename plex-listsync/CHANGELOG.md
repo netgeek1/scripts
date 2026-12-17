@@ -7,6 +7,31 @@ All notable changes, newest first. Two components are versioned separately:
 
 Versions follow `MAJOR.MINOR.PATCH`.
 
+## installer v1.29.0 / app v1.29.0 — 2026-12-16 — running unattended: alerts, sign-in checks, daily summary, daily backups
+
+### App 1.29.0
+- **Alerts** (Kometa & schedule → Alerts): messages through Apprise (ntfy, Discord, Telegram, Pushover, Gotify,
+  email and many more) when a scheduled run has errors, a list read comes back short (last good titles kept), titles
+  are held back by the request-loop guard, a streaming sign-in stops working, or a scheduled backup fails. Each kind
+  can be turned off. The same problem isn't sent twice within 24 hours. Manual runs don't send alerts (you're
+  watching them). **Send a test message** tries the URLs in the box before you save them. The URLs are stored
+  encrypted and never sent back to the page.
+- **Daily sign-in check** (default 07:30): every added streaming service is read once (queued, shown in Tasks); one
+  that stopped working, or whose sign-in expires within 3 days, sends an alert.
+- **Daily summary** (default 08:00): runs and failures in the last day, journal changes, sign-ins that failed, the
+  last backup, Plex List titles without a match, and titles waiting in "To remove on the service".
+- **Last backup** is shown under Alerts, from the installer's daily backup.
+- Apprise 2.4.0 added to the image. 6 new tests (227 in all); Alerts checked in a headless browser.
+
+### Installer 1.29.0
+- **`BACKUP_SCHEDULE`** (default `03:17`, or `off`): a daily backup from `/etc/cron.d/plex-listsync-backup`, in
+  `BACKUP_FORMAT` (host, or portable with `BACKUP_PASSPHRASE_FILE`), pruned to `BACKUP_KEEP`. The result goes to
+  the app (Last backup, and an alert when one fails). `--apply` warns when portable has no passphrase file, or when
+  no cron daemon is installed. Uninstall removes the cron file.
+- New `--scheduled-backup` action (what cron runs). 2 new self-tests (50 in all).
+- Roadmap: "Remove titles from the streaming services themselves" dropped; the manual "To remove on the service"
+  list stays.
+
 ## installer v1.28.0 / app v1.28.0 — 2026-12-16 — paste many, check, then add; Add titles on Watchlists
 
 ### App 1.28.0
