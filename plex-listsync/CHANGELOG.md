@@ -7,6 +7,29 @@ All notable changes, newest first. Two components are versioned separately:
 
 Versions follow `MAJOR.MINOR.PATCH`.
 
+## installer v1.30.0 / app v1.30.0 — 2026-12-17 — alerts by syslog and by mail (SMTP)
+
+### App 1.30.0
+- **Syslog** (Kometa & schedule → Alerts): send alerts to a syslog server over UDP, TCP or TLS (certificate check
+  can be turned off), in RFC 5424 or RFC 3164 (BSD) format, with facility `user`, `daemon` or `local0`-`local7`.
+  One line per message, tag `plex-listsync`; severity `err` for failed runs, sign-ins and backups, `warning` for
+  short reads and held-back titles, `info` for the summary. TCP uses octet counting for RFC 5424 and newline framing
+  for RFC 3164.
+- **Mail (SMTP)**: STARTTLS, SSL/TLS or no encryption; with a login or without one (a relay that accepts mail from
+  your LAN). Several To addresses; From defaults to the login. The password is stored encrypted and never sent back
+  to the page.
+- Apprise, syslog and mail can be used together; a message goes to all of them. One failing doesn't stop the
+  others, and **Send a test message** shows each channel's result (for example "syslog: sent", "mail: bad login").
+- The test now uses the whole Alerts section as it is on the page, so it can be tried before saving.
+- Choosing a protocol or security setting moves the port to its standard one (514/6514, 25/587/465) unless you set
+  your own.
+- Settings checks: a channel that's on needs a server; mail needs a To address; addresses and ports are checked.
+- 6 new tests against real local listeners (UDP and TCP syslog, SMTP with and without a login, a wrong password, one
+  channel down); 233 in all. Checked in a headless browser.
+
+### Installer 1.30.0
+- Carries app 1.30.0. No new settings.
+
 ## installer v1.29.0 / app v1.29.0 — 2026-12-16 — running unattended: alerts, sign-in checks, daily summary, daily backups
 
 ### App 1.29.0
