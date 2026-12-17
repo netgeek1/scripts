@@ -213,6 +213,7 @@ server, and have their own visibility. A new output, next to collections, playli
 
 ### Phase E: running unattended
 - ~~Alerts (Apprise), daily sign-in check, daily summary, daily backups with their result in the app~~ (1.29.0).
+- ~~Alerts by syslog (UDP/TCP/TLS) and SMTP (with or without a login)~~ (1.30.0).
 - ~~Schedule; docker-dashboard entry~~ (done earlier).
 - Still to do: regression tests built from Debug reports.
 
