@@ -7,6 +7,16 @@ All notable changes, newest first. Two components are versioned separately:
 
 Versions follow `MAJOR.MINOR.PATCH`.
 
+## installer v1.27.0 / app v1.27.0 — 2026-12-16 — tick several search results; add them to a watchlist
+
+### App 1.27.0
+- **Multi-add in the searches** (a title set's **Edit titles...** and a Plex List for later's **Add titles...**):
+  tick several results (or Tick all) and add them in one go: to this set / this Plex List, **to a person's
+  watchlist** (pick the person), to another Plex List, or to a title set.
+- **Add to a person's watchlist** from a search: recorded and undoable; Added by shows "added in plex-listsync", and
+  a list run won't add them again.
+- 1 new test (219 in all); checked in a headless browser too.
+
 ## installer v1.26.0 / app v1.26.0 — 2026-12-16 — add to your Plex Lists without a Lists entry
 
 ### App 1.26.0
