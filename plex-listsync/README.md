@@ -859,7 +859,7 @@ When a disk the app uses (data folder, install folder, Docker's folder) has **10
 | `--plan` | Plan (dry run), list by list. Changes nothing |
 | `--disk` | Disk use report (as menu K, without cleanup) |
 | `--cleanup` | Disk use, then the cleanup choices (each asks first) |
-| `--prune-images` | Removes old plex-listsync images left by earlier updates (only this app's untagged images). Every build does this by itself from 1.10.0 |
+| `--prune-images` | Removes old plex-listsync images left by earlier updates: every image this app built except the current version's and any a container still uses (other projects' images are never touched). Every build does this by itself |
 | `--sync-plex-lists [--reread]` | Only the Plex Lists, from the titles saved by the last read (`--reread`: read the streaming services first). No Kometa, watchlists, Seerr or Radarr/Sonarr. Menu **L** |
 | `--journal` | What recent runs changed (Undo is in the web UI) |
 | `--diag [FILE]` | Diagnostics report with host and container facts added, keys and tokens removed. Default file: `/var/log/plex-listsync/diagnostics-<time>.txt` (root only) |
