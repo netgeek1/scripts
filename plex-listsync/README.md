@@ -491,7 +491,7 @@ actually want to watch.
 | **Take off watchlist** | Takes the ticked titles off the watchlist and forgets the picks. They stay in the full list. A backup is made first, more than 25 needs `REMOVE` typed, and it can be undone in Plan & changes |
 | **Fix** (on each row) | The title matched the wrong movie or show. Search TMDb (posters, years, Movie/TV, "on the service"), then **Use this**; or **Not a title: leave it out**. See *Manual matching* below |
 | **Add to a Plex List...** | Copies the ticked titles onto one of a person's Plex Lists (Watch later, any of their own, a new one, or a pasted link). Nothing else changes: titles stay where they are. A title that only has a TMDb id is found in Plex's catalogue first. Recorded and undoable. Also on **Watchlists** and in **Plex Lists for later** |
-| **Add titles...** (a Plex List for later) | Search TMDb and **Add** titles straight onto that Plex List, as its person |
+| **Add titles...** (a Plex List for later) | Search TMDb and **Add** titles straight onto that Plex List, as its person. Tick several results to add them at once, or send the ticked ones to **a person's watchlist**, another Plex List or a title set |
 | **Plex Lists for later** | Each one is a full list too, named "… (for later, person)", read from Plex as it is now. **Move back to watchlist** and **Take off the list** (not back on the watchlist) for the ticked titles; both recorded and undoable. If a list uses it as its source, that list's full list has these tools instead |
 | **Add titles...** / **Remove from the list** | Only for a list whose source is a title set: opens the title set's editor (search TMDb and add), or takes the ticked titles out of the set. The full list changes at once |
 | **Add to a title set...** | Copies the ticked titles into a title set (pick one or name a new one). Also on **Watchlists** and in **Plex Lists for later** |
@@ -505,7 +505,8 @@ titles (as last read), a link to Plex, what was moved there and back (from the c
 each with its TMDb ID, so nothing is guessed from a name. Make one in a list's source (**Hand-picked titles** →
 **New set...**) and fill it in **Edit titles...**: search TMDb (posters, years, Movie/TV, **Add**), or paste many at
 once (titles or IDs, the fixed-list format, each looked up for you). Each title has ↑ ↓ (its order in the collection)
-and × (remove). **Make the TV list** / **Make the Movies list** copies the list that uses the set, with the same
+and × (remove). Tick several search results to add them at once, or send the ticked ones to **a person's watchlist** or a
+Plex List. **Make the TV list** / **Make the Movies list** copies the list that uses the set, with the same
 outputs, for the other type (then Save). Changes to a set are saved at once, not with the Save button, and Full lists
 show them straight away; collections, Plex Lists and watchlists follow on the next run. A typed **Fixed list of
 titles or IDs** has **Convert to a title set...**: it looks the titles up once, makes the set, and switches every
