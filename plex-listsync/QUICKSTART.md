@@ -112,5 +112,6 @@ passphrase somewhere other than the backup.
 
 A host-format backup also runs every day at 03:17 (`BACKUP_SCHEDULE`; the last 10 are kept). To get a message when
 something goes wrong while you're not watching (a failed run, a streaming sign-in that stopped working, a failed
-backup) and a daily summary, paste an Apprise URL (for example `ntfys://ntfy.sh/your-topic`) into **Kometa &
-schedule → Alerts**, press **Send a test message**, then Save.
+backup) and a daily summary, go to **Kometa & schedule → Alerts** and set any of: an Apprise URL (for example
+`ntfys://ntfy.sh/your-topic`), your syslog server, or mail (SMTP, with or without a login). Press **Send a test
+message**, then Save.
