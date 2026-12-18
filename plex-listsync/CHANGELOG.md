@@ -7,6 +7,20 @@ All notable changes, newest first. Two components are versioned separately:
 
 Versions follow `MAJOR.MINOR.PATCH`.
 
+## installer v1.30.1 / app v1.30.1 — 2026-12-17 — mail alerts work with logins that aren't addresses (Scaleway)
+
+### App 1.30.1
+- **Fixed:** with From empty, mail was sent from the login. Some providers' logins aren't mail addresses (Scaleway
+  Transactional Email's is the Project ID), so the server refused the message. From now falls back to the login
+  only when the login is an address; otherwise the settings check asks for a From address.
+- **Clearer mail errors:** the test and alerts now say what the server refused and quote its reply, for example
+  "the server refused the From address (it must be one you're allowed to send from): 553 ..." or "the server refused
+  the login (check the user and password): 535 ...". TLS mismatches and timeouts name the likely cause.
+- README: settings for Scaleway Transactional Email. 1 new test (234 in all).
+
+### Installer 1.30.1
+- Carries app 1.30.1.
+
 ## installer v1.30.0 / app v1.30.0 — 2026-12-17 — alerts by syslog and by mail (SMTP)
 
 ### App 1.30.0
