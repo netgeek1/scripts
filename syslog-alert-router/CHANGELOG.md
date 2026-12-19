@@ -4,6 +4,16 @@ All notable changes to `syslog-alert-router.sh` are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [3.30.1] - 2026-12-19
+### Fixed
+- **Web GUI crash-looped (FATAL) when `bind` was an address it couldn't bind** — an
+  unresolvable hostname, an IP not present on the box, or a value with stray whitespace —
+  dying with `socket.gaierror: [Errno -2] Name or service not known` on every supervised
+  restart. `serve()` now normalizes the bind value (trims whitespace; blank/`*`/`any` =
+  all interfaces) and, if the bind still fails, **falls back to `0.0.0.0` and logs the
+  offending value** instead of exiting. A supervised service no longer dies over a bad
+  `bind`; fix the value in `webui.yaml` to silence the warning.
+
 ## [3.30.0] - 2026-12-19
 ### Added
 - **Low-disk-space guard (installer + web UI).** Both surfaces now check the data
