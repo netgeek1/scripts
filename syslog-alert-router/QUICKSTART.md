@@ -186,6 +186,11 @@ reconnects a few seconds after you apply it.
   dispatcher.
 - Push/webhook needs the `apprise` library — the installer pulls it in
   automatically when an apprise relay is configured.
+- Low on disk? At ≤10% free on any data filesystem you'll see a red LOW DISK banner in
+  the menu and the web GUI. **Maintenance → s) Disk cleanup** (or the web GUI's
+  **Tools → Disk space**) prunes old archived logs, trims old config backups, vacuums the
+  database, and prunes old Docker images. Docker builds also auto-prune their own old
+  images after each upgrade.
 - Test before you rely on it: a relay **group** has a **test** button (GUI) / `t) test
   group` (CLI) that fires the whole plan; the **Rule Test** page's **Live mode** (or
   `alert-dispatcher.py --fire RULE --message "…" [--to you@example.com]`) sends a real
