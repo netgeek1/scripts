@@ -31,7 +31,7 @@
 #   /etc/cron.d/alert-sweeper
 #
 set -euo pipefail
-VERSION="3.30.0"
+VERSION="3.30.1"
 
 ORIG_ARGV=("$@")
 SELF="$(readlink -f "$0" 2>/dev/null || echo "$0")"
@@ -983,7 +983,7 @@ try:
 except ImportError:  # surfaced with a clear message by callers
     yaml = None
 
-__version__ = "3.30.0"
+__version__ = "3.30.1"
 
 CONFIG_DIR = os.environ.get("ALERT_CONFIG_DIR", "/etc/alerts/config")
 TEMPLATE_DIR = os.environ.get("ALERT_TEMPLATE_DIR", "/etc/alerts/templates")
@@ -2754,7 +2754,7 @@ try:
 except ImportError:
     yaml = None
 
-__version__ = "3.30.0"
+__version__ = "3.30.1"
 
 CONFIG_DIR = os.environ.get("ALERT_CONFIG_DIR", "/etc/alerts/config")
 SECRETS_DIR = os.environ.get("ALERT_SECRETS_DIR", "/etc/alerts/secrets")
@@ -3979,16 +3979,41 @@ def _display_host(bind):
         return bind
 
 
+def _normalize_bind(b):
+    """Tidy the configured bind address. Blank / wildcard spellings mean
+    'all interfaces'. Whitespace is stripped (a stray space is a classic cause
+    of gaierror on bind)."""
+    b = (b or "").strip()
+    if b.lower() in ("", "*", "any", "all", "0.0.0.0/0"):
+        return "0.0.0.0"
+    return b
+
+
 def serve():
     if yaml is None:
         sys.exit("python3-yaml required")
     cfg = load_webui_cfg()
+    cfg["bind"] = _normalize_bind(cfg.get("bind"))
     Handler.cfg = cfg
     if cfg["auth"] == "basic" and not read_pass_hash():
         print("WARNING: auth=basic but no password set; refusing to start. "
               "Run: alert-webui.py --set-password", file=sys.stderr)
         sys.exit(2)
-    httpd = ThreadingHTTPServer((cfg["bind"], cfg["port"]), Handler)
+    # A bad 'bind' (an unresolvable hostname, an address not on this box, a
+    # stray space) must never crash-loop a supervised service: fall back to all
+    # interfaces and say why, rather than exiting non-zero over and over.
+    try:
+        httpd = ThreadingHTTPServer((cfg["bind"], cfg["port"]), Handler)
+    except OSError as e:
+        if cfg["bind"] != "0.0.0.0":
+            print("alert-webui: cannot bind to %r (%s); falling back to 0.0.0.0 "
+                  "(all interfaces). Fix 'bind' in webui.yaml to silence this."
+                  % (cfg["bind"], e), file=sys.stderr, flush=True)
+            cfg["bind"] = "0.0.0.0"
+            Handler.cfg = cfg
+            httpd = ThreadingHTTPServer((cfg["bind"], cfg["port"]), Handler)
+        else:
+            raise
     scheme = "http"
     if cfg["tls"]:
         ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
