@@ -413,7 +413,7 @@ Config lives in `/etc/alerts/config/webui.yaml`:
 | Key | Meaning |
 |---|---|
 | `enabled` | start the service on install and now |
-| `bind` / `port` | listen address (default `127.0.0.1:8750`; use `0.0.0.0` for LAN) |
+| `bind` / `port` | listen address (default `127.0.0.1:8750`; use `0.0.0.0` for LAN). When bound to `0.0.0.0`/`::`, `status` and the startup banners print a resolved host IP (the Docker host's IP in a host-network container) rather than `0.0.0.0`, noting the real bind. |
 | `auth` | `none` or `basic` (HTTP Basic; password hashed with PBKDF2 in a 0600 file) |
 | `tls` + `tls_cert`/`tls_key` | serve HTTPS (self-signed `/etc/alerts/tls` pair, or your wildcard cert) |
 
