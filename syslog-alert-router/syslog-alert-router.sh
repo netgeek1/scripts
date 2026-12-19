@@ -31,7 +31,7 @@
 #   /etc/cron.d/alert-sweeper
 #
 set -euo pipefail
-VERSION="3.29.0"
+VERSION="3.29.1"
 
 ORIG_ARGV=("$@")
 SELF="$(readlink -f "$0" 2>/dev/null || echo "$0")"
@@ -983,7 +983,7 @@ try:
 except ImportError:  # surfaced with a clear message by callers
     yaml = None
 
-__version__ = "3.29.0"
+__version__ = "3.29.1"
 
 CONFIG_DIR = os.environ.get("ALERT_CONFIG_DIR", "/etc/alerts/config")
 TEMPLATE_DIR = os.environ.get("ALERT_TEMPLATE_DIR", "/etc/alerts/templates")
@@ -2697,6 +2697,7 @@ import json
 import os
 import re
 import secrets
+import socket
 import ssl
 import subprocess
 import sys
@@ -2710,7 +2711,7 @@ try:
 except ImportError:
     yaml = None
 
-__version__ = "3.29.0"
+__version__ = "3.29.1"
 
 CONFIG_DIR = os.environ.get("ALERT_CONFIG_DIR", "/etc/alerts/config")
 SECRETS_DIR = os.environ.get("ALERT_SECRETS_DIR", "/etc/alerts/secrets")
@@ -3805,6 +3806,31 @@ class Handler(BaseHTTPRequestHandler):
         return self._json({"ok": True, "name": name})
 
 
+def _display_host(bind):
+    """A concrete, reachable address to print when bind is a wildcard.
+
+    The server still listens on every interface; this only makes the logged URL
+    clickable. In a host-network container it resolves to the host's own IP.
+    """
+    if bind and bind not in ("0.0.0.0", "*", "::", "::0", "[::]", "0.0.0.0/0"):
+        return bind
+    try:
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        try:
+            s.connect(("1.1.1.1", 80))   # no packets sent; picks the source IP
+            ip = s.getsockname()[0]
+        finally:
+            s.close()
+        if ip:
+            return ip
+    except Exception:
+        pass
+    try:
+        return socket.gethostbyname(socket.gethostname()) or bind
+    except Exception:
+        return bind
+
+
 def serve():
     if yaml is None:
         sys.exit("python3-yaml required")
@@ -3821,8 +3847,10 @@ def serve():
         ctx.load_cert_chain(cfg["tls_cert"], cfg["tls_key"])
         httpd.socket = ctx.wrap_socket(httpd.socket, server_side=True)
         scheme = "https"
-    print("alert-webui %s serving on %s://%s:%d (auth=%s, tls=%s)"
-          % (__version__, scheme, cfg["bind"], cfg["port"], cfg["auth"], cfg["tls"]),
+    disp = _display_host(cfg["bind"])
+    note = "" if disp == cfg["bind"] else " (bind %s)" % cfg["bind"]
+    print("alert-webui %s serving on %s://%s:%d%s (auth=%s, tls=%s)"
+          % (__version__, scheme, disp, cfg["port"], note, cfg["auth"], cfg["tls"]),
           flush=True)
     try:
         httpd.serve_forever()
@@ -5432,6 +5460,23 @@ print((d.get("webui") or {}).get(sys.argv[1],""))
 PY
 }
 
+# A human-usable address for the GUI URL. When bind is a wildcard (0.0.0.0 / ::),
+# the socket still listens on ALL interfaces -- this only picks a concrete IP to
+# print so the URL is clickable. In a host-network container this resolves to the
+# host's own IP. Falls back to the configured value if nothing can be resolved.
+_webui_display_host() {
+  local b; b="$(webui_get bind)"
+  case "$b" in
+    ""|0.0.0.0|"*"|::|"[::]"|::0|0.0.0.0/0)
+      local ip
+      ip="$(ip -4 route get 1.1.1.1 2>/dev/null | sed -n 's/.* src \([0-9.]*\).*/\1/p' | head -n1)"
+      [ -n "$ip" ] || ip="$(hostname -I 2>/dev/null | awk '{print $1}')"
+      [ -n "$ip" ] || ip="$b"
+      printf '%s' "$ip" ;;
+    *) printf '%s' "$b" ;;
+  esac
+}
+
 webui_put() {  # set one webui.yaml key (coerces true/false/int)
   python3 - "$1" "$2" <<PY
 import yaml,sys
@@ -5483,14 +5528,14 @@ webui_apply() {
   if in_container; then
     _container_supervisor_sync   # add + start alert-webui under supervisord now
     local sch2; [ "$(webui_get tls)" = "True" ] && sch2=https || sch2=http
-    info "Web GUI supervised; running at $sch2://$(webui_get bind):$(webui_get port)/"
+    info "Web GUI supervised; running at $sch2://$(_webui_display_host):$(webui_get port)/"
     return 0
   fi
   if command -v systemctl >/dev/null 2>&1; then
     systemctl enable alert-webui >/dev/null 2>&1 || true
     if systemctl restart alert-webui >/dev/null 2>&1; then
       local sch; [ "$(webui_get tls)" = "True" ] && sch=https || sch=http
-      info "Web GUI running at $sch://$(webui_get bind):$(webui_get port)/"
+      info "Web GUI running at $sch://$(_webui_display_host):$(webui_get port)/"
     else
       err "Web GUI failed to start; see: journalctl -xeu alert-webui"; return 1
     fi
@@ -6057,8 +6102,10 @@ cmd_status() {
     local we; we="$(webui_get enabled)"
     case "$we" in 1|true|True|yes|on)
       local wsch; [ "$(webui_get tls)" = "True" ] && wsch=https || wsch=http
-      printf '  web GUI    : enabled %s://%s:%s (auth=%s)\n' \
-        "$wsch" "$(webui_get bind)" "$(webui_get port)" "$(webui_get auth)";;
+      local whost wbind whint; whost="$(_webui_display_host)"; wbind="$(webui_get bind)"
+      [ "$whost" != "$wbind" ] && whint=" (bind $wbind)" || whint=""
+      printf '  web GUI    : enabled %s://%s:%s%s (auth=%s)\n' \
+        "$wsch" "$whost" "$(webui_get port)" "$whint" "$(webui_get auth)";;
       *) printf '  web GUI    : disabled\n';;
     esac
   fi
