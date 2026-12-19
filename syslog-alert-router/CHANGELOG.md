@@ -4,6 +4,23 @@ All notable changes to `syslog-alert-router.sh` are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [3.30.0] - 2026-12-19
+### Added
+- **Low-disk-space guard (installer + web UI).** Both surfaces now check the data
+  filesystems (archive, DB, logs, backups, config, `/`, deduped by device) and warn when
+  any is at or below 10% free (`DISK_WARN_PCT`/`ALERT_DISK_WARN_PCT` to tune). The
+  installer menu shows a red banner at the top; the web UI shows a red banner across the
+  top and a per-filesystem usage table under **Tools → Disk space**.
+- **Cleanup options.** A new **Maintenance → s) Disk cleanup** menu (and `menu cleanup`,
+  reachable in Docker via the container submenu's **k**) and matching web UI buttons:
+  prune archived logs older than N days, trim to the newest N config backups, vacuum the
+  alert database, and (CLI/host only) prune old Docker images. All destructive actions
+  confirm first and operate only within the app's own directories.
+- **Docker builds prune their own superseded images.** After a successful
+  `docker install|upgrade` build, images of the `syslog-alert-router` repo other than the
+  just-built version and `:latest` are removed (plus dangling layers), so repeated
+  upgrades no longer pile up old images. Other repositories are never touched.
+
 ## [3.29.1] - 2026-12-19
 ### Changed
 - **Web GUI URL now shows a reachable host IP instead of `0.0.0.0`.** When the GUI binds a
