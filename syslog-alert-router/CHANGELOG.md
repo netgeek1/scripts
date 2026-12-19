@@ -4,6 +4,16 @@ All notable changes to `syslog-alert-router.sh` are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [3.29.1] - 2026-12-19
+### Changed
+- **Web GUI URL now shows a reachable host IP instead of `0.0.0.0`.** When the GUI binds a
+  wildcard (`0.0.0.0`/`::`) — the normal "reachable from the LAN" setting — `status` and the
+  startup banners printed `http://0.0.0.0:8750`, which isn't clickable. They now resolve and
+  show the host's own IP (e.g. `http://192.168.0.x:8750`) and note the actual bind, e.g.
+  `(bind 0.0.0.0)`. The socket still listens on every interface — only the displayed URL
+  changed. In a host-network container the resolved address is the Docker host's IP. A
+  concrete bind address is shown unchanged.
+
 ## [3.29.0] - 2026-12-04
 ### Added
 - **Test a relay group.** Relay groups now have a **test** button (web GUI Relays tab)
