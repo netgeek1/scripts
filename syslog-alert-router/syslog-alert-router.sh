@@ -31,7 +31,7 @@
 #   /etc/cron.d/alert-sweeper
 #
 set -euo pipefail
-VERSION="3.29.1"
+VERSION="3.30.0"
 
 ORIG_ARGV=("$@")
 SELF="$(readlink -f "$0" 2>/dev/null || echo "$0")"
@@ -983,7 +983,7 @@ try:
 except ImportError:  # surfaced with a clear message by callers
     yaml = None
 
-__version__ = "3.29.1"
+__version__ = "3.30.0"
 
 CONFIG_DIR = os.environ.get("ALERT_CONFIG_DIR", "/etc/alerts/config")
 TEMPLATE_DIR = os.environ.get("ALERT_TEMPLATE_DIR", "/etc/alerts/templates")
@@ -1133,6 +1133,49 @@ def resolve_recipients(spec, groups):
                 seen.add(e)
                 out.append(e)
     return out
+
+
+ARCHIVE_ROOT_DEFAULT = os.environ.get("ALERT_ARCHIVE_DIR", "/logs")
+LOG_DIR = os.environ.get("ALERT_LOG_DIR", "/var/log/alerts")
+BACKUP_DIR = os.environ.get("ALERT_BACKUP_DIR", "/var/backups/alerts")
+
+
+def disk_status(paths=None, warn_pct=10):
+    """Usage of the app's data filesystems, deduped by device.
+
+    Returns {"warn_pct", "low", "worst", "filesystems":[...]} where each entry is
+    {"path","total","used","free","pct_free","pct_used"} with sizes in bytes.
+    "low" is true when any watched filesystem has <= warn_pct percent free.
+    """
+    if paths is None:
+        arch = ARCHIVE_ROOT_DEFAULT
+        try:
+            arch = (load_config()[0].get("archive_root") or arch)
+        except Exception:
+            pass
+        paths = [arch, os.path.dirname(DB_PATH) or "/", LOG_DIR,
+                 BACKUP_DIR, CONFIG_DIR, "/"]
+    seen, fslist = set(), []
+    for p in paths:
+        try:
+            st = os.statvfs(p)
+            devid = os.stat(p).st_dev
+        except OSError:
+            continue
+        if devid in seen:
+            continue
+        seen.add(devid)
+        total = st.f_blocks * st.f_frsize
+        if total <= 0:
+            continue
+        free = st.f_bavail * st.f_frsize
+        pct_free = round(free * 100.0 / total, 1)
+        fslist.append({"path": p, "total": total, "used": total - free,
+                       "free": free, "pct_free": pct_free,
+                       "pct_used": round(100.0 - pct_free, 1)})
+    worst = min(fslist, key=lambda f: f["pct_free"]) if fslist else None
+    return {"warn_pct": warn_pct, "low": bool(worst and worst["pct_free"] <= warn_pct),
+            "worst": worst, "filesystems": fslist}
 
 
 def db_connect(path=DB_PATH):
@@ -2711,7 +2754,7 @@ try:
 except ImportError:
     yaml = None
 
-__version__ = "3.29.1"
+__version__ = "3.30.0"
 
 CONFIG_DIR = os.environ.get("ALERT_CONFIG_DIR", "/etc/alerts/config")
 SECRETS_DIR = os.environ.get("ALERT_SECRETS_DIR", "/etc/alerts/secrets")
@@ -3455,6 +3498,106 @@ def act_ruletest(d):
 _BACKUP_NAME = re.compile(r"^[A-Za-z0-9._-]+\.tar\.gz(\.enc)?$")
 
 
+DB_DIR = os.environ.get("ALERT_DB_DIR", "/var/lib/alerts")
+DISK_WARN_PCT = int(os.environ.get("ALERT_DISK_WARN_PCT", "10"))
+
+
+def disk_status(warn_pct=DISK_WARN_PCT):
+    """Usage of the app's data filesystems (deduped by device). Sizes in bytes.
+    low == any watched filesystem at or below warn_pct percent free."""
+    paths = [archive_root(), DB_DIR, LOG_DIR, BACKUP_DIR, CONFIG_DIR, "/"]
+    seen, fslist = set(), []
+    for p in paths:
+        try:
+            st = os.statvfs(p)
+            devid = os.stat(p).st_dev
+        except OSError:
+            continue
+        if devid in seen:
+            continue
+        seen.add(devid)
+        total = st.f_blocks * st.f_frsize
+        if total <= 0:
+            continue
+        free = st.f_bavail * st.f_frsize
+        pct_free = round(free * 100.0 / total, 1)
+        fslist.append({"path": p, "total": total, "used": total - free, "free": free,
+                       "pct_free": pct_free, "pct_used": round(100.0 - pct_free, 1)})
+    worst = min(fslist, key=lambda f: f["pct_free"]) if fslist else None
+    return {"warn_pct": warn_pct, "low": bool(worst and worst["pct_free"] <= warn_pct),
+            "worst": worst, "filesystems": fslist}
+
+
+def _prune_dir_by_age(root, days):
+    """Delete files older than `days` under root, then drop emptied subdirs."""
+    import time as _t
+    cut = _t.time() - int(days) * 86400
+    removed, freed = 0, 0
+    for dp, _dns, fns in os.walk(root):
+        for fn in fns:
+            fp = os.path.join(dp, fn)
+            try:
+                stt = os.stat(fp)
+                if stt.st_mtime < cut:
+                    os.remove(fp); removed += 1; freed += stt.st_size
+            except OSError:
+                pass
+    for dp, _dns, _fns in os.walk(root, topdown=False):
+        if os.path.realpath(dp) != os.path.realpath(root):
+            try:
+                os.rmdir(dp)
+            except OSError:
+                pass
+    return removed, freed
+
+
+def act_disk_cleanup(d):
+    """Reclaim space. what: archive (prune by age) | backups (keep newest N) |
+    vacuum (compact the alert DB via the main script)."""
+    what = d.get("what")
+    if what == "archive":
+        try:
+            days = max(1, int(d.get("days") or 30))
+        except (TypeError, ValueError):
+            return {"ok": False, "err": "days must be a number"}
+        root = archive_root()
+        if not os.path.isdir(root):
+            return {"ok": False, "err": "no archive directory at %s" % root}
+        removed, freed = _prune_dir_by_age(root, days)
+        return {"ok": True, "removed": removed, "freed": freed,
+                "msg": "removed %d file(s) older than %d day(s)" % (removed, days)}
+    if what == "backups":
+        try:
+            keep = max(0, int(d.get("keep") or 5))
+        except (TypeError, ValueError):
+            return {"ok": False, "err": "keep must be a number"}
+        bks = list_backups()  # newest first
+        victims = bks[keep:]
+        removed = 0
+        for b in victims:
+            p = _backup_path(b["name"])
+            if p:
+                try:
+                    os.remove(p); removed += 1
+                except OSError:
+                    pass
+        return {"ok": True, "removed": removed,
+                "msg": "removed %d old backup(s), kept %d" % (removed, min(keep, len(bks)))}
+    if what == "vacuum":
+        import sqlite3
+        db = os.path.join(DB_DIR, "alerts.db")
+        if not os.path.isfile(db):
+            return {"ok": False, "err": "no database at %s" % db}
+        try:
+            c = sqlite3.connect(db, timeout=15)
+            c.execute("VACUUM")
+            c.close()
+        except Exception as e:
+            return {"ok": False, "err": str(e)}
+        return {"ok": True, "msg": "database vacuumed"}
+    return {"ok": False, "err": "unknown cleanup action"}
+
+
 def list_backups():
     out = []
     try:
@@ -3624,7 +3767,7 @@ API_POST = {
     "relay/group-set": act_relay_group_set, "relay/group-del": act_relay_group_del,
     "relay/password": act_relay_password, "ruletest": act_ruletest,
     "action": act_main, "test": act_test, "mailtest": act_mailtest,
-    "rule/fire": act_rule_fire,
+    "rule/fire": act_rule_fire, "disk/cleanup": act_disk_cleanup,
     "cert/self-signed": act_cert_selfsigned, "cert/import": act_cert_import,
     "cert/acme": act_cert_acme, "cert/mode": act_cert_mode,
     "cert/fetch": act_cert_fetch, "cert/fetch-key": act_cert_fetch_key,
@@ -3686,6 +3829,11 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/api/config":
             return self._json(read_config())
+        if path == "/api/disk":
+            try:
+                return self._json(disk_status())
+            except Exception as e:
+                return self._json({"ok": False, "err": str(e)}, 500)
         if path == "/api/status":
             st = run([MAINSCRIPT, "status"], timeout=30) if os.path.exists(MAINSCRIPT) \
                 else {"out": "(main script not installed yet)", "err": ""}
@@ -3927,6 +4075,7 @@ display:none;max-width:90%;box-shadow:0 4px 16px rgba(0,0,0,.3)}
 <header><h1>syslog-alert-router</h1><span class="v" id="ver"></span>
 <span style="flex:1"></span><button class="sec" onclick="loadAll()">Refresh</button></header>
 <nav id="nav"></nav>
+<div id="diskbanner" style="display:none"></div>
 <main>
  <section id="s-status" class="on"><h2>Status</h2>
    <div class="card"><pre id="status">loading...</pre></div>
@@ -4041,6 +4190,18 @@ display:none;max-width:90%;box-shadow:0 4px 16px rgba(0,0,0,.3)}
    </div>
    <div id="rt-results"></div></section>
  <section id="s-tools"><h2>Tools</h2>
+   <div class="card"><b>Disk space</b>
+     <div id="disk-usage" class="mut" style="font-size:12px;margin:6px 0">loading…</div>
+     <div class="row">
+       <div><label>Prune archived logs older than (days)</label>
+         <div style="display:flex;gap:6px"><input id="dc-days" value="30" style="max-width:90px">
+         <button class="sec" onclick="diskCleanup('archive')">Prune</button></div></div>
+       <div><label>Keep newest config backups</label>
+         <div style="display:flex;gap:6px"><input id="dc-keep" value="5" style="max-width:90px">
+         <button class="sec" onclick="diskCleanup('backups')">Trim</button></div></div>
+     </div>
+     <button class="sec" style="margin-top:6px" onclick="diskCleanup('vacuum')">Vacuum alert database</button>
+   </div>
    <div class="card"><b>Dry-run a rule</b>
      <div class="row"><div><label>Host</label><input id="t-host" value="test-host"></div>
      <div><label>Program</label><input id="t-prog" value="test"></div></div>
@@ -4163,7 +4324,32 @@ async function loadAll(){
  $("#status").textContent=st.status||"";$("#recent").textContent=(st.recent||[]).join("\n")||"(none)";
  CFG=await api("config");
  try{const t=await api('templates');TEMPLATES=(t&&t.templates)||[];TPLVARS=(t&&t.vars)||[];}catch(e){TEMPLATES=[];}
- renderRules();renderGroups();renderRelays();renderRelayGroups();renderArchive();renderRuleForm();renderRelayForm();renderToolsRelays();renderBackups();renderTemplates();}
+ renderRules();renderGroups();renderRelays();renderRelayGroups();renderArchive();renderRuleForm();renderRelayForm();renderToolsRelays();renderBackups();renderTemplates();loadDisk();}
+function fmtBytes(n){if(n==null)return'?';const u=['B','KB','MB','GB','TB'];let i=0,v=n;while(v>=1024&&i<u.length-1){v/=1024;i++;}return v.toFixed(v<10&&i>0?1:0)+u[i];}
+async function loadDisk(){let d;try{d=await api('disk');}catch(e){return;}
+ const bn=gE('diskbanner');
+ if(bn){if(d.low&&d.worst){const w=d.worst;
+    bn.style.display='block';bn.style.cssText='display:block;background:#c0392b;color:#fff;padding:8px 14px;font-size:13px';
+    bn.innerHTML='⚠ <b>Low disk space:</b> '+w.pct_free+'% free ('+fmtBytes(w.free)+' of '+fmtBytes(w.total)+') on <b>'+esc(w.path)+'</b>. '
+      +'Use <b>Tools → Disk space</b> to reclaim space.';}
+   else{bn.style.display='none';bn.innerHTML='';}}
+ const el=gE('disk-usage');if(el){const fs=(d.filesystems)||[];
+   el.innerHTML=fs.length?('<table><tr><th>Path</th><th>Used</th><th>Free</th><th>Size</th></tr>'
+     +fs.map(f=>{const warn=f.pct_free<=d.warn_pct;return '<tr><td>'+esc(f.path)+'</td>'
+       +'<td'+(warn?' style="color:#c0392b;font-weight:600"':'')+'>'+f.pct_used+'%</td>'
+       +'<td>'+fmtBytes(f.free)+'</td><td>'+fmtBytes(f.total)+'</td></tr>';}).join('')+'</table>')
+     :'(disk info unavailable)';}}
+async function diskCleanup(what){let body={what:what},msg;
+ if(what==='archive'){const days=gV('dc-days')||'30';body.days=days;
+   msg='Delete archived log files older than '+days+' day(s)? This cannot be undone.';}
+ else if(what==='backups'){const keep=gV('dc-keep')||'5';body.keep=keep;
+   msg='Delete all but the newest '+keep+' config backup(s)?';}
+ else if(what==='vacuum'){msg='Vacuum (compact) the alert database now?';}
+ if(!confirm(msg))return;
+ toast('working…',true);
+ const r=await act('disk/cleanup',body);
+ if(r&&r.ok!==false){toast(r.msg||'done',true);loadDisk();if(what==='backups')renderBackups();}
+ else toast('cleanup failed: '+((r&&r.err)||'error'),false);}
 async function renderBackups(){const el=gE('backups');if(!el)return;
  let r;try{r=await api('backups');}catch(e){el.textContent="(backup list unavailable)";return;}
  const b=(r&&r.backups)||[];
@@ -6443,6 +6629,24 @@ docker_wait_ready() {
   echo; warn "not fully up after 2 min -- check: $0 docker status / $0 docker logs"; return 1
 }
 
+# After a build, drop superseded images of our own repo so they don't pile up:
+# remove dangling layers, then every $DOCKER_IMAGE:<tag> except the tag we keep
+# (the just-built $VERSION) and :latest. Never touches other repos' images.
+_docker_prune_images() {
+  command -v docker >/dev/null 2>&1 || return 0
+  local keep="${1:-$VERSION}" ref id removed=0
+  docker image prune -f >/dev/null 2>&1 || true
+  while read -r ref id; do
+    [ -n "$ref" ] || continue
+    case "$ref" in
+      "$DOCKER_IMAGE:$keep"|"$DOCKER_IMAGE:latest") continue;;
+    esac
+    if docker rmi "$ref" >/dev/null 2>&1; then removed=$((removed + 1)); fi
+  done < <(docker images --format '{{.Repository}}:{{.Tag}} {{.ID}}' "$DOCKER_IMAGE" 2>/dev/null)
+  [ "$removed" -gt 0 ] && info "Pruned $removed superseded $DOCKER_IMAGE image(s)."
+  return 0
+}
+
 cmd_docker() {
   in_container && die "you're inside the container already; 'docker' is a host-side command."
   local sub="${1:-}"; [ $# -gt 0 ] && shift || true
@@ -6452,6 +6656,7 @@ cmd_docker() {
       docker_write_context
       info "Building + starting (docker compose up -d --build; first build needs internet)"
       _compose up -d --build || die "docker compose up failed"
+      _docker_prune_images "$VERSION"   # drop images from previous builds
       docker_wait_ready || true
       echo; _docker_running && docker exec "$DOCKER_CTR" syslog-alert-router status 2>/dev/null || true
       cat <<EOF
@@ -6537,7 +6742,7 @@ _menu_docker() {
   printf '  %sOperate (inside the container)%s\n' "$B" "$NC"
   echo "   7) Regenerate+reload    8) Validate   9) Test email   t) Dry-run a rule   z) Run sweep now"
   printf '  %sData (inside the container)%s\n' "$B" "$NC"
-  echo "   b) Backup   r) Restore   g) App logs (dispatcher)   0) back"
+  echo "   b) Backup   r) Restore   g) App logs (dispatcher)   k) Disk cleanup   0) back"
   printf '  choose> '; read -r c
   case "$c" in
     i|I) cmd_docker upgrade;;        s|S) cmd_docker start;;  p|P) cmd_docker stop;;
@@ -6549,10 +6754,126 @@ _menu_docker() {
     7) cmd_docker regen;;            8) cmd_docker check;;
     9) cmd_docker menu mailtest;;    t|T) cmd_docker menu dryrun;;  z|Z) cmd_docker sweep;;
     b|B) cmd_docker menu backup;;    r|R) cmd_docker menu restore;;
-    g|G) cmd_docker applogs;;
+    g|G) cmd_docker applogs;;        k|K) cmd_docker menu cleanup;;
     0|q|Q) return 10;;               # leave this menu (quit when it is the primary menu)
     *) :;;
   esac
+  return 0
+}
+
+# ---------------------------------------------------------------------------
+# Disk-space guard: warn when a data filesystem has <= DISK_WARN_PCT free, with
+# cleanup options. Shown in the installer menu and (via the API) the web UI.
+# ---------------------------------------------------------------------------
+DISK_WARN_PCT="${DISK_WARN_PCT:-10}"
+
+_disk_paths() {   # the data filesystems worth watching (that exist)
+  local p
+  for p in "$ARCHIVE_DIR" "$DBDIR" "$LOGDIR" "$BACKUP_DIR" "$CFGDIR" /; do
+    [ -e "$p" ] && printf '%s\n' "$p"
+  done
+}
+
+# Fullest watched filesystem as: "USEDPCT AVAIL SIZE MOUNT" (human sizes).
+_disk_worst() {
+  { local p
+    while read -r p; do
+      df -P -h -- "$p" 2>/dev/null | awk 'NR==2{u=$5; gsub("%","",u); print u, $4, $2, $6}'
+    done < <(_disk_paths)
+  } | sort -k1,1 -rn | head -n1
+}
+
+# Return 0 (true) when any watched filesystem is at/below the free-space floor.
+disk_low() {
+  local line used; line="$(_disk_worst)"; [ -n "$line" ] || return 1
+  used="${line%% *}"; case "$used" in ''|*[!0-9]*) return 1;; esac
+  [ "$((100 - used))" -le "$DISK_WARN_PCT" ]
+}
+
+disk_banner() {   # red one-liner at the top of the menu when space is low
+  disk_low || return 0
+  local line used rest avail size mnt free
+  line="$(_disk_worst)"; used="${line%% *}"; rest="${line#* }"
+  avail="${rest%% *}"; rest="${rest#* }"; size="${rest%% *}"; mnt="${rest#* }"
+  free=$((100 - used))
+  [ -t 1 ] && printf '\033[1;31m'
+  printf '  !! LOW DISK: %s%% free (%s of %s) on %s -- use Maintenance > s) Disk cleanup' \
+    "$free" "$avail" "$size" "$mnt"
+  [ -t 1 ] && printf '\033[0m'
+  printf '\n'
+}
+
+_disk_report() {   # per-filesystem usage table for the cleanup screen
+  local p seen=""
+  while read -r p; do
+    local dev; dev="$(df -P -- "$p" 2>/dev/null | awk 'NR==2{print $1}')"
+    case " $seen " in *" $dev "*) continue;; esac; seen="$seen $dev"
+    df -P -h -- "$p" 2>/dev/null | awk -v P="$p" \
+      'NR==2{printf "  %-20s %4s used  %5s free of %-5s (%s)\n", P, $5, $4, $2, $6}'
+  done < <(_disk_paths)
+}
+
+_cleanup_archive() {
+  local root days n a
+  root="$(_settings_get archive_root 2>/dev/null)"; root="${root:-$ARCHIVE_DIR}"; root="${root%/}"
+  [ -d "$root" ] || { echo "no archive directory ($root)"; return 0; }
+  printf 'delete archived logs older than how many days? [30]> '; read -r days
+  [ -n "$days" ] || days=30
+  case "$days" in *[!0-9]*) echo "not a number -- cancelled"; return 0;; esac
+  n="$(find "$root" -type f -mtime +"$days" 2>/dev/null | wc -l | tr -d ' ')"
+  echo "$n file(s) older than $days day(s) under $root"
+  [ "${n:-0}" -gt 0 ] || return 0
+  printf 'delete them? [y/N]> '; read -r a
+  case "$a" in
+    y|Y) find "$root" -type f -mtime +"$days" -delete 2>/dev/null || true
+         find "$root" -mindepth 1 -type d -empty -delete 2>/dev/null || true
+         echo "done";;
+    *) echo "skipped";;
+  esac
+}
+
+_cleanup_backups() {
+  local keep old a
+  [ -d "$BACKUP_DIR" ] || { echo "no backup directory ($BACKUP_DIR)"; return 0; }
+  printf 'keep how many newest config backups? [5]> '; read -r keep
+  [ -n "$keep" ] || keep=5
+  case "$keep" in *[!0-9]*) echo "not a number -- cancelled"; return 0;; esac
+  old="$(ls -1t "$BACKUP_DIR"/alerts-config-*.tar.gz 2>/dev/null | tail -n +"$((keep + 1))")"
+  [ -n "$old" ] || { echo "nothing to remove (<= $keep backups present)"; return 0; }
+  echo "would remove:"; echo "$old" | sed 's/^/    /'
+  printf 'delete the above? [y/N]> '; read -r a
+  case "$a" in y|Y) printf '%s\n' "$old" | xargs -r rm -f; echo "done";; *) echo "skipped";; esac
+}
+
+_cleanup_vacuum() {
+  local db="$DBDIR/alerts.db"
+  [ -f "$db" ] || { echo "no database at $db"; return 0; }
+  echo "vacuuming $db ..."
+  python3 - "$db" <<'PY' || echo "vacuum failed"
+import sqlite3, sys
+c = sqlite3.connect(sys.argv[1]); c.execute("VACUUM"); c.close(); print("ok")
+PY
+}
+
+_menu_cleanup() {
+  while true; do
+    echo; echo "---------------- Disk Cleanup -----------------"
+    _disk_report
+    echo "-----------------------------------------------"
+    echo "  1) Prune old archived logs      2) Trim old config backups"
+    echo "  3) Vacuum the alert database    4) Prune old Docker images"
+    echo "  q) back"
+    printf 'choose> '; read -r cc
+    case "$cc" in
+      1) _cleanup_archive || true;;
+      2) _cleanup_backups || true;;
+      3) _cleanup_vacuum || true;;
+      4) if command -v docker >/dev/null 2>&1; then _docker_prune_images || true
+         else echo "docker not installed on this host"; fi;;
+      q|Q|"") break;;
+      *) echo "unknown option";;
+    esac
+  done
   return 0
 }
 
@@ -6568,6 +6889,7 @@ cmd_menu() {
     archive)          _menu_archive; return 0;;
     backup)           _menu_backup; return 0;;
     restore)          _menu_restore; return 0;;
+    cleanup)          _menu_cleanup; return 0;;
     dryrun)           _menu_dryrun; return 0;;
     mailtest)         _menu_mailtest; return 0;;
     docker)           _menu_docker; return 0;;
@@ -6582,6 +6904,7 @@ cmd_menu() {
     echo
     printf '%s==== syslog-alert-router v%s ====%s\n' "$B" "$VERSION" "$NC"
     cmd_status
+    disk_banner
     if ! in_container && _docker_has_ctr; then
       # Containerized: Docker is primary; bare-metal install actions don't apply.
       printf '\n  %sThis host runs the appliance in Docker -- managing the container.%s\n' "$B" "$NC"
@@ -6599,7 +6922,7 @@ cmd_menu() {
     printf '  %sDocker%s\n' "$B" "$NC"
     printf '   d) Run in Docker (build + manage an all-in-one container)\n'
     printf '  %sMaintenance%s\n' "$B" "$NC"
-    printf '   b) Back up config   r) Restore config   u) Uninstall...   0) Quit\n\n'
+    printf '   b) Back up config   r) Restore config   s) Disk cleanup   u) Uninstall...   0) Quit\n\n'
     printf '  Choice: '; read -r c || break
     case "$c" in
       0|q|Q|"") echo "Bye."; break;;
@@ -6624,6 +6947,7 @@ _menu_dispatch() {
     10|t|T) cmd_sweep || true; _pause;;
     b|B) _menu_backup || true; _pause;;
     r|R) _menu_restore || true; _pause;;
+    s|S) _menu_cleanup || true;;
     d|D) _menu_docker || true; _pause;;
     c|C) _menu_cert || true; _pause;;
     w|W) cmd_webui config || true; _pause;;
