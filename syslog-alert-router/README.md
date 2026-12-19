@@ -68,10 +68,15 @@ Running the script with no arguments prints current status, then this menu:
   Docker
    d) Run in Docker (build + manage an all-in-one container)
   Maintenance
-   b) Back up config   r) Restore config   u) Uninstall...   0) Quit
+   b) Back up config   r) Restore config   s) Disk cleanup   u) Uninstall...   0) Quit
 
   Choice:
 ```
+
+When any data filesystem (archive, database, logs, backups, config, or `/`) drops to
+**10% free or less**, a red **LOW DISK** banner appears at the top of the menu (and across
+the top of the web GUI). Threshold is tunable via `DISK_WARN_PCT` (installer) /
+`ALERT_DISK_WARN_PCT` (web UI).
 
 The menu is grouped (Setup / Operate / **Docker** / Maintenance). Every action runs
 contained, so a blank entry at any prompt cancels back to the menu rather than
@@ -106,6 +111,7 @@ the Docker menu reaches them in the container (`docker menu cert`), and
 | **r) Restore config** | Restores config from a chosen backup tarball: validates it, snapshots the current config, swaps atomically, and regenerates. |
 | **c) Certificates (TLS)** | Manage the TLS certificate shared by the **6514 syslog listener and the web GUI HTTPS**. Shows the current cert (subject/SAN/issuer/expiry/key-match) and offers four modes: regenerate **self-signed** (with custom CN + SAN list), **import** your own cert/key/chain files, **pull** a cert/key from a local path or a remote host (`scp`, optionally on a cron schedule), or issue/renew via **ACME** (`acme.sh` DNS-01). Reloads syslog-ng and the web GUI after any change. See Certificate management. |
 | **w) Web GUI (configure/enable)** | Configure and enable the browser GUI: bind/port, auth (none/basic), TLS, password; starts the `alert-webui.service` systemd unit. See the Web GUI section. |
+| **s) Disk cleanup** | Reclaim space: prune archived logs older than N days, trim to the newest N config backups, vacuum (compact) the alert database, and prune superseded Docker images. Each action confirms first and touches only the app's own directories. Also at `menu cleanup`, and in the web GUI under **Tools → Disk space**. |
 | **u) Uninstall** | Removes all traces: code, web GUI service, cron, syslog-ng fragment + managed config (restores your pre-install `syslog-ng.conf`), reverts Postfix, and deletes config/secrets/DB/logs. The received-log archive and OS packages are kept unless you opt in (`--purge-archive` / `--purge-packages` / `--all`). Interactive prompts, or `-y` to run unattended. |
 | **0) / q) Quit** | Exit the menu. |
 
@@ -551,6 +557,9 @@ sudo ./syslog-alert-router.sh docker webui
 Management verbs: `docker upgrade` (rebuild to the current version), `docker start` /
 `stop` / `restart`, `docker logs` (follow), `docker shell`, `docker status`, and
 `docker uninstall`. The interactive menu's **d) Run in Docker** opens the same actions.
+After each successful build, superseded `syslog-alert-router` images (every tag but the
+new version and `:latest`, plus dangling layers) are pruned automatically so repeated
+upgrades don't accumulate old images; other repositories are never touched.
 
 Because it uses `network_mode: host`, `docker ps` shows an **empty PORTS column** — that's
 normal for host networking (the container shares the host's network stack, so there are no
