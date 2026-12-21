@@ -1,25 +1,40 @@
 # keep-to-wallabag Quickstart
 
-**Author:** netgeek1 & Claude (Anthropic) | **Version:** 1.0.0
+**Author:** netgeek1 & Claude (Anthropic) | **Version:** 1.0.1
 
-1. **Install** on any Docker host (Ubuntu/Debian):
-   ```bash
-   chmod +x keep-to-wallabag-installer.sh
-   sudo ./keep-to-wallabag-installer.sh --install
+On Windows use `py keep-to-wallabag.py`; on Linux `python3 keep-to-wallabag.py`.
+
+1. **Create an API client** in wallabag: Developer > Create a new client. Copy the client ID and secret.
+
+2. **Write the config** and fill in URL, client ID, secret and username (leave the password blank to be prompted):
    ```
-   Note the web UI address (port 8093) and the login it shows.
+   py keep-to-wallabag.py init-config
+   ```
 
-2. **Create an API client** in wallabag: **Developer > Create a new client**. Copy the client ID and secret.
+3. **Scan the export** (no changes made). Point it at the Takeout zip file(s) or the extracted folder:
+   ```
+   py keep-to-wallabag.py scan takeout-20261220T000000Z-001.zip
+   ```
+   Check the counts and `keep-to-wallabag-data\links.csv`.
 
-3. **Open the web UI > Settings:** wallabag URL, client ID, client secret, username, password. **Save**, then **Test connection**.
+4. **Test with 20 links**, then look at them in wallabag:
+   ```
+   py keep-to-wallabag.py import takeout-*.zip --limit 20
+   ```
 
-4. **Dashboard:** drop your Google Takeout zip(s) on **Add links**. It reports how many notes and links it found.
+5. **Import the rest** (resumes; already-imported links are skipped):
+   ```
+   py keep-to-wallabag.py import takeout-*.zip
+   ```
 
-5. **Start import.** wallabag's server tries each page first, then the built-in browser retries the failures. Watch the tiles and the Activity log, or the **Browser** tab.
+6. **Fix the failures.** Turn on "Retrieve content from the browser" in Wallabagger's settings, open `keep-to-wallabag-data\fixup.html`, and re-save each page with the extension (Wayback link for dead pages).
 
-6. **Needs you:** for each page, press **Work on it**, sign in or finish the check in the Browser view, then press **Save this page**.
-   Signed in to a site? On the Dashboard, press **Send "Needs you" back to the browser pass**, then **Browser pass**.
+7. **Clear the failure tags:**
+   ```
+   py keep-to-wallabag.py check --failed-only
+   ```
+   Repeat steps 6 and 7 until nothing useful is left.
 
-7. **Download your notes without links** (Dashboard: *Notes without links (Markdown zip)*) and the problem list if you want it (*Problem links (CSV)*).
+   Upgraded from 1.0.0? Run step 7 once first: pages flagged only for a 403 that actually saved fine are cleared.
 
-Later: `sudo keep-to-wallabag` opens the installer menu (status, logs, backup, disk cleanup, uninstall).
+Notes without links are in `keep-to-wallabag-data\text-notes\` as Markdown.
