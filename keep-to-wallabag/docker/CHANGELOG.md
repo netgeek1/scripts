@@ -3,6 +3,14 @@
 All notable changes to keepnotes (installer + app) are documented here.
 Author: netgeek1 & Claude (Anthropic). Format follows Keep a Changelog; versions follow Semantic Versioning.
 
+## [1.0.1] - 2026-12-21
+
+### Fixed
+- The app image failed to build: pywebpush 2.5.0 needs cryptography 47 or newer, but cryptography was pinned to 46.0.3 (pip: "ResolutionImpossible"). `app/requirements.txt` now pins the complete resolved set (direct and transitive, cryptography 51.0.1), checked on CPython 3.13 for amd64 and arm64.
+
+### Added
+- Installer self-test: fails if any app requirement is not pinned to an exact version.
+
 ## [1.0.0] - 2026-12-21
 
 First release. keepnotes replaces the keep-to-wallabag tool: instead of sending Keep's links to wallabag, it is a self-hosted Keep with saved copies of the linked pages built in.
