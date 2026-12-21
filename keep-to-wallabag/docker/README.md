@@ -1,7 +1,7 @@
 # keepnotes
 
 **Author:** netgeek1 & Claude (Anthropic)
-**Version:** installer 1.0.0, app 1.0.0
+**Version:** installer 1.0.1, app 1.0.1
 **License:** MIT
 
 A self-hosted **Google Keep**: notes and checklists, colours, labels, pin, archive and trash, images, reminders, and sharing between users. It looks and works like Keep in the browser and installs as an app on desktop and phone.
