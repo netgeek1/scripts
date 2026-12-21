@@ -1,6 +1,6 @@
 # keepnotes Quickstart
 
-**Author:** netgeek1 & Claude (Anthropic) | **Version:** 1.0.0
+**Author:** netgeek1 & Claude (Anthropic) | **Version:** 1.0.1
 
 1. **Install** on any Docker host (Ubuntu/Debian):
    ```bash
