@@ -1,18 +1,27 @@
 # Changelog
 
-All notable changes to keep-to-wallabag (Docker edition: installer + app) are documented here.
+All notable changes to keep-to-wallabag are documented here.
 Author: netgeek1 & Claude (Anthropic). Format follows Keep a Changelog; versions follow Semantic Versioning.
 
-## [1.0.0] - 2026-12-21
+## [1.0.1] - 2026-12-21
+
+### Fixed
+- Pages that saved correctly were reported as failed with "HTTP 403". Some sites answer with an error status and still send the complete page, which wallabag saves fine. The content now decides (wallabag's "can't retrieve" text, or too little text); an error status alone no longer fails an entry. Run `check --failed-only` once to clear entries flagged by 1.0.0.
 
 ### Added
-- `keep-to-wallabag-installer.sh`: self-contained menu installer (app source embedded) on the standard pattern: wizard, encrypted vault, non-root service account, hardened compose, backups (host and portable), docker-dashboard entry, self-test, standalone build. Host-agnostic.
-- App container (Flask): web UI with Dashboard, Links, Needs you, Browser and Settings. Upload Google Takeout zips (several at once) or paste URLs.
-- Takeout parser: Keep link previews and URLs in text, checklists and titles. Tracking parameters stripped, deduped across notes and uploads, labels merged. Pinned becomes starred, archived becomes read, trashed is skipped. Notes without links are kept and download as a Markdown zip.
-- Import pipeline with three modes (server then browser, browser only, server only). Saved entries are checked by HTTP status, wallabag's "can't retrieve" text and minimum text length. `keep-import-failed` tag added on failure and removed once fixed. Existing wallabag entries are left alone.
-- Browser container: Chromium (not headless) on Xvfb with noVNC (proxied behind the web UI login) and a persistent profile. The app drives it over DevTools: load, wait for self-clearing check pages, scroll for lazy content, send the rendered HTML to wallabag (PATCH on the existing entry). Sign-in pages and CAPTCHAs are flagged, never worked around.
-- Internet Archive fallback for 404/410 pages and dead hosts.
-- Needs you workflow: open a page in the visible work tab, sign in or finish the check yourself, then Save this page. The entry for the original Keep URL is updated.
-- Recheck pass that re-reads entries from wallabag and fixes statuses and tags.
-- Low-disk-space banner at 10% free or less, in the installer menu and the web UI, with cleanup options (uploaded zips, rotated logs, temporary files, database compaction; images and build cache from the installer). Superseded images are removed after every build.
-- CSV export of all links or problem links; diagnostics report with secrets removed.
+- `--strict-status` for `import` and `check`: count an HTTP error status as failed even when the content looks complete (the 1.0.0 rule).
+
+## [1.0.0] - 2026-12-20
+
+### Added
+- Parse Google Takeout Keep exports from zip files or folders (multiple Takeout zips supported).
+- Extract links from Keep link previews and from note text, checklist items and titles; strip tracking parameters; dedupe across notes.
+- Map Keep labels to tags, pinned to starred, archived to read; skip trashed notes unless `--include-trashed`.
+- `import` through the wallabag v2 API with OAuth password grant, token refresh, retries, exists check, rate limiting, `--limit` and `--dry-run`.
+- Resumable state file with automatic backups (last 5 kept).
+- Failed-fetch detection (HTTP status, wallabag placeholder text, minimum text length) with a `keep-import-failed` tag.
+- `check` command that re-reads entries and adds or removes the failure tag.
+- `fixup.html` fix-up page (Wayback links, entry links, tick boxes, "Open next unticked") and `failed.csv`.
+- Export of notes without links to Markdown files.
+- Low-disk-space banner at 10% free or less, with cleanup options for the tool's own files.
+- Config from CLI options, environment variables, an ini file, or prompts.
