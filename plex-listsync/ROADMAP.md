@@ -32,7 +32,7 @@ Authors: netgeek1 & Claude (Anthropic)
    watched titles off a watchlist on each run (per person). 1.18.0: Mark watched is Plex's own online Mark as
    Watched, for any profile as that person, plus the server when the title is in your libraries; the run cleanup
    uses each person's own server watch state. 1.21.0: shows still getting new seasons come back (watchlist and
-   Plex List) when a new episode airs anywhere. Streaming history and Trakt as watched sources stay in item 4 below.
+   Plex List) when a new episode airs anywhere. Streaming history and Trakt as watched sources: done in 1.31.0 (item 4 below).
    Was: watched shows newly appeared on the watchlist marked
    "by hand" in Added by, though you didn't add them: find what added them. Also **Mark watched** from the
    Watchlists page (marks the title watched on your server).
@@ -110,7 +110,8 @@ watchlist holds only what you want next.
    plex-listsync itself added (it keeps a record of them), never ones a person added by hand. Today nothing is ever
    removed, so watchlists fill up with stale titles.
 3. ~~**Cap fix.**~~ Done in 1.2.3: one total per run; 0 = no limit.
-4. **Remove watched titles from watchlists.** On each run, check every title on each person's Plex watchlist and
+4. ~~**Remove watched titles from watchlists.**~~ Plex in 1.17.0/1.18.0; Trakt history and Netflix viewing activity in
+   1.31.0 (other services' own history readers come with Phase F). On each run, check every title on each person's Plex watchlist and
    take it off once that person has watched it. This covers titles added by hand, not only ones plex-listsync added.
    - **Where "watched" comes from** (any one is enough):
      - Plex: the person's own watched mark on your server. Home users are read as themselves.
