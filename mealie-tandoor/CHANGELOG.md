@@ -3,6 +3,27 @@
 All notable changes to mealie-tandoor-installer are documented here.
 Author: netgeek1 & Claude (Anthropic). Format follows Keep a Changelog; versions follow Semantic Versioning.
 
+## [1.4.1] - 2026-12-22
+
+### Fixed
+- Importer: a bullet now always starts a new line, also when it is stuck to the text in front of it ("diced• 2 eggs"). Such ingredients were cut at the commas instead. The same goes for step numbers ("soggy.2. Dice") and headings.
+- Importer: an opening such as "330 calories. 50g protein." is no longer used as the recipe name; the name is left empty for you to fill in.
+- Importer: servings in the ingredients heading, such as "Ingredients (1 bowl)", are read.
+- Importer: Tandoor used the first word of an ingredient as its unit ("2 celery stick" became the unit "celery" and the food "stick") and kept remarks in the food name ("apple, diced").
+
+### Added
+- Importer: "Done in 5 minutes" fills in the preparation time when no other time is given.
+
+## [1.4.0] - 2026-12-22
+
+### Changed
+- Importer: with several links, every recipe is shown for review before it is saved. Complete recipes are no longer saved by themselves. On the page each one opens in the form (save, skip or stop); in a terminal it is printed (save, edit, skip or stop).
+- `--import` without a terminal now needs `--yes`, which saves complete recipes without review.
+- `--import - < links.txt` in a terminal asks for each recipe instead of saving them all.
+- Importer: the time you spend on a review counts towards the pause between two links.
+- Importer: in a list, tags can be filled in, also from the hashtags.
+- In a terminal, recipes you skipped are counted separately and no longer offered again at the end.
+
 ## [1.3.0] - 2026-12-22
 
 ### Added
