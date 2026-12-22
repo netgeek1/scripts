@@ -1,10 +1,10 @@
 # Mealie + Tandoor installer
 
 **Author:** netgeek1 & Claude (Anthropic)
-**Version:** 1.0.0
+**Version:** 1.1.0
 **License:** MIT (this script)
 
-One self-contained menu script that installs and manages two self-hosted recipe managers on any Docker host (Ubuntu or Debian, amd64 or arm64). Install either one or both.
+One self-contained menu script that installs and manages two self-hosted recipe managers on any Docker host (Ubuntu or Debian, amd64 or arm64). Install either one or both. It includes a page that imports recipes from Instagram into them.
 
 | App | Good at | Needs | Upstream license |
 |---|---|---|---|
@@ -29,7 +29,9 @@ sudo ./mealie-tandoor-installer.sh                     # menu, then 1
 sudo ./mealie-tandoor-installer.sh --install --yes     # unattended, all defaults
 ```
 
-Default ports are 9925 (Mealie) and 9926 (Tandoor). If one is taken, the wizard says by what and suggests the next free one. Afterwards the script is available as `sudo mealie-tandoor`.
+**Upgrading from 1.0.0:** run the new script with `--apply`. It adds the importer and leaves your apps and data as they are.
+
+Default ports are 9925 (Mealie), 9926 (Tandoor) and 9927 (recipe importer). If one is taken, the wizard says by what and suggests the next free one. Afterwards the script is available as `sudo mealie-tandoor`.
 
 ## Accounts
 
@@ -60,7 +62,7 @@ Tandoor answers only at names it knows and shows "Bad Request (400)" at any othe
 
 HTTPS comes from a small Caddy container, which is only started when it is used. If your own reverse proxy is on another host, put its address in `TRUSTED_PROXIES`.
 
-**docker-dashboard:** when it is installed on the same host, the script writes an entry for each app. Run `sudo docker-dashboard --apply` to activate them.
+**docker-dashboard:** when it is installed on the same host, the script writes an entry for each app and for the importer. Run `sudo docker-dashboard --apply` to activate them.
 
 **Hosts without IPv6:** Tandoor's web server does not start there by itself. The script detects this and removes the one line that causes it.
 
@@ -78,10 +80,31 @@ One mail server serves both apps, for invitations and password resets: menu 2 > 
 
 ## Extra app options
 
-Anything else the apps support, such as single sign-on, LDAP or AI, goes in `/etc/mealie-tandoor/mealie.env` or `tandoor.env` (menu 2 > 7, or `--extra APP`). These files are readable by root only and are included in backups. What the script sets itself wins over them.
+Anything else the apps support through environment variables, such as single sign-on or LDAP, goes in `/etc/mealie-tandoor/mealie.env` or `tandoor.env` (menu 2 > 7, or `--extra APP`). These files are readable by root only and are included in backups. What the script sets itself wins over them.
 
 - [Mealie options](https://docs.mealie.io/documentation/getting-started/installation/backend-config/)
 - [Tandoor options](https://docs.tandoor.dev/system/configuration/)
+
+## Importing from Instagram
+
+Instagram shows a recipe only as a caption, not as recipe data, so Mealie and Tandoor cannot split it into ingredients and steps by themselves. The **recipe importer** does that, without AI. It is a small page at `http://<host>:9927`:
+
+1. Sign in with your Mealie or Tandoor account. If both accept the same login, both are connected; otherwise add the other one at the top of the page.
+2. Paste an Instagram link, a caption, or both, and choose **Read recipe**.
+3. Check the result. Correct anything beside the original caption, and add a photo if there is none.
+4. Choose Mealie, Tandoor or both, and save.
+
+- **In a terminal:** menu I, or `sudo mealie-tandoor --import LINK`. It opens the recipe in your text editor before saving. `--import -` reads a caption from stdin, and `--to mealie` saves to one app only.
+- **When the link does not work:** Instagram sometimes answers only signed-in visitors. The importer then tries again through Mealie, if you are signed in there. If that fails too, copy the caption from the post and paste it below the link.
+- **Messy captions:** what cannot be sorted is shown under "Not used", so you can move the lines yourself. Nothing is saved without ingredients and steps.
+- **Headings:** a line that ends with a colon, such as `Crust:`, becomes a section heading in both apps.
+- **From an Android phone:** with HTTPS your browser trusts, install the page as an app and use Share > Importer in Instagram.
+- **Other sites:** a pasted caption or recipe text from anywhere works. Links only work for Instagram.
+- **Limits:** accounts that sign in only through single sign-on, or with two-factor sign-in in Tandoor, cannot be used here. You stay signed in for up to 14 days, until the app ends the session or the importer restarts.
+
+The importer stores no passwords and no recipes, and contacts only Instagram, Mealie and Tandoor. To turn it off: `--set IMPORTER_ENABLED no`, then `--apply`.
+
+**With AI instead:** Mealie has Create > Import with AI, after you add a provider in its group settings (not in `mealie.env`). Tandoor has Import > AI, after you add an AI provider in its settings.
 
 ## Updates
 
@@ -110,21 +133,22 @@ sudo mealie-tandoor --restore FILE
 
 ## Disk space
 
-When a filesystem in use has 10% or less free (`DISK_WARN_PCT` changes that), the menu shows a red banner and Tandoor shows a bar at the top of every page. An hourly job updates the one in Tandoor, and it never replaces a space message you wrote yourself. Mealie has no place for such a notice.
+When a filesystem in use has 10% or less free (`DISK_WARN_PCT` changes that), the menu shows a red banner and Tandoor shows a bar at the top of every page. The importer page shows it as well. An hourly job updates both, and it never replaces a space message you wrote yourself in Tandoor. Mealie has no place for such a notice.
 
 Downloads stop below 4 GB. Menu K, or `--cleanup`, shows what uses the space and offers cleanup choices. Images replaced by an update are removed automatically, only ones this script brought in, and never one that carries a tag of yours.
 
 ## Commands
 
-`--install` `--apply` `--refresh` `--start` `--stop` `--restart` `--status` `--addresses` `--logs WHAT [N]` `--check-updates` `--update [APP [VER]]` `--db-upgrade IMAGE` `--show-config` `--set KEY VALUE` `--extra APP` `--password` `--smtp-password` `--backup` `--restore FILE` `--cert-refresh` `--disk` `--disk-notice` `--cleanup` `--prune-images` `--dashboard` `--rekey` `--uninstall [--purge]` `--self-test`
+`--install` `--apply` `--refresh` `--start` `--stop` `--restart` `--status` `--addresses` `--logs WHAT [N]` `--import [LINK|-]` `--check-updates` `--update [APP [VER]]` `--db-upgrade IMAGE` `--show-config` `--set KEY VALUE` `--extra APP` `--password` `--smtp-password` `--backup` `--restore FILE` `--cert-refresh` `--disk` `--disk-notice` `--cleanup` `--prune-images` `--dashboard` `--rekey` `--uninstall [--purge]` `--self-test`
 
-Options: `--dry-run` `--yes` `--portable` `--passphrase-file` `--confirm KEYWORD`. Full text: `--help`.
+Options: `--dry-run` `--yes` `--to APP` `--portable` `--passphrase-file` `--confirm KEYWORD`. Full text: `--help`.
 
 ## Files
 
 | Path | Content |
 |---|---|
 | `/opt/mealie-tandoor/docker-compose.yml`, `Caddyfile` | Generated; change settings through the script |
+| `/opt/mealie-tandoor/importer/` | The importer page, written by the script |
 | `/opt/mealie-tandoor/data/mealie/files`, `/mealie/db` | Mealie's files (with its SQLite database), and its PostgreSQL if used |
 | `/opt/mealie-tandoor/data/tandoor/media`, `/tandoor/db` | Tandoor's images and files, and its PostgreSQL |
 | `/etc/mealie-tandoor/mealie-tandoor.conf` | Settings |
@@ -139,6 +163,8 @@ Options: `--dry-run` `--yes` `--portable` `--passphrase-file` `--confirm KEYWORD
 1. Automatic updates on a schedule, with the same rollback.
 2. Alerts (Apprise) when a backup, update or certificate pickup fails.
 3. Menu wizard for single sign-on in both apps (possible now through the extra options files).
-4. A disk-space warning people see in Mealie as well.
+4. A disk-space warning people see inside Mealie (the importer page and Tandoor have one).
 5. Local build from the GitHub source as an alternative to the published images.
 6. Checksum or digest pinning for the downloaded images.
+7. Importer: links from TikTok, YouTube and Facebook.
+8. Importer: optional AI for captions it cannot sort.
