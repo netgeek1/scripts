@@ -1,0 +1,2891 @@
+#!/usr/bin/env bash
+# =============================================================================
+#  mealie-tandoor-installer.sh
+#  Installer and lifecycle manager for two self-hosted recipe managers (Docker):
+#    Mealie   recipes, meal plans, shopping lists   https://github.com/mealie-recipes/mealie
+#    Tandoor  recipes, meal plans, shopping lists   https://github.com/TandoorRecipes/recipes
+#  Install either one or both. Runs on any Docker host.
+#
+#  Version   : SCRIPT_VERSION below is the authoritative version string
+#  Changelog : CHANGELOG.md (per-version history)
+#  Docs      : README.md, QUICKSTART.md
+#  Author    : netgeek1 & Claude (Anthropic)
+#
+#  Usage     : sudo ./mealie-tandoor-installer.sh              interactive menu
+#              sudo ./mealie-tandoor-installer.sh --install    full install / reconfigure
+#              sudo ./mealie-tandoor-installer.sh --help       all CLI flags
+#
+#  Requires  : bash 4.4+, Ubuntu or Debian (amd64/arm64), root (re-execs via sudo)
+#              Docker and other prerequisites are installed when missing.
+#  License   : MIT (this script). Mealie is AGPL-3.0, Tandoor is AGPL-3.0 with extra terms; neither is
+#              bundled here, both are downloaded from their own projects.
+# =============================================================================
+set -Eeuo pipefail
+umask 022
+
+readonly SCRIPT_VERSION="1.0.0"
+readonly SCRIPT_NAME="mealie-tandoor-installer"
+SCRIPT_PATH="$(readlink -f "${BASH_SOURCE[0]}")"
+readonly SCRIPT_PATH
+
+# -----------------------------------------------------------------------------
+# PATHS (overridable via environment for testing; normal use leaves these alone)
+# -----------------------------------------------------------------------------
+MT_CONF_DIR="${MT_CONF_DIR:-/etc/mealie-tandoor}"
+MT_STATE_DIR="${MT_STATE_DIR:-/var/lib/mealie-tandoor-installer}"
+MT_LOG_DIR="${MT_LOG_DIR:-/var/log/mealie-tandoor}"
+MT_INSTALL_BIN="${MT_INSTALL_BIN:-/usr/local/sbin/mealie-tandoor}"
+MT_LOCK_FILE="${MT_LOCK_FILE:-/run/mealie-tandoor-installer.lock}"
+CRON_FILE="${CRON_FILE:-/etc/cron.d/mealie-tandoor}"
+DD_CONF_FILE="${DD_CONF_FILE:-/etc/docker-dashboard/dashboard.conf}"
+GITHUB_BASE="${GITHUB_BASE:-https://github.com}"
+IPV6_PROC="${IPV6_PROC:-/proc/net/if_inet6}"
+
+CONF_FILE="$MT_CONF_DIR/mealie-tandoor.conf"
+SECRETS_FILE="$MT_CONF_DIR/secrets.enc"
+KEY_FILE="$MT_CONF_DIR/.secrets.key"
+LOG_KEEP=20
+
+readonly PROJECT_NAME="mealie-tandoor"
+readonly LABEL="com.netgeek1.mealie-tandoor.installer"
+readonly MEALIE_REPO="mealie-recipes/mealie"
+readonly TANDOOR_REPO="TandoorRecipes/recipes"
+# Container-side ports: the apps' own, and the ones the bundled HTTPS proxy listens on
+declare -rA APP_PORT=( [mealie]=9000 [tandoor]=8080 )
+declare -rA GATE_PORT=( [mealie]=9001 [tandoor]=9002 )
+declare -rA APP_TITLE=( [mealie]="Mealie" [tandoor]="Tandoor" )
+declare -rA APP_HEALTH=( [mealie]="/api/app/about" [tandoor]="/accounts/login/" )
+readonly ALL_APPS="mealie tandoor"
+
+# -----------------------------------------------------------------------------
+# CONFIG MODEL (host/container settings -> $CONF_FILE)
+# -----------------------------------------------------------------------------
+CONF_KEYS=( INSTALL_DIR DATA_DIR BACKUP_DIR BACKUP_KEEP BACKUP_FORMAT BACKUP_PASSPHRASE_FILE BACKUP_SCHEDULE
+            BIND_ADDRESS HOST_IP TIMEZONE
+            ADMIN_SETUP ADMIN_USER ADMIN_EMAIL
+            MEALIE_ENABLED MEALIE_IMAGE MEALIE_VERSION MEALIE_PORT MEALIE_URL MEALIE_CONTAINER MEALIE_MEM_LIMIT
+            MEALIE_DB MEALIE_SIGNUP
+            TANDOOR_ENABLED TANDOOR_IMAGE TANDOOR_VERSION TANDOOR_PORT TANDOOR_URL TANDOOR_HOSTS TANDOOR_CONTAINER
+            TANDOOR_MEM_LIMIT TANDOOR_WORKERS TANDOOR_SIGNUP
+            POSTGRES_IMAGE POSTGRES_MEM_LIMIT
+            SMTP_HOST SMTP_PORT SMTP_SECURITY SMTP_USER SMTP_FROM
+            TLS_MODE TLS_CERT_FILE TLS_KEY_FILE TRUSTED_PROXIES PROXY_IMAGE PROXY_CONTAINER
+            SERVICE_USER SERVICE_UID SERVICE_GID RESTART_POLICY LOG_MAX_SIZE LOG_MAX_FILE SECRETS_BACKEND
+            DASHBOARD_LINK MEALIE_SUBDOMAIN TANDOOR_SUBDOMAIN )
+declare -A CFG=()
+declare -A CONF_HELP=(
+    [INSTALL_DIR]="Compose file and proxy config location"
+    [DATA_DIR]="Persistent data: <DATA_DIR>/mealie, /tandoor, /proxy"
+    [BACKUP_DIR]="Where backups are written"
+    [BACKUP_KEEP]="Backup archives to keep (oldest pruned)"
+    [BACKUP_FORMAT]="host (restores on this host) | portable (passphrase-encrypted, restores on any host)"
+    [BACKUP_PASSPHRASE_FILE]="Root-only file with the portable-backup passphrase, for unattended backups (empty = ask)"
+    [BACKUP_SCHEDULE]="Daily backup time HH:MM, or off (each app pauses while it is copied)"
+    [BIND_ADDRESS]="Host address to publish on (0.0.0.0 = all, or one IP; 127.0.0.1 behind a proxy on this host)"
+    [HOST_IP]="This host's address on your network, used in links and by Tandoor's address check (empty = detect it)"
+    [TIMEZONE]="Container timezone"
+    [ADMIN_SETUP]="yes | no: create the first admin account in each app (no = do it yourself in the browser)"
+    [ADMIN_USER]="Name of that first admin account"
+    [ADMIN_EMAIL]="Email address of that first admin account"
+    [MEALIE_ENABLED]="yes | no: run Mealie"
+    [MEALIE_IMAGE]="Image name"
+    [MEALIE_VERSION]="Release such as 3.33.0, or latest / nightly"
+    [MEALIE_PORT]="Host port for Mealie"
+    [MEALIE_URL]="Main address you open Mealie at (empty = this host's IP and port); used in invitation and email links"
+    [MEALIE_CONTAINER]="Container name (its database, if any, gets -db added)"
+    [MEALIE_MEM_LIMIT]="Memory limit, e.g. 1g (empty = none)"
+    [MEALIE_DB]="sqlite (fine for a household) | postgres (many users, fuzzy search, or data on network storage)"
+    [MEALIE_SIGNUP]="yes | no: let anyone who can open Mealie create an account"
+    [TANDOOR_ENABLED]="yes | no: run Tandoor"
+    [TANDOOR_IMAGE]="Image name"
+    [TANDOOR_VERSION]="Release such as 2.7.11, or latest / beta"
+    [TANDOOR_PORT]="Host port for Tandoor"
+    [TANDOOR_URL]="Main address you open Tandoor at (empty = this host's IP and port)"
+    [TANDOOR_HOSTS]="More names Tandoor may be opened at, comma separated (its own IPs and TANDOOR_URL are always accepted)"
+    [TANDOOR_CONTAINER]="Container name (its database gets -db added)"
+    [TANDOOR_MEM_LIMIT]="Memory limit, e.g. 2g (empty = none)"
+    [TANDOOR_WORKERS]="Web server processes; each takes about 200 MB"
+    [TANDOOR_SIGNUP]="yes | no: let anyone who can open Tandoor create an account"
+    [POSTGRES_IMAGE]="PostgreSQL image, not an -alpine one. Move to a new major version with --db-upgrade IMAGE"
+    [POSTGRES_MEM_LIMIT]="Memory limit per database, e.g. 512m (empty = none)"
+    [SMTP_HOST]="Mail server for invitations and password resets, both apps (empty = no mail)"
+    [SMTP_PORT]="Mail server port"
+    [SMTP_SECURITY]="starttls | ssl | none"
+    [SMTP_USER]="Mail server login (empty = none; the password is kept in the vault)"
+    [SMTP_FROM]="Sender address"
+    [TLS_MODE]="off | files (your certificate) | internal (own CA, browsers warn until you trust it)"
+    [TLS_CERT_FILE]="TLS_MODE=files: certificate with chain (PEM) on this host"
+    [TLS_KEY_FILE]="TLS_MODE=files: private key (PEM, no passphrase)"
+    [TRUSTED_PROXIES]="Your own reverse proxy's IPs/CIDRs, comma separated (empty = defaults)"
+    [PROXY_IMAGE]="Caddy image for HTTPS (pin)"
+    [PROXY_CONTAINER]="Proxy container name"
+    [SERVICE_USER]="Account the containers run as (nologin, not in docker group)"
+    [SERVICE_UID]="Fixed UID for a new service account (empty = system-assigned)"
+    [SERVICE_GID]="Fixed GID for a new service account (empty = system-assigned)"
+    [RESTART_POLICY]="unless-stopped | always | on-failure | no"
+    [LOG_MAX_SIZE]="docker json-file log size before rotation, e.g. 10m"
+    [LOG_MAX_FILE]="docker log files to keep"
+    [SECRETS_BACKEND]="auto | systemd-creds | openssl (vault encryption)"
+    [DASHBOARD_LINK]="auto | yes | no: add docker-dashboard entries when it is installed on this host"
+    [MEALIE_SUBDOMAIN]="docker-dashboard name for Mealie (<name>.<domain>)"
+    [TANDOOR_SUBDOMAIN]="docker-dashboard name for Tandoor (<name>.<domain>)"
+)
+
+# -----------------------------------------------------------------------------
+# SECRETS MODEL (encrypted -> $SECRETS_FILE)
+# -----------------------------------------------------------------------------
+SECRET_KEYS=( TANDOOR_SECRET_KEY TANDOOR_DB_PASSWORD MEALIE_DB_PASSWORD ADMIN_PASSWORD SMTP_PASSWORD )
+declare -A SECRETS=()
+SECRETS_LOADED=0
+CONFIG_LOADED=0
+
+# -----------------------------------------------------------------------------
+# RUNTIME STATE
+# -----------------------------------------------------------------------------
+DRY_RUN=0
+ASSUME_YES=0
+CONFIRM_KEYWORD=""
+BACKUP_FORMAT_OPT=""        # --portable / --host-bound override BACKUP_FORMAT
+PASSPHRASE_FILE_OPT=""      # --passphrase-file
+WORK_TMP=""
+STOPPED_FOR_BACKUP=""
+LOG_FILE=""
+REAL_USER="${SUDO_USER:-root}"
+PUID="" PGID=""
+
+# COLORS / LOGGING
+# -----------------------------------------------------------------------------
+if [[ -t 1 ]]; then
+    R=$'\e[31m'; G=$'\e[32m'; Y=$'\e[33m'; C=$'\e[36m'; B=$'\e[1m'; D=$'\e[2m'; NC=$'\e[0m'
+else
+    R=""; G=""; Y=""; C=""; B=""; D=""; NC=""
+fi
+
+_log_file() {
+    [[ -n "$LOG_FILE" ]] || return 0
+    printf '[%s] [%-6s] %s\n' "$(date '+%F %T')" "$1" "$2" >>"$LOG_FILE" 2>/dev/null || true
+}
+log_info()  { printf '  %s\n' "$*"; _log_file INFO "$*"; }
+log_ok()    { printf '  %s[ OK ]%s %s\n' "$G" "$NC" "$*"; _log_file OK "$*"; }
+log_warn()  { printf '  %s[WARN]%s %s\n' "$Y" "$NC" "$*" >&2; _log_file WARN "$*"; }
+log_error() { printf '  %s[FAIL]%s %s\n' "$R" "$NC" "$*" >&2; _log_file ERROR "$*"; }
+log_step()  { printf '\n%s==>%s %s%s%s\n' "$C" "$NC" "$B" "$*" "$NC"; _log_file STEP "$*"; }
+die()       { log_error "$*"; exit 1; }
+
+on_err() {
+    local rc=$?
+    _log_file ERROR "rc=$rc line=${BASH_LINENO[0]} cmd=${BASH_COMMAND}"
+    printf '  %s[FAIL]%s rc=%s at line %s: %s\n' "$R" "$NC" "$rc" "${BASH_LINENO[0]}" "$BASH_COMMAND" >&2
+}
+trap on_err ERR
+cleanup_tmp() {
+    if [[ -n "$WORK_TMP" && -d "$WORK_TMP" ]]; then rm -rf -- "$WORK_TMP"; fi
+    resume_after_backup
+    return 0
+}
+trap cleanup_tmp EXIT
+
+init_logging() {
+    mkdir -p "$MT_LOG_DIR"
+    chmod 750 "$MT_LOG_DIR"
+    LOG_FILE="$MT_LOG_DIR/installer-$(date +%F_%H-%M-%S).log"
+    : >"$LOG_FILE"
+    chmod 640 "$LOG_FILE"
+    local old
+    while IFS= read -r old; do rm -f -- "$old"; done < <(ls -1t "$MT_LOG_DIR"/installer-*.log 2>/dev/null | tail -n +$((LOG_KEEP + 1)))
+}
+
+# -----------------------------------------------------------------------------
+# GENERIC HELPERS
+# -----------------------------------------------------------------------------
+is_tty() { [[ -t 0 ]]; }
+# has GREP-ARGS  -- for pipes: grep -q stops reading early, which under pipefail can turn a match into a failure
+has() { grep "$@" >/dev/null; }
+
+# run CMD...  -- execute (or print in dry-run). Never pass secrets as arguments.
+run() {
+    if (( DRY_RUN )); then
+        printf '  %s[dry-run]%s %s\n' "$D" "$NC" "$*"
+        _log_file DRYRUN "$*"
+        return 0
+    fi
+    _log_file RUN "$*"
+    "$@"
+}
+
+# run_logged CMD...  -- like run, but also tees command output into the run log
+run_logged() {
+    if (( DRY_RUN )); then run "$@"; return 0; fi
+    _log_file RUN "$*"
+    if [[ -n "$LOG_FILE" ]]; then
+        "$@" 2>&1 | tee -a "$LOG_FILE"
+    else
+        "$@"
+    fi
+}
+
+# write_file PATH MODE OWNER:GROUP  (content on stdin), atomic
+write_file() {
+    local path=$1 mode=$2 owner=$3 tmp
+    if (( DRY_RUN )); then
+        cat >/dev/null
+        printf '  %s[dry-run]%s write %s (mode %s, %s)\n' "$D" "$NC" "$path" "$mode" "$owner"
+        _log_file DRYRUN "write $path"
+        return 0
+    fi
+    mkdir -p "$(dirname "$path")"
+    tmp=$(mktemp "$(dirname "$path")/.mt-tmp.XXXXXX")
+    cat >"$tmp"
+    chmod "$mode" "$tmp"
+    chown "$owner" "$tmp"
+    mv -f "$tmp" "$path"
+    _log_file WRITE "$path"
+}
+
+# ask VAR "Prompt" "default"
+ask() {
+    local __var=$1 __prompt=$2 __def=${3-} __in=""
+    if (( ASSUME_YES )) || ! is_tty; then printf -v "$__var" '%s' "$__def"; return 0; fi
+    read -rp "  ${__prompt} [${__def}]: " __in || true
+    printf -v "$__var" '%s' "${__in:-$__def}"
+}
+
+# ask_secret VAR "Prompt"  -- hidden, confirmed; empty input returns empty
+ask_secret() {
+    local __var=$1 __prompt=$2 __a="" __b=""
+    if ! is_tty; then printf -v "$__var" '%s' ""; return 0; fi
+    while :; do
+        read -rsp "  ${__prompt}: " __a || true; echo
+        if [[ -z "$__a" ]]; then printf -v "$__var" '%s' ""; return 0; fi
+        read -rsp "  Confirm: " __b || true; echo
+        [[ "$__a" == "$__b" ]] && break
+        log_warn "Entries did not match, try again (Enter on an empty prompt skips)."
+    done
+    printf -v "$__var" '%s' "$__a"
+}
+
+# confirm "Question" [y|n]  -- --yes / no TTY returns the default answer
+confirm() {
+    local q=$1 def=${2:-n} a=""
+    if (( ASSUME_YES )) || ! is_tty; then [[ $def == y ]]; return; fi
+    if [[ $def == y ]]; then read -rp "  $q [Y/n]: " a || true; else read -rp "  $q [y/N]: " a || true; fi
+    a=${a:-$def}
+    [[ ${a,,} == y* ]]
+}
+
+# confirm_typed KEYWORD  -- destructive-action gate. CLI: --confirm KEYWORD
+confirm_typed() {
+    local kw=$1 a=""
+    if [[ -n "$CONFIRM_KEYWORD" ]]; then [[ "$CONFIRM_KEYWORD" == "$kw" ]]; return; fi
+    is_tty || { log_error "Non-interactive: pass --confirm $kw to proceed."; return 1; }
+    read -rp "  Type ${B}${kw}${NC} to proceed (anything else cancels): " a || true
+    [[ "$a" == "$kw" ]]
+}
+
+pause() { is_tty && { read -rp "  Press Enter to continue..." _ || true; }; return 0; }
+
+in_list() { local n=$1; shift; local x; for x in "$@"; do [[ "$x" == "$n" ]] && return 0; done; return 1; }
+
+# safe_path PATH -- refuse to rm -rf system or top-level paths
+safe_path() {
+    local p=${1%/}
+    [[ "$p" == /* ]] || return 1
+    case "$p" in
+        ""|/|/bin|/boot|/dev|/etc|/home|/lib|/lib64|/media|/mnt|/opt|/proc|/root|/run|/sbin|/srv|/sys|/tmp|/usr|/var|/var/lib|/var/log) return 1 ;;
+    esac
+    [[ "$p" =~ ^/home/[^/]+$ ]] && return 1
+    [[ "$p" == *..* ]] && return 1
+    [[ $(tr -cd '/' <<<"$p" | wc -c) -ge 2 ]]
+}
+
+# -----------------------------------------------------------------------------
+# VALIDATORS
+# -----------------------------------------------------------------------------
+valid_abs_path() { [[ "$1" == /* && "$1" != *..* && "$1" != *" "* && "$1" != *'$'* && "$1" != *'"'* ]]; }
+
+valid_port()     { [[ "$1" =~ ^[0-9]{1,5}$ ]] && (( 10#$1 >= 1 && 10#$1 <= 65535 )); }
+
+valid_ipv4()     {
+    [[ "$1" =~ ^([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})$ ]] || return 1
+    local o; for o in "${BASH_REMATCH[@]:1}"; do (( 10#$o <= 255 )) || return 1; done
+}
+
+valid_bind()     { valid_ipv4 "$1" || [[ "$1" =~ ^[0-9A-Fa-f:]+$ && "$1" == *:* ]]; }
+
+valid_name()     { [[ "$1" =~ ^[a-z0-9][a-z0-9_.-]{0,62}$ ]]; }
+
+valid_user()     { [[ "$1" =~ ^[a-z_][a-z0-9_-]{0,30}$ ]]; }
+
+valid_webuser()  { [[ -z "$1" || "$1" =~ ^[A-Za-z0-9_.@-]{1,64}$ ]]; }
+
+valid_id()       { [[ -z "$1" ]] || { [[ "$1" =~ ^[0-9]{1,6}$ ]] && (( 10#$1 >= 100 && 10#$1 < 65534 )); }; }
+
+valid_uint()     { [[ "$1" =~ ^[0-9]{1,4}$ ]] && (( 10#$1 >= 1 )); }
+
+valid_size()     { [[ "$1" =~ ^[0-9]{1,6}[kmg]$ ]]; }
+
+valid_memlimit() { [[ -z "$1" ]] || valid_size "$1"; }
+
+valid_image()    { [[ "$1" =~ ^[a-z0-9][a-z0-9._/:-]*(@sha256:[0-9a-f]{64})?$ && "$1" != *'$'* ]]; }
+
+valid_tz()       { [[ "$1" =~ ^[A-Za-z0-9_+-]+(/[A-Za-z0-9_+-]+){0,2}$ ]]; }
+
+valid_yesno()    { [[ "$1" == yes || "$1" == no ]]; }
+valid_opt_path() { [[ -z "$1" ]] || valid_abs_path "$1"; }
+valid_version()  { [[ "$1" =~ ^[0-9A-Za-z][0-9A-Za-z._-]{0,127}$ ]]; }
+valid_repo()     { [[ "$1" =~ ^[a-z0-9][a-z0-9._/:-]*$ && "$1" != *: && "$1" != */ ]]; }
+is_semver()      { [[ "$1" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; }
+# scheme://host[:port], no path: the apps compare it with the browser's address bar
+valid_app_url()  { [[ -z "$1" || "$1" =~ ^https?://([A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?|\[[0-9A-Fa-f:]+\])(:[0-9]{1,5})?$ ]]; }
+valid_hhmm()     { [[ "$1" == off || "$1" =~ ^([01][0-9]|2[0-3]):[0-5][0-9]$ ]]; }
+valid_label()    { [[ "$1" =~ ^[a-z0-9]([a-z0-9-]{0,30}[a-z0-9])?$ ]]; }
+
+valid_email()    { [[ "$1" =~ ^[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9]([A-Za-z0-9.-]{0,180}[A-Za-z0-9])?$ ]]; }
+valid_host()     { [[ "$1" =~ ^[A-Za-z0-9]([A-Za-z0-9.-]{0,250}[A-Za-z0-9])?$ ]]; }
+valid_hosts()    { [[ -z "$1" ]] && return 0; local h; local -a l; [[ "$1" != *, ]] || return 1; IFS=, read -ra l <<<"$1"; for h in "${l[@]}"; do valid_host "$h" || return 1; done; }
+# The -alpine images cannot create a database as an unprivileged account, so they are refused
+valid_pgimage()  { valid_image "$1" && [[ "$1" != *alpine* && "$(pg_major "$1")" =~ ^[0-9]+$ ]]; }
+pg_major()       { local t=${1%%@*}; t=${t##*/}; [[ "$t" == *:* ]] || return 0; t=${t##*:}; printf '%s' "${t%%[!0-9]*}"; }
+valid_cidrs()    {
+    [[ -z "$1" ]] && return 0
+    local e a b; local -a list; IFS=, read -ra list <<<"$1"
+    for e in "${list[@]}"; do
+        a=${e%%/*}; b=""; [[ "$e" == */* ]] && b=${e#*/}
+        valid_bind "$a" || return 1
+        [[ "$e" != */* ]] || { [[ "$b" =~ ^[0-9]{1,3}$ ]] && (( 10#$b <= 128 )); } || return 1
+    done
+}
+
+# validate_key KEY VALUE -> 0 if valid
+validate_key() {
+    local k=$1 v=$2
+    case "$k" in
+        INSTALL_DIR|DATA_DIR|BACKUP_DIR)       valid_abs_path "$v" && safe_path "$v" ;;
+        BACKUP_KEEP|LOG_MAX_FILE)              valid_uint "$v" ;;
+        BACKUP_FORMAT)                         in_list "$v" host portable ;;
+        BACKUP_PASSPHRASE_FILE|TLS_CERT_FILE|TLS_KEY_FILE) valid_opt_path "$v" ;;
+        BACKUP_SCHEDULE)                       valid_hhmm "$v" ;;
+        BIND_ADDRESS)                          valid_bind "$v" ;;
+        HOST_IP)                               [[ -z "$v" ]] || valid_bind "$v" ;;
+        TIMEZONE)                              valid_tz "$v" ;;
+        MEALIE_ENABLED|TANDOOR_ENABLED|ADMIN_SETUP|MEALIE_SIGNUP|TANDOOR_SIGNUP) valid_yesno "$v" ;;
+        ADMIN_USER)                            [[ "$v" =~ ^[A-Za-z0-9_.-]{1,64}$ ]] ;;
+        ADMIN_EMAIL)                           valid_email "$v" && [[ "${v,,}" != changeme@example.com ]] ;;
+        MEALIE_IMAGE|TANDOOR_IMAGE)            valid_repo "$v" ;;
+        MEALIE_VERSION|TANDOOR_VERSION)        valid_version "$v" ;;
+        MEALIE_PORT|TANDOOR_PORT|SMTP_PORT)    valid_port "$v" ;;
+        MEALIE_URL|TANDOOR_URL)                valid_app_url "$v" ;;
+        TANDOOR_HOSTS)                         valid_hosts "$v" ;;
+        MEALIE_CONTAINER|TANDOOR_CONTAINER|PROXY_CONTAINER) valid_name "$v" && (( ${#v} >= 2 )) ;;
+        MEALIE_MEM_LIMIT|TANDOOR_MEM_LIMIT|POSTGRES_MEM_LIMIT) valid_memlimit "$v" ;;
+        MEALIE_DB)                             in_list "$v" sqlite postgres ;;
+        TANDOOR_WORKERS)                       valid_uint "$v" && (( 10#$v <= 32 )) ;;
+        POSTGRES_IMAGE)                        valid_pgimage "$v" ;;
+        SMTP_HOST)                             [[ -z "$v" ]] || valid_host "$v" ;;
+        SMTP_SECURITY)                         in_list "$v" starttls ssl none ;;
+        SMTP_USER)                             [[ -z "$v" || "$v" =~ ^[A-Za-z0-9._%+@=-]{1,200}$ ]] ;;
+        SMTP_FROM)                             [[ -z "$v" ]] || valid_email "$v" ;;
+        TLS_MODE)                              in_list "$v" off files internal ;;
+        TRUSTED_PROXIES)                       valid_cidrs "$v" ;;
+        PROXY_IMAGE)                           valid_image "$v" ;;
+        SERVICE_USER)                          valid_user "$v" ;;
+        SERVICE_UID|SERVICE_GID)               valid_id "$v" ;;
+        RESTART_POLICY)                        in_list "$v" unless-stopped always on-failure no ;;
+        LOG_MAX_SIZE)                          valid_size "$v" ;;
+        SECRETS_BACKEND)                       in_list "$v" auto systemd-creds openssl ;;
+        DASHBOARD_LINK)                        in_list "$v" auto yes no ;;
+        MEALIE_SUBDOMAIN|TANDOOR_SUBDOMAIN)    valid_label "$v" ;;
+        *) return 1 ;;
+    esac
+}
+
+# -----------------------------------------------------------------------------
+# DETECTION
+# -----------------------------------------------------------------------------
+detect_timezone() {
+    local tz=""
+    tz=$(timedatectl show -p Timezone --value 2>/dev/null || true)
+    [[ -z "$tz" && -f /etc/timezone ]] && tz=$(head -n1 /etc/timezone)
+    [[ -z "$tz" && -L /etc/localtime ]] && tz=$(readlink /etc/localtime | sed 's#.*/zoneinfo/##')
+    valid_tz "${tz:-}" && printf '%s' "$tz" || printf 'UTC'
+}
+
+detect_ip() {
+    local a=""
+    command -v ip >/dev/null 2>&1 && a=$(ip -4 route get 1.1.1.1 2>/dev/null | awk '{for (i = 1; i < NF; i++) if ($i == "src") {print $(i + 1); exit}}' || true)
+    [[ -z "$a" ]] && a=$(hostname -I 2>/dev/null | awk '{print $1}' || true)
+    printf '%s' "$a"
+}
+
+have_docker() { command -v docker >/dev/null 2>&1 && docker compose version >/dev/null 2>&1; }
+
+docker_up()   { have_docker && docker info >/dev/null 2>&1; }
+
+conf_quote()   { local v=$1; printf "'%s'" "${v//"'"/"'\\''"}"; }
+
+conf_unquote() {
+    local v=$1
+    if [[ "$v" == \'*\' ]]; then
+        v=${v:1:${#v}-2}
+        v=${v//"'\\''"/"'"}
+    fi
+    printf '%s' "$v"
+}
+
+# -----------------------------------------------------------------------------
+# CONFIG
+# -----------------------------------------------------------------------------
+set_default_config() {
+    CFG=(
+        [INSTALL_DIR]="/opt/mealie-tandoor"
+        [DATA_DIR]="/opt/mealie-tandoor/data"
+        [BACKUP_DIR]="/var/backups/mealie-tandoor"
+        [BACKUP_KEEP]="10"
+        [BACKUP_FORMAT]="host"
+        [BACKUP_PASSPHRASE_FILE]=""
+        [BACKUP_SCHEDULE]="off"
+        [BIND_ADDRESS]="0.0.0.0"
+        [HOST_IP]=""
+        [TIMEZONE]="$(detect_timezone)"
+        [ADMIN_SETUP]="yes"
+        [ADMIN_USER]="admin"
+        [ADMIN_EMAIL]="admin@example.com"
+        [MEALIE_ENABLED]="yes"
+        [MEALIE_IMAGE]="ghcr.io/mealie-recipes/mealie"
+        [MEALIE_VERSION]="3.33.0"
+        [MEALIE_PORT]="9925"
+        [MEALIE_URL]=""
+        [MEALIE_CONTAINER]="mealie"
+        [MEALIE_MEM_LIMIT]="1g"
+        [MEALIE_DB]="sqlite"
+        [MEALIE_SIGNUP]="no"
+        [TANDOOR_ENABLED]="yes"
+        [TANDOOR_IMAGE]="vabene1111/recipes"
+        [TANDOOR_VERSION]="2.7.11"
+        [TANDOOR_PORT]="9926"
+        [TANDOOR_URL]=""
+        [TANDOOR_HOSTS]=""
+        [TANDOOR_CONTAINER]="tandoor"
+        [TANDOOR_MEM_LIMIT]="2g"
+        [TANDOOR_WORKERS]="3"
+        [TANDOOR_SIGNUP]="no"
+        [POSTGRES_IMAGE]="postgres:17"
+        [POSTGRES_MEM_LIMIT]="512m"
+        [SMTP_HOST]=""
+        [SMTP_PORT]="587"
+        [SMTP_SECURITY]="starttls"
+        [SMTP_USER]=""
+        [SMTP_FROM]=""
+        [TLS_MODE]="off"
+        [TLS_CERT_FILE]=""
+        [TLS_KEY_FILE]=""
+        [TRUSTED_PROXIES]=""
+        [PROXY_IMAGE]="caddy:2.11.9-alpine"
+        [PROXY_CONTAINER]="mealie-tandoor-proxy"
+        [SERVICE_USER]="recipeapps"
+        [SERVICE_UID]=""
+        [SERVICE_GID]=""
+        [RESTART_POLICY]="unless-stopped"
+        [LOG_MAX_SIZE]="10m"
+        [LOG_MAX_FILE]="3"
+        [SECRETS_BACKEND]="auto"
+        [DASHBOARD_LINK]="auto"
+        [MEALIE_SUBDOMAIN]="mealie"
+        [TANDOOR_SUBDOMAIN]="tandoor"
+    )
+}
+
+load_config() {
+    set_default_config
+    if [[ -f "$CONF_FILE" ]]; then
+        local line k v
+        while IFS= read -r line || [[ -n "$line" ]]; do
+            [[ "$line" =~ ^([A-Z_][A-Z0-9_]*)=(.*)$ ]] || continue
+            k=${BASH_REMATCH[1]}; v=$(conf_unquote "${BASH_REMATCH[2]}")
+            if in_list "$k" "${CONF_KEYS[@]}"; then
+                if validate_key "$k" "$v"; then CFG[$k]=$v
+                else log_warn "Ignoring invalid $k='$v' in $CONF_FILE (using '${CFG[$k]}')"; fi
+            fi
+        done <"$CONF_FILE"
+    fi
+    CONFIG_LOADED=1
+}
+
+save_config() {
+    local k
+    {
+        printf '# %s settings -- written by %s v%s on %s\n' "$PROJECT_NAME" "$SCRIPT_NAME" "$SCRIPT_VERSION" "$(date '+%F %T')"
+        printf '# Edit with the menu (Settings) or: %s --set KEY VALUE\n' "$(basename "$MT_INSTALL_BIN")"
+        for k in "${CONF_KEYS[@]}"; do printf '%s=%s\n' "$k" "$(conf_quote "${CFG[$k]}")"; done
+    } | write_file "$CONF_FILE" 600 root:root
+    (( DRY_RUN )) || log_ok "Settings saved: $CONF_FILE"
+}
+
+show_config() {
+    ensure_config
+    local k
+    printf '\n  %sSettings%s (%s)\n' "$B" "$NC" "$CONF_FILE"
+    for k in "${CONF_KEYS[@]}"; do
+        printf '    %-28s %-32s %s%s%s\n' "$k" "${CFG[$k]:-(empty)}" "$D" "${CONF_HELP[$k]}" "$NC"
+    done
+}
+
+# Settings that only make sense together
+check_config_consistency() {
+    [[ -n "$(enabled_apps)" ]] || { log_error "Both apps are turned off; set MEALIE_ENABLED or TANDOOR_ENABLED to yes."; return 1; }
+    if app_on mealie && app_on tandoor && [[ "${CFG[MEALIE_PORT]}" == "${CFG[TANDOOR_PORT]}" ]]; then
+        log_error "Mealie and Tandoor cannot share port ${CFG[MEALIE_PORT]}."; return 1
+    fi
+    if [[ "${CFG[TLS_MODE]}" == files ]]; then
+        [[ -n "${CFG[TLS_CERT_FILE]}" && -n "${CFG[TLS_KEY_FILE]}" ]] || { log_error "TLS_MODE=files needs TLS_CERT_FILE and TLS_KEY_FILE."; return 1; }
+    fi
+    if [[ -n "${CFG[SMTP_HOST]}" && -z "${CFG[SMTP_FROM]}" ]]; then log_error "SMTP_HOST needs a sender address in SMTP_FROM."; return 1; fi
+    local -a names=("${CFG[MEALIE_CONTAINER]}" "${CFG[TANDOOR_CONTAINER]}" "${CFG[PROXY_CONTAINER]}" "$(db_container mealie)" "$(db_container tandoor)")
+    [[ $(printf '%s\n' "${names[@]}" | sort -u | wc -l) -eq 5 ]] || { log_error "Container names must differ: ${names[*]}"; return 1; }
+}
+
+# -----------------------------------------------------------------------------
+# APP HELPERS   (app = mealie | tandoor)
+# -----------------------------------------------------------------------------
+app_key()      { printf '%s_%s' "${1^^}" "$2"; }                 # app_key mealie PORT -> MEALIE_PORT
+app_cfg()      { printf '%s' "${CFG[$(app_key "$1" "$2")]}"; }
+app_on()       { [[ "$(app_cfg "$1" ENABLED)" == yes ]]; }
+enabled_apps() { local a; for a in $ALL_APPS; do app_on "$a" && printf '%s ' "$a"; done; return 0; }
+app_repo()     { if [[ "$1" == mealie ]]; then printf '%s' "$MEALIE_REPO"; else printf '%s' "$TANDOOR_REPO"; fi; }
+app_data()     { printf '%s/%s' "${CFG[DATA_DIR]}" "$1"; }
+valid_app()    { in_list "$1" mealie tandoor; }
+
+image_ref() {   # Mealie tags its releases v3.33.0, Tandoor 2.7.11
+    local v; v=$(app_cfg "$1" VERSION)
+    [[ "$1" == mealie ]] && is_semver "$v" && v="v$v"
+    printf '%s:%s' "$(app_cfg "$1" IMAGE)" "$v"
+}
+image_id()     { docker image inspect -f '{{.Id}}' "$1" 2>/dev/null || true; }
+
+# Databases: Tandoor always has its own PostgreSQL, Mealie only with MEALIE_DB=postgres
+app_db()       { [[ "$1" == tandoor || "${CFG[MEALIE_DB]}" == postgres ]]; }
+any_db()       { local a; for a in $(enabled_apps); do app_db "$a" && return 0; done; return 1; }
+db_container() { printf '%s-db' "$(app_cfg "$1" CONTAINER)"; }
+db_dir()       { printf '%s/db' "$(app_data "$1")"; }
+app_files()    { if [[ "$1" == mealie ]]; then printf files; else printf media; fi; }      # what is backed up besides the database
+app_env_file() { printf '%s/%s.env' "$MT_CONF_DIR" "$1"; }
+
+tls_on()       { [[ "${CFG[TLS_MODE]}" != off ]]; }
+gate_on()      { tls_on; }                                        # the bundled Caddy proxy only does HTTPS
+
+url_host()     { local h=${1#*://}; h=${h%%/*}; if [[ "$h" == \[* ]]; then h=${h%%]*}; printf '%s' "${h#[}"; else printf '%s' "${h%%:*}"; fi; }
+host_addr() {
+    local b=${CFG[BIND_ADDRESS]} ip
+    if [[ "$b" == 0.0.0.0 || "$b" == "::" ]]; then ip=${CFG[HOST_IP]:-$(detect_ip)}; ip=${ip:-localhost}; else ip=$b; fi
+    [[ "$ip" == *:* ]] && ip="[$ip]"
+    printf '%s' "$ip"
+}
+# host_ips  -- this host's IPv4 addresses, the main one first, without Docker's own networks
+host_ips() {
+    { url_host "http://$(host_addr)"; printf '\n'
+      if [[ "${CFG[BIND_ADDRESS]}" == 0.0.0.0 || "${CFG[BIND_ADDRESS]}" == "::" ]]; then
+          ip -o -4 addr show scope global 2>/dev/null | awk '$2 !~ /^(docker|br-|veth|virbr|cni|flannel)/ {sub("/.*", "", $4); print $4}' || true
+      fi
+    } | awk 'NF && !s[$0]++'
+}
+own_host() {   # own_host HOST -> is it this host's own address or short name (so the app's own port applies)?
+    local h=${1,,}
+    [[ "$h" == localhost || "$h" == 127.0.0.1 || "$h" == "$(hostname -s | tr '[:upper:]' '[:lower:]')" ]] && return 0
+    local all; all=$(host_ips); grep -qxF -- "$h" <<<"$all"
+}
+own_scheme() { if tls_on; then printf https; else printf http; fi; }
+lan_url()    { printf '%s://%s:%s' "$(own_scheme)" "$(host_addr)" "$(app_cfg "$1" PORT)"; }
+
+# app_url APP  -- the main address. On this host's own IP or name nothing but the published port can be right,
+# so it is filled in (http://192.0.2.5 -> http://192.0.2.5:3000) and follows a later port change.
+app_url() {
+    local u h; u=$(app_cfg "$1" URL)
+    [[ -n "$u" ]] || { lan_url "$1"; return 0; }
+    h=$(url_host "$u")
+    if [[ "${u%%://*}" == "$(own_scheme)" ]] && own_host "$h"; then
+        [[ "$h" == *:* ]] && h="[$h]"
+        u="$(own_scheme)://$h:$(app_cfg "$1" PORT)"
+    fi
+    printf '%s' "$u"
+}
+
+app_hosts() {   # every name and address APP can be opened at without an extra setting, the main one first
+    local h
+    { url_host "$(app_url "$1")"; printf '\n'; host_ips; hostname -s | tr '[:upper:]' '[:lower:]'
+      [[ "$1" == tandoor && -n "${CFG[TANDOOR_HOSTS]}" ]] && tr ',' '\n' <<<"${CFG[TANDOOR_HOSTS]}"
+      printf 'localhost\n127.0.0.1\n'
+    } | while read -r h; do [[ "$h" == *:* ]] && h="[$h]"; printf '%s\n' "$h"; done | awk 'NF && !s[tolower($0)]++'
+}
+# Tandoor (Django) answers "Bad Request (400)" at a name that is not in ALLOWED_HOSTS. The container's own names
+# are there for a reverse proxy that passes them on.
+tandoor_allowed() { { app_hosts tandoor; printf 'tandoor\n%s\n' "${CFG[TANDOOR_CONTAINER]}"; } | awk 'NF && !s[tolower($0)]++' | paste -sd, -; }
+# Forms are accepted from the page's own address; these cover a reverse proxy that does not say it uses HTTPS
+tandoor_origins() {
+    local h
+    { app_url tandoor; printf '\n'
+      while read -r h; do printf '%s://%s:%s\n' "$(own_scheme)" "$h" "${CFG[TANDOOR_PORT]}"; done < <(app_hosts tandoor)
+      [[ -n "${CFG[TANDOOR_HOSTS]}" ]] && tr ',' '\n' <<<"${CFG[TANDOOR_HOSTS]}" | sed 's#^#https://#'
+      true
+    } | awk 'NF && !s[$0]++' | paste -sd, -
+}
+# tandoor_rejected  -- names Tandoor refused since its container started, and still would
+tandoor_rejected() {
+    local log ok h
+    log=$(docker logs "${CFG[TANDOOR_CONTAINER]}" 2>&1 | grep -oE "Invalid HTTP_HOST header: '[^']+'" | sed "s/^[^']*'//; s/'\$//" | sort -u) || return 0
+    ok=$(tandoor_allowed | tr ',' '\n')
+    while read -r h; do
+        [[ -n "$h" ]] || continue
+        h=$(url_host "http://$h"); valid_host "$h" && ! grep -qixF -- "$h" <<<"$ok" && printf '%s\n' "${h,,}"
+    done <<<"$log" | sort -u
+    return 0
+}
+
+# -----------------------------------------------------------------------------
+# SECRETS VAULT (Tandoor's secret key, database passwords, first admin password, mail password)
+# -----------------------------------------------------------------------------
+state_get() { cat "$MT_STATE_DIR/$1" 2>/dev/null || true; }
+
+state_set() { (( DRY_RUN )) && return 0; mkdir -p "$MT_STATE_DIR"; printf '%s\n' "$2" >"$MT_STATE_DIR/$1"; }
+
+set_conf_value() {   # set_conf_value KEY VALUE  (validates)
+    local k=$1 v=$2
+    in_list "$k" "${CONF_KEYS[@]}" || die "Unknown setting '$k'. Valid keys: ${CONF_KEYS[*]}"
+    validate_key "$k" "$v" || die "Invalid value for $k: '$v' (${CONF_HELP[$k]})"
+    CFG[$k]=$v
+}
+
+ensure_config() { (( CONFIG_LOADED )) || load_config; }
+
+systemd_version() { systemctl --version 2>/dev/null | awk 'NR==1 {print $2+0}'; }
+
+secrets_backend_resolve() {
+    local b=${CFG[SECRETS_BACKEND]:-auto} v
+    if [[ "$b" == auto ]]; then
+        b=openssl
+        if command -v systemd-creds >/dev/null 2>&1 && [[ -d /run/systemd/system ]]; then
+            v=$(systemd_version); [[ "${v:-0}" -ge 250 ]] && b=systemd-creds
+        fi
+    fi
+    printf '%s' "$b"
+}
+
+ensure_keyfile() {
+    [[ -s "$KEY_FILE" ]] && return 0
+    ( umask 077; openssl rand -base64 48 | tr -d '\n' >"$KEY_FILE" )
+    chmod 400 "$KEY_FILE"
+    log_info "Created local secrets key $KEY_FILE (root-only)."
+}
+
+secrets_encrypt_to() {
+    local backend=$1 out=$2 tmp
+    mkdir -p "$(dirname "$out")"; chmod 700 "$(dirname "$out")"
+    tmp=$(mktemp "$(dirname "$out")/.secrets.XXXXXX")
+    {
+        printf '# mealie-tandoor-secrets v1 backend=%s\n' "$backend"
+        case "$backend" in
+            systemd-creds) systemd-creds encrypt --name=mealie-tandoor-secrets - - ;;
+            openssl)       ensure_keyfile
+                           openssl enc -aes-256-cbc -pbkdf2 -iter 250000 -salt -a -pass "file:$KEY_FILE" ;;
+            *)             return 1 ;;
+        esac
+    } >"$tmp" || { rm -f "$tmp"; return 1; }
+    chmod 600 "$tmp"
+    mv -f "$tmp" "$out"
+}
+
+secrets_decrypt() {
+    local hdr backend
+    hdr=$(head -n1 "$SECRETS_FILE")
+    [[ "$hdr" == "# mealie-tandoor-secrets v1 backend="* ]] || return 1
+    backend=${hdr##*backend=}
+    case "$backend" in
+        systemd-creds) tail -n +2 "$SECRETS_FILE" | systemd-creds decrypt --name=mealie-tandoor-secrets - - ;;
+        openssl)       tail -n +2 "$SECRETS_FILE" | openssl enc -d -aes-256-cbc -pbkdf2 -iter 250000 -a -pass "file:$KEY_FILE" ;;
+        *)             return 1 ;;
+    esac
+}
+
+secrets_file_backend() { head -n1 "$SECRETS_FILE" 2>/dev/null | sed -n 's/.*backend=//p'; }
+
+load_secrets() {
+    (( SECRETS_LOADED )) && return 0
+    SECRETS=()
+    if [[ -f "$SECRETS_FILE" ]]; then
+        local payload line k
+        payload=$(secrets_decrypt) || die "Cannot decrypt $SECRETS_FILE (backend: $(secrets_file_backend)). Was the host key / TPM changed?"
+        while IFS= read -r line; do
+            [[ "$line" =~ ^([A-Z_][A-Z0-9_]*)=(.*)$ ]] || continue
+            k=${BASH_REMATCH[1]}
+            in_list "$k" "${SECRET_KEYS[@]}" || continue
+            SECRETS[$k]=$(printf '%s' "${BASH_REMATCH[2]}" | base64 -d)
+        done <<<"$payload"
+    fi
+    SECRETS_LOADED=1
+}
+
+save_secrets() {
+    local k payload="" backend
+    if (( DRY_RUN )); then log_info "[dry-run] would save encrypted secrets to $SECRETS_FILE"; return 0; fi
+    backend=$(secrets_backend_resolve)
+    for k in "${!SECRETS[@]}"; do
+        payload+="$k=$(printf '%s' "${SECRETS[$k]}" | base64 -w0)"$'\n'
+    done
+    printf '%s' "$payload" | secrets_encrypt_to "$backend" "$SECRETS_FILE" \
+        || die "Encrypting secrets with backend '$backend' failed."
+    log_ok "Secrets saved encrypted ($backend): $SECRETS_FILE"
+}
+
+secrets_rekey() {
+    load_secrets
+    [[ -f "$SECRETS_FILE" ]] || die "No vault to re-encrypt yet."
+    save_secrets
+}
+
+gen_password() { local p; p=$(openssl rand -base64 30 | tr -d '\n/+='); printf '%s' "${p:0:18}"; }
+
+# -----------------------------------------------------------------------------
+# FIRST ADMIN ACCOUNT
+# Mealie starts with a published default login (changeme@example.com), and Tandoor lets the first visitor create the
+# admin. Both are closed right after the first start, unless ADMIN_SETUP=no.
+# -----------------------------------------------------------------------------
+# The password always arrives on stdin, never on a command line.
+readonly MEALIE_PY='
+import sys
+from mealie.core.security.security import hash_password
+from mealie.db.db_setup import session_context
+from mealie.repos.repository_factory import AllRepositories
+mode, name, mail = sys.argv[1:4]
+pw = sys.stdin.readline().rstrip("\n")
+with session_context() as s:
+    users = AllRepositories(s, group_id=None, household_id=None).users
+    if mode == "first":
+        u = users.get_one("changeme@example.com", "email")
+        if not u:
+            print("MT:exists"); sys.exit(0)
+    else:
+        u = users.get_one(name, "username") or users.get_one(mail.lower(), "email")
+        if not u:
+            print("MT:nouser"); sys.exit(0)
+    users.update_password(u.id, hash_password(pw))
+    u = users.get_one(u.id)
+    if mode == "first":
+        u.username, u.full_name, u.email = name, name, mail.lower()
+    u.login_attemps, u.locked_at = 0, None
+    users.update(u.id, u)
+    print("MT:ok")
+'
+readonly TANDOOR_PY='
+import os, sys
+from django.contrib.auth.models import User
+from django.contrib.auth.password_validation import validate_password
+from django.core.exceptions import ValidationError
+from django_scopes import scopes_disabled
+from allauth.account.models import EmailAddress
+from cookbook.helper.permission_helper import create_space_for_user
+mode, name, mail = os.environ["MT_MODE"], os.environ["MT_NAME"], os.environ["MT_MAIL"]
+pw = sys.stdin.readline().rstrip("\n")
+def run():
+    with scopes_disabled():
+        if mode == "first":
+            if User.objects.exists():
+                return "exists"
+            u = User(username=name, email=mail, is_superuser=True, is_staff=True)
+        else:
+            u = User.objects.filter(username=name).first()
+            if not u:
+                return "nouser"
+        try:
+            validate_password(pw, user=u)
+        except ValidationError as e:
+            return "weak " + " ".join(e.messages)
+        u.set_password(pw)
+        u.save()
+        if mode == "first":
+            create_space_for_user(u)
+            EmailAddress.objects.create(user=u, email=mail, primary=True, verified=True)
+        return "ok"
+print("MT:" + run())
+'
+app_python() {   # app_python APP MODE  (password on stdin) -> ok | exists | nouser | weak ... | failed
+    local c out; c=$(app_cfg "$1" CONTAINER)
+    if [[ "$1" == mealie ]]; then
+        out=$(docker exec -i "$c" python -c "$MEALIE_PY" "$2" "${CFG[ADMIN_USER]}" "${CFG[ADMIN_EMAIL]}" 2>&1) || true
+    else
+        out=$(docker exec -i -e MT_MODE="$2" -e MT_NAME="${CFG[ADMIN_USER]}" -e MT_MAIL="${CFG[ADMIN_EMAIL]}" "$c" \
+            /opt/recipes/venv/bin/python manage.py shell -c "$TANDOOR_PY" 2>&1) || true
+    fi
+    if grep -q '^MT:' <<<"$out"; then sed -n 's/^MT://p' <<<"$out" | tail -n1; else _log_file ERROR "$1 account step: $(tail -n 5 <<<"$out")"; printf 'failed'; fi
+}
+app_unclaimed() {   # app_unclaimed APP -> does it still have its default login, or no account at all?
+    if [[ "$1" == mealie ]]; then app_curl mealie /api/app/about/startup-info 2>/dev/null | has '"isFirstLogin":true'
+    else app_curl tandoor /accounts/login/ -o /dev/null -w '%{redirect_url}' 2>/dev/null | has '/setup/'; fi
+}
+admin_setup() {
+    (( DRY_RUN )) && return 0
+    local a r pw="" made="" said=""
+    for a in $(enabled_apps); do
+        app_unclaimed "$a" || continue
+        if [[ "${CFG[ADMIN_SETUP]}" == no ]]; then
+            if [[ "$a" == mealie ]]; then log_warn "Mealie still has its public default login (changeme@example.com / MyPassword). Sign in and change it now."
+            else log_warn "Tandoor has no account yet: the first person to open it becomes the admin. Open it now."; fi
+            continue
+        fi
+        [[ -n "$said" ]] || log_step "First admin account"; said=1
+        load_secrets
+        pw=${SECRETS[ADMIN_PASSWORD]:-}
+        if [[ -z "$pw" ]]; then pw=$(gen_password); set_secret ADMIN_PASSWORD "$pw"; fi
+        r=$(app_python "$a" first <<<"$pw")
+        case "$r" in
+            ok)     log_ok "${APP_TITLE[$a]}: account '${CFG[ADMIN_USER]}' created"; made=1 ;;
+            exists) ;;
+            *)      log_error "${APP_TITLE[$a]}: the admin account could not be created ($r). It is still open to anyone: sign in and claim it now." ;;
+        esac
+    done
+    [[ -z "$made" ]] || announce_password "$pw"
+}
+announce_password() {   # shown on screen and kept in a root-only file; never in the run log
+    printf '  %s[ OK ]%s Sign in as %s%s%s with password %s%s%s\n' "$G" "$NC" "$B" "${CFG[ADMIN_USER]}" "$NC" "$B" "$1" "$NC"
+    printf '%s\n' "$1" | write_file "$MT_CONF_DIR/initial-admin-password" 600 root:root
+    log_info "Also in $MT_CONF_DIR/initial-admin-password (root only); delete it once you have stored the password."
+}
+# set_admin_password  -- new password for ADMIN_USER in every running app; also the way back in after a lost one
+set_admin_password() {
+    require_installed
+    local pw="" a r
+    if is_tty; then
+        while [[ ${#pw} -lt 10 ]]; do
+            ask_secret pw "New password for ${CFG[ADMIN_USER]} (10+ characters, Enter = generate one)"
+            [[ -z "$pw" ]] && break
+            [[ ${#pw} -lt 10 ]] && log_warn "Too short."
+        done
+    else
+        IFS= read -r pw || true
+        [[ -z "$pw" || ${#pw} -ge 10 ]] || die "The password must be at least 10 characters."
+    fi
+    if (( DRY_RUN )); then log_info "[dry-run] would set the password of '${CFG[ADMIN_USER]}'"; return 0; fi
+    local gen=""; if [[ -z "$pw" ]]; then pw=$(gen_password); gen=1; fi
+    local done_any=""
+    for a in $(enabled_apps); do
+        [[ "$(container_state "$(app_cfg "$a" CONTAINER)")" == running ]] || { log_warn "${APP_TITLE[$a]} is not running; skipped."; continue; }
+        r=$(app_python "$a" reset <<<"$pw")
+        case "$r" in
+            ok)     log_ok "${APP_TITLE[$a]}: password of '${CFG[ADMIN_USER]}' changed"; done_any=1 ;;
+            nouser) log_warn "${APP_TITLE[$a]} has no account '${CFG[ADMIN_USER]}' (set ADMIN_USER to an existing one)." ;;
+            *)      log_error "${APP_TITLE[$a]}: $r" ;;
+        esac
+    done
+    [[ -n "$done_any" ]] || die "No password was changed."
+    set_secret ADMIN_PASSWORD "$pw"
+    if [[ -n "$gen" ]]; then announce_password "$pw"; else run rm -f -- "$MT_CONF_DIR/initial-admin-password"; fi
+}
+set_smtp_password() {
+    local s=""
+    if is_tty; then ask_secret s "Mail server password (hidden)"; else IFS= read -r s || true; fi
+    [[ -n "$s" ]] || { log_warn "No password entered."; return 0; }
+    set_secret SMTP_PASSWORD "$s"
+}
+
+set_secret() {   # set_secret KEY VALUE  (saves the vault)
+    load_secrets
+    SECRETS[$1]=$2
+    (( DRY_RUN )) || install -d -m 0700 "$MT_CONF_DIR"
+    save_secrets
+}
+
+# secrets_init  -- generate what can be generated, insist on what cannot
+secrets_init() {
+    log_step "Secrets"
+    load_secrets
+    local k; local -a need=()
+    # Made once and then kept: new ones would lock the databases and sign everybody out
+    app_on tandoor && need+=(TANDOOR_SECRET_KEY TANDOOR_DB_PASSWORD)
+    app_on mealie && app_db mealie && need+=(MEALIE_DB_PASSWORD)
+    for k in "${need[@]}"; do
+        [[ -n "${SECRETS[$k]:-}" ]] && continue
+        if (( DRY_RUN )); then log_info "[dry-run] would generate $k"; else SECRETS[$k]=$(openssl rand -hex 32); save_secrets; fi
+    done
+    if [[ -n "${CFG[SMTP_HOST]}" && -n "${CFG[SMTP_USER]}" && -z "${SECRETS[SMTP_PASSWORD]:-}" ]]; then
+        (( DRY_RUN )) || die "SMTP_USER is set but its password is missing (--smtp-password, or menu 2 > 5)."
+    fi
+    log_ok "Vault: $SECRETS_FILE ($([[ -f "$SECRETS_FILE" ]] && secrets_file_backend || echo 'not created'))"
+}
+
+# -----------------------------------------------------------------------------
+# PREFLIGHT / DOCKER ENGINE  (same approach as docker-base-install.sh)
+# -----------------------------------------------------------------------------
+preflight() {
+    log_step "Preflight checks"
+    ensure_config
+    (( BASH_VERSINFO[0] > 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] >= 4) )) || die "bash 4.4+ required."
+    check_config_consistency || die "Fix the settings above, then try again."
+    detect_os
+    local arch; arch=$(dpkg --print-architecture)
+    [[ "$arch" == amd64 || "$arch" == arm64 ]] || die "Unsupported architecture: $arch"
+    log_ok "OS: $OS_ID $OS_CODENAME ($arch)"
+    ensure_prereqs
+    if [[ "${CFG[TLS_MODE]}" == files ]]; then check_cert_pair || die "Fix the certificate settings, then try again."; fi
+}
+
+# tool -> Debian/Ubuntu package that provides it
+declare -A PREREQ_PKG=(
+    [curl]=curl [tar]=tar [gzip]=gzip [openssl]=openssl [ip]=iproute2 [ss]=iproute2 [awk]=gawk [sed]=sed
+    [base64]=coreutils [sha256sum]=coreutils [flock]=util-linux [find]=findutils [getent]=libc-bin
+    [useradd]=passwd [groupadd]=passwd [dpkg]=dpkg
+)
+
+OS_ID="" OS_CODENAME=""
+detect_os() {
+    [[ -f /etc/os-release ]] || die "Cannot identify OS (/etc/os-release missing)."
+    local id like
+    id=$(. /etc/os-release; printf '%s' "${ID:-}")
+    like=$(. /etc/os-release; printf '%s' "${ID_LIKE:-}")
+    OS_CODENAME=$(. /etc/os-release; printf '%s' "${UBUNTU_CODENAME:-${VERSION_CODENAME:-}}")
+    case "$id" in
+        ubuntu|debian) OS_ID=$id ;;
+        *) if [[ "$like" == *ubuntu* ]]; then OS_ID=ubuntu
+           elif [[ "$like" == *debian* ]]; then OS_ID=debian
+           else die "Unsupported OS '$id'. Ubuntu or Debian required."; fi ;;
+    esac
+    [[ -n "$OS_CODENAME" ]] || die "Cannot determine release codename."
+}
+
+ensure_prereqs() {
+    local -a pkgs=() missing=() t
+    for t in "${!PREREQ_PKG[@]}"; do
+        command -v "$t" >/dev/null 2>&1 || { missing+=("$t"); in_list "${PREREQ_PKG[$t]}" "${pkgs[@]}" || pkgs+=("${PREREQ_PKG[$t]}"); }
+    done
+    [[ -s /etc/ssl/certs/ca-certificates.crt ]] || { missing+=(ca-certificates); pkgs+=(ca-certificates); }
+    if (( ${#pkgs[@]} )); then
+        log_warn "Missing prerequisites: ${missing[*]} -> installing: ${pkgs[*]}"
+        run_logged apt-get update
+        DEBIAN_FRONTEND=noninteractive run_logged apt-get install -y --no-install-recommends "${pkgs[@]}"
+        log_ok "Prerequisites installed"
+    else
+        log_ok "Prerequisites present (curl, openssl, iproute2, gawk, coreutils, util-linux, ...)"
+    fi
+}
+
+install_docker() {
+    log_step "Docker Engine"
+    if have_docker; then
+        log_ok "Docker present: $(docker --version | sed 's/Docker version //') / compose $(docker compose version --short 2>/dev/null)"
+        if ! docker buildx version >/dev/null 2>&1 && dpkg -s docker-ce >/dev/null 2>&1; then
+            log_info "Adding docker-buildx-plugin (BuildKit builder)"
+            DEBIAN_FRONTEND=noninteractive run_logged apt-get install -y docker-buildx-plugin
+        fi
+    else
+        log_info "Docker Engine + compose plugin not found; installing Docker CE from download.docker.com"
+        local -a conflicts=() p
+        for p in docker.io docker-doc docker-compose docker-compose-v2 podman-docker containerd runc; do
+            dpkg -s "$p" >/dev/null 2>&1 && conflicts+=("$p")
+        done
+        if (( ${#conflicts[@]} )); then
+            log_warn "Conflicting distro packages installed: ${conflicts[*]}"
+            confirm "Remove them so Docker CE can be installed?" y || die "Cannot continue with conflicting packages."
+            run_logged apt-get remove -y "${conflicts[@]}"
+        fi
+        run_logged apt-get update
+        run_logged apt-get install -y ca-certificates curl
+        run install -m 0755 -d /etc/apt/keyrings
+        run curl -fsSL "https://download.docker.com/linux/$OS_ID/gpg" -o /etc/apt/keyrings/docker.asc
+        run chmod a+r /etc/apt/keyrings/docker.asc
+        printf 'deb [arch=%s signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/%s %s stable\n' \
+            "$(dpkg --print-architecture)" "$OS_ID" "$OS_CODENAME" \
+            | write_file /etc/apt/sources.list.d/docker.list 644 root:root
+        run_logged apt-get update
+        DEBIAN_FRONTEND=noninteractive run_logged apt-get install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
+        log_ok "Docker CE installed"
+    fi
+    (( DRY_RUN )) && return 0
+    if ! docker_up; then
+        log_info "Starting the Docker daemon"
+        systemctl enable --now docker >/dev/null 2>&1 || service docker start >/dev/null 2>&1 || true
+        local i; for (( i = 0; i < 20; i++ )); do docker_up && break; sleep 1; done
+    fi
+    docker_up || die "Docker daemon is not running (systemctl status docker; journalctl -u docker)."
+    log_ok "Docker daemon running ($(docker info -f '{{.ServerVersion}}' 2>/dev/null))"
+}
+
+ensure_service_account() {
+    log_step "Service account"
+    local u=${CFG[SERVICE_USER]} uid=${CFG[SERVICE_UID]} gid=${CFG[SERVICE_GID]}
+    if id "$u" >/dev/null 2>&1; then
+        log_ok "Account '$u' exists (uid $(id -u "$u"), gid $(id -g "$u"))"
+    else
+        local -a gargs=(--system) uargs=(--system --no-create-home --home-dir /nonexistent
+                                          --shell /usr/sbin/nologin --comment "mealie-tandoor service account")
+        [[ -n "$gid" ]] && gargs+=(--gid "$gid")
+        [[ -n "$uid" ]] && uargs+=(--uid "$uid")
+        getent group "$u" >/dev/null || run groupadd "${gargs[@]}" "$u"
+        run useradd "${uargs[@]}" --gid "$u" "$u"
+        (( DRY_RUN )) || log_ok "Created system account '$u' (nologin, no home, not in docker group)"
+    fi
+    if id -nG "$u" 2>/dev/null | tr ' ' '\n' | has -x docker; then
+        log_warn "'$u' is in the docker group; that grants root-equivalent access. Remove with: gpasswd -d $u docker"
+    fi
+    resolve_ids
+}
+
+resolve_ids() {
+    local u=${CFG[SERVICE_USER]}
+    if id "$u" >/dev/null 2>&1; then
+        PUID=$(id -u "$u"); PGID=$(id -g "$u")
+    else
+        PUID=${CFG[SERVICE_UID]:-10001}; PGID=${CFG[SERVICE_GID]:-10001}   # dry-run / not created yet
+    fi
+}
+
+# -----------------------------------------------------------------------------
+# PORTS
+# -----------------------------------------------------------------------------
+port_listening() { ss -H -ltn 2>/dev/null | awk '{print $4}' | has -E "[:.]$1\$"; }
+port_ours()      { docker ps --filter "label=com.docker.compose.project=$PROJECT_NAME" --format '{{.Ports}}' 2>/dev/null | has -E ":$1->"; }
+port_free()      { ! port_listening "$1" || port_ours "$1"; }
+port_owner() {
+    local c; c=$(docker ps --format '{{.Names}} {{.Ports}}' 2>/dev/null | grep -E ":$1->" | awk '{print $1; exit}') || true
+    [[ -n "$c" ]] && { printf "container '%s'" "$c"; return 0; }
+    c=$(ss -H -ltnp 2>/dev/null | grep -E "[:.]$1 " | sed -n 's/.*users:(("\([^"]*\)".*/\1/p' | head -n1) || true
+    printf '%s' "${c:+process '$c'}"
+}
+next_free_port() { local p=$1; while (( p < 65535 )); do port_free "$p" && { printf '%s' "$p"; return 0; }; p=$((p + 1)); done; printf '%s' "$1"; }
+
+check_ports() {
+    local a p bad=""
+    for a in $(enabled_apps); do
+        p=$(app_cfg "$a" PORT)
+        port_free "$p" && continue
+        log_error "Port $p for ${APP_TITLE[$a]} is already used by $(port_owner "$p" | grep . || echo 'another program'). Next free: $(next_free_port $((p + 1)))"
+        bad=$a
+    done
+    [[ -z "$bad" ]] || die "Change the port (--set $(app_key "$bad" PORT) N, or menu 2), then apply again."
+}
+
+# -----------------------------------------------------------------------------
+# CERTIFICATE (TLS_MODE=files): a checked copy the proxy account can read
+# -----------------------------------------------------------------------------
+check_cert_pair() {
+    local c=${CFG[TLS_CERT_FILE]} k=${CFG[TLS_KEY_FILE]} a h
+    [[ -r "$c" ]] || { log_error "Certificate not found: $c"; return 1; }
+    [[ -r "$k" ]] || { log_error "Private key not found: $k"; return 1; }
+    [[ "$(openssl x509 -in "$c" -noout -pubkey 2>/dev/null)" == "$(openssl pkey -in "$k" -passin pass: -pubout 2>/dev/null)" ]] \
+        && openssl x509 -in "$c" -noout >/dev/null 2>&1 || { log_error "The certificate and key do not belong together, or are not readable PEM files."; return 1; }
+    openssl x509 -in "$c" -noout -checkend 0 >/dev/null 2>&1 || { log_error "The certificate has expired: $c"; return 1; }
+    openssl x509 -in "$c" -noout -checkend 1209600 >/dev/null 2>&1 || log_warn "The certificate expires within 14 days ($(openssl x509 -in "$c" -noout -enddate | cut -d= -f2))."
+    for a in $(enabled_apps); do
+        h=$(url_host "$(app_url "$a")")
+        openssl x509 -in "$c" -noout -checkhost "$h" 2>/dev/null | has 'does match' \
+            || openssl x509 -in "$c" -noout -checkip "$h" 2>/dev/null | has 'does match' \
+            || log_warn "The certificate does not cover '$h': browsers will warn. Set $(app_key "$a" URL) to a name it covers."
+    done
+    return 0
+}
+
+tls_dir() { printf '%s/proxy/tls' "${CFG[DATA_DIR]}"; }
+
+# deploy_cert -> 0 when a new pair was copied, 1 when nothing changed
+deploy_cert() {
+    local d; d=$(tls_dir)
+    if [[ -f "$d/cert.pem" ]] && cmp -s "${CFG[TLS_CERT_FILE]}" "$d/cert.pem" && cmp -s "${CFG[TLS_KEY_FILE]}" "$d/key.pem"; then return 1; fi
+    run install -d -m 0700 -o "$PUID" -g "$PGID" "$d"
+    run install -m 0600 -o "$PUID" -g "$PGID" "${CFG[TLS_CERT_FILE]}" "$d/cert.pem"
+    run install -m 0600 -o "$PUID" -g "$PGID" "${CFG[TLS_KEY_FILE]}" "$d/key.pem"
+}
+
+# cert_refresh  -- run nightly by cron: pick up a renewed certificate
+cert_refresh() {
+    ensure_config
+    [[ "${CFG[TLS_MODE]}" == files ]] || { log_info "TLS_MODE is ${CFG[TLS_MODE]}: no certificate files to refresh."; return 0; }
+    resolve_ids
+    check_cert_pair || die "Certificate not refreshed; the running one was left in place."
+    if deploy_cert; then
+        run docker restart "${CFG[PROXY_CONTAINER]}" >/dev/null
+        log_ok "New certificate in use (expires $(openssl x509 -in "${CFG[TLS_CERT_FILE]}" -noout -enddate | cut -d= -f2))"
+    else
+        log_ok "Certificate unchanged"
+    fi
+}
+
+# -----------------------------------------------------------------------------
+# BUNDLED PROXY (Caddy): HTTPS for both apps
+# -----------------------------------------------------------------------------
+caddy_file() { printf '%s/Caddyfile' "${CFG[INSTALL_DIR]}"; }
+
+site_address() {   # site_address APP -> Caddy site address(es)
+    local p=${GATE_PORT[$1]} h out="" s
+    case "${CFG[TLS_MODE]}" in
+        files) printf 'https://:%s' "$p" ;;
+        internal)   # a certificate needs names: everything the app can be opened at
+            while read -r h; do s="https://$h:$p"; out+="${out:+, }$s"; done < <(app_hosts "$1")
+            printf '%s' "$out" ;;
+    esac
+}
+
+render_caddyfile() {
+    local a first=""
+    for a in $(enabled_apps); do first=${first:-$a}; done
+    printf '# Generated by %s v%s -- do not edit; change settings with the installer.\n' "$SCRIPT_NAME" "$SCRIPT_VERSION"
+    printf '{\n\tadmin off\n\tpersist_config off\n\tauto_https disable_redirects\n'
+    if [[ "${CFG[TLS_MODE]}" == internal ]]; then
+        printf '\tskip_install_trust\n\tdefault_sni %s\n' "$(url_host "$(app_url "$first")")"
+    fi
+    printf '\tservers {\n'
+    [[ -n "${CFG[TRUSTED_PROXIES]}" ]] && printf '\t\ttrusted_proxies static %s\n' "${CFG[TRUSTED_PROXIES]//,/ }"
+    printf '\t\tlistener_wrappers {\n\t\t\thttp_redirect\n\t\t\ttls\n\t\t}\n\t}\n}\n'
+    for a in $(enabled_apps); do
+        printf '\n%s {\n' "$(site_address "$a")"
+        if [[ "${CFG[TLS_MODE]}" == files ]]; then printf '\ttls /tls/cert.pem /tls/key.pem\n'; else printf '\ttls internal\n'; fi
+        printf '\treverse_proxy %s:%s\n}\n' "$a" "${APP_PORT[$a]}"
+    done
+}
+
+# -----------------------------------------------------------------------------
+# COMPOSE
+# -----------------------------------------------------------------------------
+compose_file() { printf '%s/docker-compose.yml' "${CFG[INSTALL_DIR]}"; }
+port_spec() {   # port_spec HOSTPORT CONTAINERPORT
+    local b=${CFG[BIND_ADDRESS]}
+    [[ "$b" == *:* ]] && b="[$b]"
+    printf '%s:%s:%s' "$b" "$1" "$2"
+}
+
+# Tandoor's web server always listens on IPv6 as well and stops with an error on a host without it. There it gets
+# its own configuration back minus that one line, read from the image so it stays that of the installed version.
+nginx_template() { printf '%s/tandoor-nginx.template' "${CFG[INSTALL_DIR]}"; }
+write_nginx_template() {
+    app_on tandoor && [[ ! -e "$IPV6_PROC" ]] || return 0
+    if (( DRY_RUN )); then log_info "[dry-run] no IPv6 on this host: would write $(nginx_template)"; return 0; fi
+    local t
+    t=$(docker run --rm --network none --entrypoint cat "$(image_ref tandoor)" /opt/recipes/http.d/Recipes.conf.template | grep -v 'listen \[::\]') \
+        || die "Could not read Tandoor's web server configuration from $(image_ref tandoor)."
+    printf '%s\n' "$t" | write_file "$(nginx_template)" 644 root:root
+    log_info "This host has no IPv6: Tandoor's web server listens on IPv4 only"
+}
+
+compose_common() {   # compose_common [rw]
+    cat <<EOT
+    pull_policy: never          # pulled by the installer, so updates never happen by surprise
+    user: "$PUID:$PGID"
+    restart: "${CFG[RESTART_POLICY]}"
+    read_only: $([[ "${1:-}" == rw ]] && echo false || echo true)
+    cap_drop: ["ALL"]
+    security_opt: ["no-new-privileges:true"]
+    labels:
+      $LABEL: "$SCRIPT_VERSION"
+    logging:
+      driver: json-file
+      options:
+        max-size: "${CFG[LOG_MAX_SIZE]}"
+        max-file: "${CFG[LOG_MAX_FILE]}"
+EOT
+}
+
+render_db_service() {
+    local a=$1
+    printf '  %s-db:\n    image: "%s"\n    container_name: "%s"\n' "$a" "${CFG[POSTGRES_IMAGE]}" "$(db_container "$a")"
+    compose_common
+    [[ -n "${CFG[POSTGRES_MEM_LIMIT]}" ]] && printf '    mem_limit: "%s"\n' "${CFG[POSTGRES_MEM_LIMIT]}"
+    cat <<EOT
+    shm_size: "128m"
+    stop_grace_period: 60s
+    tmpfs: ["/tmp:mode=1777", "/var/run/postgresql:mode=1777"]
+    networks: [data]
+    volumes:
+      - "$(db_dir "$a"):/var/lib/postgresql/data"
+    environment:
+      TZ: "${CFG[TIMEZONE]}"
+      PGDATA: "/var/lib/postgresql/data"
+      POSTGRES_USER: "$a"
+      POSTGRES_DB: "$a"
+      POSTGRES_PASSWORD: "\${MT_${a^^}_DB_PASSWORD:?start with $SCRIPT_NAME (it injects the secrets)}"
+    healthcheck:
+      test: ["CMD", "pg_isready", "-q", "-h", "127.0.0.1", "-U", "$a"]
+      interval: 5s
+      timeout: 5s
+      retries: 60
+EOT
+}
+
+smtp_env() {   # the same mail server, in each app's own variable names
+    [[ -n "${CFG[SMTP_HOST]}" ]] || return 0
+    local sec=${CFG[SMTP_SECURITY]}
+    if [[ "$1" == mealie ]]; then
+        local s=TLS; [[ $sec == ssl ]] && s=SSL; [[ $sec == none ]] && s=NONE
+        printf '      SMTP_HOST: "%s"\n      SMTP_PORT: "%s"\n      SMTP_AUTH_STRATEGY: "%s"\n      SMTP_FROM_EMAIL: "%s"\n      SMTP_FROM_NAME: "Mealie"\n' \
+            "${CFG[SMTP_HOST]}" "${CFG[SMTP_PORT]}" "$s" "${CFG[SMTP_FROM]}"
+        [[ -n "${CFG[SMTP_USER]}" ]] && printf '      SMTP_USER: "%s"\n      SMTP_PASSWORD: "${MT_SMTP_PASSWORD:?start with %s (it injects the secrets)}"\n' "${CFG[SMTP_USER]}" "$SCRIPT_NAME"
+    else
+        printf '      EMAIL_HOST: "%s"\n      EMAIL_PORT: "%s"\n      EMAIL_USE_TLS: "%s"\n      EMAIL_USE_SSL: "%s"\n      DEFAULT_FROM_EMAIL: "%s"\n' \
+            "${CFG[SMTP_HOST]}" "${CFG[SMTP_PORT]}" "$([[ $sec == starttls ]] && echo 1 || echo 0)" "$([[ $sec == ssl ]] && echo 1 || echo 0)" "${CFG[SMTP_FROM]}"
+        [[ -n "${CFG[SMTP_USER]}" ]] && printf '      EMAIL_HOST_USER: "%s"\n      EMAIL_HOST_PASSWORD: "${MT_SMTP_PASSWORD:?start with %s (it injects the secrets)}"\n' "${CFG[SMTP_USER]}" "$SCRIPT_NAME"
+    fi
+    return 0
+}
+
+render_app_service() {
+    local a=$1 mem d; d=$(app_data "$a")
+    printf '  %s:\n    image: "%s"\n    container_name: "%s"\n' "$a" "$(image_ref "$a")" "$(app_cfg "$a" CONTAINER)"
+    # Tandoor writes its web server configuration into its own program folder at every start
+    if [[ "$a" == tandoor ]]; then compose_common rw; else compose_common; printf '    init: true\n'; fi
+    mem=$(app_cfg "$a" MEM_LIMIT); [[ -n "$mem" ]] && printf '    mem_limit: "%s"\n' "$mem"
+    printf '    stop_grace_period: 30s\n    tmpfs: ["/tmp:mode=1777"]\n    networks: [default%s]\n' "$(app_db "$a" && echo ', data')"
+    app_db "$a" && printf '    depends_on:\n      %s-db:\n        condition: service_healthy\n' "$a"
+    gate_on || printf '    ports:\n      - "%s"\n' "$(port_spec "$(app_cfg "$a" PORT)" "${APP_PORT[$a]}")"
+    [[ -s "$(app_env_file "$a")" ]] && printf '    env_file:\n      - "%s"\n' "$(app_env_file "$a")"
+    printf '    volumes:\n'
+    if [[ "$a" == mealie ]]; then
+        cat <<EOT
+      - "$d/files:/app/data"
+    environment:
+      TZ: "${CFG[TIMEZONE]}"
+      PUID: "$PUID"
+      PGID: "$PGID"
+      BASE_URL: "$(app_url mealie)"
+      ALLOW_SIGNUP: "$([[ "${CFG[MEALIE_SIGNUP]}" == yes ]] && echo true || echo false)"
+EOT
+        [[ -n "${CFG[TRUSTED_PROXIES]}" ]] && printf '      HOST_IP: "%s%s"\n' "${CFG[TRUSTED_PROXIES]}" "$(gate_on && echo ',172.16.0.0/12,192.168.0.0/16,10.0.0.0/8')"
+        if app_db mealie; then
+            cat <<EOT
+      DB_ENGINE: "postgres"
+      POSTGRES_SERVER: "mealie-db"
+      POSTGRES_PORT: "5432"
+      POSTGRES_USER: "mealie"
+      POSTGRES_DB: "mealie"
+      POSTGRES_PASSWORD: "\${MT_MEALIE_DB_PASSWORD:?start with $SCRIPT_NAME (it injects the secrets)}"
+EOT
+        else printf '      DB_ENGINE: "sqlite"\n'; fi
+    else
+        cat <<EOT
+      - "$d/media:/opt/recipes/mediafiles"
+      - "$d/static:/opt/recipes/staticfiles"
+$([[ -e "$IPV6_PROC" ]] || printf '      - "%s:/opt/recipes/http.d/Recipes.conf.template:ro"\n' "$(nginx_template)")
+    environment:
+      TZ: "${CFG[TIMEZONE]}"
+      HOME: "/tmp"
+      TANDOOR_PORT: "${APP_PORT[tandoor]}"
+      GUNICORN_WORKERS: "${CFG[TANDOOR_WORKERS]}"
+      SECRET_KEY: "\${MT_TANDOOR_SECRET_KEY:?start with $SCRIPT_NAME (it injects the secrets)}"
+      ALLOWED_HOSTS: "$(tandoor_allowed)"
+      CSRF_TRUSTED_ORIGINS: "$(tandoor_origins)"
+      ENABLE_SIGNUP: "$([[ "${CFG[TANDOOR_SIGNUP]}" == yes ]] && echo 1 || echo 0)"
+      DB_ENGINE: "django.db.backends.postgresql"
+      POSTGRES_HOST: "tandoor-db"
+      POSTGRES_PORT: "5432"
+      POSTGRES_USER: "tandoor"
+      POSTGRES_DB: "tandoor"
+      POSTGRES_PASSWORD: "\${MT_TANDOOR_DB_PASSWORD:?start with $SCRIPT_NAME (it injects the secrets)}"
+EOT
+    fi
+    smtp_env "$a"
+}
+
+render_compose() {
+    resolve_ids
+    local a
+    printf '# Generated by %s v%s -- do not edit; change settings with the installer.\n' "$SCRIPT_NAME" "$SCRIPT_VERSION"
+    printf '# Secrets are injected by the installer at start time and never written here.\n'
+    printf 'name: %s\n\nservices:\n' "$PROJECT_NAME"
+    for a in $(enabled_apps); do
+        render_app_service "$a" | sed '/^$/d'; printf '\n'
+        if app_db "$a"; then render_db_service "$a"; printf '\n'; fi
+    done
+    if gate_on; then
+        printf '  proxy:\n    image: "%s"\n    container_name: "%s"\n' "${CFG[PROXY_IMAGE]}" "${CFG[PROXY_CONTAINER]}"
+        compose_common
+        # The Caddy binary carries this file capability and will not start if it is dropped
+        printf '    init: true\n    tmpfs: ["/tmp:mode=1777"]\n    cap_add: ["NET_BIND_SERVICE"]\n    mem_limit: "128m"\n    depends_on:\n'
+        for a in $(enabled_apps); do printf '      - %s\n' "$a"; done
+        printf '    ports:\n'
+        for a in $(enabled_apps); do printf '      - "%s"\n' "$(port_spec "$(app_cfg "$a" PORT)" "${GATE_PORT[$a]}")"; done
+        printf '    volumes:\n      - "%s:/etc/caddy/Caddyfile:ro"\n' "$(caddy_file)"
+        printf '      - "%s/proxy/data:/data"\n      - "%s/proxy/config:/config"\n' "${CFG[DATA_DIR]}" "${CFG[DATA_DIR]}"
+        [[ "${CFG[TLS_MODE]}" == files ]] && printf '      - "%s:/tls:ro"\n' "$(tls_dir)"
+        printf '    environment:\n      TZ: "%s"\n      MT_CONFIG_SUM: "%s"\n\n' "${CFG[TIMEZONE]}" "$(render_caddyfile | sha256sum | cut -c1-16)"
+    fi
+    printf 'networks:\n  default: {}\n'
+    any_db && printf '  data:\n    internal: true          # the databases reach nothing but their own app\n'
+    return 0
+}
+
+write_compose() {
+    log_step "Configuration files"
+    resolve_ids
+    write_nginx_template
+    render_compose | write_file "$(compose_file)" 644 root:root
+    if gate_on; then
+        render_caddyfile | write_file "$(caddy_file)" 640 "root:$PGID"
+        if [[ "${CFG[TLS_MODE]}" == files ]]; then deploy_cert || true; fi
+    fi
+    (( DRY_RUN )) || log_ok "Compose file: $(compose_file)$(gate_on && printf '  proxy: %s' "$(caddy_file)")"
+}
+
+# compose_run ARGS...  -- docker compose for this project, secrets passed through its environment only
+compose_run() {
+    local f; f=$(compose_file)
+    # dry-run first: in a dry-run install the compose file was only "written" (printed), so it doesn't exist yet
+    if (( DRY_RUN )); then run docker compose -f "$f" -p "$PROJECT_NAME" "$@"; return 0; fi
+    [[ -f "$f" ]] || die "No compose file yet ($f). Run --install or --apply first."
+    load_secrets
+    local mail=${SECRETS[SMTP_PASSWORD]:-}
+    _log_file RUN "docker compose -f $f -p $PROJECT_NAME $*"
+    MT_TANDOOR_SECRET_KEY="${SECRETS[TANDOOR_SECRET_KEY]:-}" MT_TANDOOR_DB_PASSWORD="${SECRETS[TANDOOR_DB_PASSWORD]:-}" \
+    MT_MEALIE_DB_PASSWORD="${SECRETS[MEALIE_DB_PASSWORD]:-}" MT_SMTP_PASSWORD="$mail" \
+        docker compose -f "$f" -p "$PROJECT_NAME" "$@"
+}
+run_compose_logged() {
+    if (( DRY_RUN )) || [[ -z "$LOG_FILE" ]]; then compose_run "$@"; else compose_run "$@" 2>&1 | tee -a "$LOG_FILE"; fi
+}
+
+container_state() {
+    local v; v=$(docker inspect -f '{{.State.Status}}' "$1" 2>/dev/null | tr -d '[:space:]') || v=""
+    printf '%s' "${v:-absent}"
+}
+container_restarts() { docker inspect -f '{{.RestartCount}}' "$1" 2>/dev/null || echo 0; }
+
+app_curl() {   # app_curl APP PATH [CURL ARGS]  -- ask the app for a page the way a browser on this host would
+    local a=$1 path=$2 b=${CFG[BIND_ADDRESS]} h p scheme=http; shift 2
+    p=$(app_cfg "$a" PORT)
+    [[ "$b" == 0.0.0.0 ]] && b=127.0.0.1
+    [[ "$b" == "::" ]] && b="::1"
+    [[ "$b" == *:* ]] && b="[$b]"
+    tls_on && scheme=https
+    h=$(url_host "$(app_url "$a")"); [[ "$h" == *:* ]] && h="[$h]"
+    # --insecure: this checks that our own proxy answers on this host, not whether the certificate is trusted
+    curl -fsS -m 10 --noproxy '*' --insecure --connect-to "::$b:$p" "$@" "$scheme://$h:$p$path"
+}
+
+# app_answers APP  -- the real test: a page through the published port (and proxy, HTTPS, when used)
+app_answers() { app_curl "$1" "${APP_HEALTH[$1]}" -o /dev/null 2>/dev/null; }
+
+wait_ready() {   # wait_ready APP...
+    (( DRY_RUN )) && return 0
+    local a c i bad=0
+    for a in "$@"; do
+        c=$(app_cfg "$a" CONTAINER)
+        for (( i = 0; i < ${READY_TRIES:-240}; i++ )); do
+            if app_answers "$a"; then log_ok "${APP_TITLE[$a]} is up and answering"; continue 2; fi
+            [[ "$(container_state "$c")" =~ ^(exited|dead|absent)$ ]] && break
+            (( $(container_restarts "$c") > 2 )) && break
+            if gate_on && (( $(container_restarts "${CFG[PROXY_CONTAINER]}") > 2 )); then c=${CFG[PROXY_CONTAINER]}; break; fi
+            sleep 2
+        done
+        log_error "${APP_TITLE[$a]} is not answering (container '$c' $(container_state "$c")). Last log lines:"
+        docker logs --tail 25 "$c" 2>&1 | sed 's/^/    /' >&2 || true
+        bad=1
+    done
+    return "$bad"
+}
+
+# -----------------------------------------------------------------------------
+# IMAGES, and removal of the ones they replace
+# -----------------------------------------------------------------------------
+# get_image APP [force]  -- have the wanted image on this host
+get_image() {
+    local a=$1 mode=${2:-} ref; ref=$(image_ref "$a")
+    if [[ -z "$mode" ]] && docker image inspect "$ref" >/dev/null 2>&1; then log_ok "${APP_TITLE[$a]} image present: $ref"; return 0; fi
+    (( DRY_RUN )) || disk_guard
+    log_step "Pull ${APP_TITLE[$a]} ($ref)"
+    run_logged docker pull "$ref" || die "Could not pull $ref. Does that version exist, and does this host reach the internet?"
+}
+
+get_images() {   # get_images [force]
+    local a r
+    for a in $(enabled_apps); do get_image "$a" "${1:-}"; done
+    for r in $(any_db && printf '%s\n' "${CFG[POSTGRES_IMAGE]}") $(gate_on && printf '%s\n' "${CFG[PROXY_IMAGE]}"); do
+        [[ -z "${1:-}" ]] && docker image inspect "$r" >/dev/null 2>&1 && continue
+        log_step "Pull $r"
+        run_logged docker pull "$r" || die "Could not pull $r."
+    done
+    return 0
+}
+
+current_refs() {
+    local a; for a in $(enabled_apps); do image_ref "$a"; printf '\n'; done
+    any_db && printf '%s\n' "${CFG[POSTGRES_IMAGE]}"
+    gate_on && printf '%s\n' "${CFG[PROXY_IMAGE]}"
+    return 0
+}
+images_file()  { printf '%s/images' "$MT_STATE_DIR"; }
+
+# record_images  -- remember which images this installer brought in: "<ref> <id>" per line
+record_images() {
+    (( DRY_RUN )) && return 0
+    local r id f; f=$(images_file); mkdir -p "$MT_STATE_DIR"
+    while read -r r; do id=$(image_id "$r"); [[ -n "$id" ]] && printf '%s %s\n' "$r" "$id"; done < <(current_refs) >>"$f"
+    sort -u -o "$f" "$f"
+}
+
+# prune_old_images  -- remove images from that list that are no longer current. Only images this installer
+# brought in are considered, and docker itself refuses to remove one a container still uses.
+prune_old_images() {
+    local f r id cur n=0 kept=0; f=$(images_file)
+    [[ -s "$f" ]] || { log_ok "No older images to remove"; return 0; }
+    cur=$(while read -r r; do printf '%s %s\n' "$r" "$(image_id "$r")"; done < <(current_refs))
+    local keep_lines=""
+    while read -r r id; do
+        [[ -z "$r" ]] && continue
+        if grep -qxF "$r $id" <<<"$cur"; then keep_lines+="$r $id"$'\n'; continue; fi
+        docker image inspect "$id" >/dev/null 2>&1 || continue                  # already gone
+        if (( DRY_RUN )); then log_info "[dry-run] docker image rm $r ($id)"; continue; fi
+        if awk '{print $2}' <<<"$cur" | has -xF "$id"; then                    # same image under an old tag
+            docker image rm "$r" >/dev/null 2>&1 || true; continue
+        fi
+        # by tag when the tag still points at the old image, else by ID (a moved tag such as edge leaves it untagged)
+        [[ "$(image_id "$r")" == "$id" ]] && { docker image rm "$r" >/dev/null 2>&1 || true; }
+        # Removing by ID can take every tag with it, so an image that carries a tag of yours is left alone
+        if [[ -n "$(docker image inspect -f '{{range .RepoTags}}{{println .}}{{end}}' "$id" 2>/dev/null | awk 'NF')" ]]; then
+            if [[ "$(image_id "$r")" == "$id" ]]; then kept=$((kept + 1)); keep_lines+="$r $id"$'\n'; fi
+        elif docker image inspect "$id" >/dev/null 2>&1 && ! docker image rm "$id" >/dev/null 2>&1; then kept=$((kept + 1)); keep_lines+="$r $id"$'\n'
+        else n=$((n + 1)); fi
+    done <"$f"
+    (( DRY_RUN )) && return 0
+    printf '%s' "$keep_lines" >"$f"
+    log_ok "Superseded images removed: $n$( (( kept )) && printf ', still in use: %s' "$kept" || true)"
+}
+
+# -----------------------------------------------------------------------------
+# DISK SPACE: warning at 10% free or less, report and cleanup
+# -----------------------------------------------------------------------------
+DISK_WARN_PCT=${DISK_WARN_PCT:-10}
+DISK_MIN_GB=${DISK_MIN_GB:-4}
+docker_root() { local d; d=$(docker info -f '{{.DockerRootDir}}' 2>/dev/null) || d=""; printf '%s' "${d:-/var/lib/docker}"; }
+existing_dir() { local p=$1; while [[ ! -d "$p" && "$p" != / ]]; do p=$(dirname "$p"); done; printf '%s' "$p"; }
+
+# disk_low_list -- "<mount> <avail> <size> <pct free>" for each filesystem in use here that is low
+disk_low_list() {
+    local p
+    for p in "${CFG[DATA_DIR]}" "${CFG[INSTALL_DIR]}" "${CFG[BACKUP_DIR]}" "$(docker_root)" /; do
+        df -P -k "$(existing_dir "$p")" 2>/dev/null | awk 'NR==2'
+    done | awk -v w="$DISK_WARN_PCT" '!seen[$6]++ && $2 > 0 {
+        free = $4 * 100 / $2
+        if (free <= w) printf "%s %.1fG %.1fG %.0f\n", $6, $4/1048576, $2/1048576, free }'
+}
+
+disk_banner() {
+    local low mnt avail size pct; low=$(disk_low_list) || true
+    [[ -z "$low" ]] && return 0
+    printf '\n  %s!! LOW DISK SPACE !!%s\n' "$R" "$NC"
+    while read -r mnt avail size pct; do
+        printf '  %s%s: %s free of %s (%s%%)%s\n' "$R" "$mnt" "$avail" "$size" "$pct" "$NC"
+    done <<<"$low"
+    printf '  Databases, updates and backups fail on a full disk. Press %sK%s for disk use and cleanup.\n' "$B" "$NC"
+}
+
+# disk_guard -- before a pull or build: warn when low, refuse when it would fail part-way
+disk_guard() {
+    local low avail droot; low=$(disk_low_list) || true
+    [[ -n "$low" ]] && log_warn "Low disk space: $(tr '\n' ';' <<<"$low" | sed 's/;$//') (mount, free, size, % free). See --disk."
+    droot=$(docker_root)
+    avail=$(df -P -k "$(existing_dir "$droot")" 2>/dev/null | awk 'NR==2{print $4}')
+    if [[ -n "$avail" ]] && (( avail < DISK_MIN_GB * 1048576 )); then
+        die "Less than $DISK_MIN_GB GB free for Docker ($droot). Free some space first (menu K, or --cleanup)."
+    fi
+}
+
+# disk_notice  -- the same warning inside Tandoor, as its space message (a bar at the top for every signed-in user).
+# A message you wrote yourself is never replaced. Mealie has no place for one.
+readonly NOTICE_MARK="Low disk space on the server"
+readonly NOTICE_PY='
+import os
+from django_scopes import scopes_disabled
+from cookbook.models import Space
+mark, text = os.environ["MT_MARK"], os.environ["MT_TEXT"]
+with scopes_disabled():
+    for s in Space.objects.all():
+        if s.message == "" or s.message.startswith(mark):
+            Space.objects.filter(pk=s.pk).update(message=text[:512])
+print("MT:ok")
+'
+disk_notice() {
+    ensure_config
+    (( DRY_RUN )) && return 0
+    app_on tandoor && docker_up && [[ "$(container_state "${CFG[TANDOOR_CONTAINER]}")" == running ]] || return 0
+    local low mounts text=""; low=$(disk_low_list) || true
+    mounts=$(awk '{print $1}' <<<"$low" | paste -sd' ' -)
+    [[ "$mounts" == "$(state_get disk_notice)" ]] && return 0          # only when something changed: this starts a Python process
+    [[ -n "$low" ]] && text="$NOTICE_MARK: $(awk '{printf "%s%s has %s free of %s (%s%%)", (NR>1 ? ", " : ""), $1, $2, $3, $4}' <<<"$low"). Ask the administrator to run mealie-tandoor --cleanup."
+    if docker exec -e MT_MARK="$NOTICE_MARK" -e MT_TEXT="$text" "${CFG[TANDOOR_CONTAINER]}" \
+        /opt/recipes/venv/bin/python manage.py shell -c "$NOTICE_PY" 2>/dev/null | has '^MT:ok'; then
+        state_set disk_notice "$mounts"
+        if [[ -n "$text" ]]; then log_warn "Low disk space: the warning is now shown in Tandoor"; else log_ok "Disk space is fine again: warning removed from Tandoor"; fi
+    fi
+    return 0
+}
+
+leftovers() {   # copies kept by restores, updates and database upgrades, which nothing deletes on its own
+    find "$(dirname "${CFG[DATA_DIR]}")" -maxdepth 1 -type d -name "$(basename "${CFG[DATA_DIR]}").pre-restore-*" 2>/dev/null
+    find "${CFG[DATA_DIR]}" -mindepth 2 -maxdepth 2 -type d -name 'db.pre-upgrade-*' 2>/dev/null
+    [[ -d "${CFG[BACKUP_DIR]}" ]] && find "${CFG[BACKUP_DIR]}" -maxdepth 1 -type f -name 'pre-update-*.tar.gz' 2>/dev/null
+    return 0
+}
+
+disk_report() {
+    log_step "Disk use"
+    printf '\n  %sFree space%s\n' "$B" "$NC"
+    df -h "$(existing_dir "${CFG[DATA_DIR]}")" "$(existing_dir "${CFG[BACKUP_DIR]}")" "$(existing_dir "$(docker_root)")" 2>/dev/null \
+        | awk 'NR==1 || !seen[$NF]++' | sed 's/^/    /'
+    printf '\n  %sData and backups%s\n' "$B" "$NC"
+    { du -sh "${CFG[DATA_DIR]}"/*/*/ "${CFG[BACKUP_DIR]}" 2>/dev/null || true; } | sort -rh | sed 's/^/    /'
+    local l; l=$(leftovers)
+    [[ -n "$l" ]] && { printf '\n  %sSafety copies from restores and updates%s\n' "$B" "$NC"; while read -r p; do du -sh "$p" 2>/dev/null; done <<<"$l" | sed 's/^/    /'; }
+    if docker_up; then
+        printf '\n  %sDocker totals (all projects)%s\n' "$B" "$NC"; docker system df 2>/dev/null | sed 's/^/    /'
+    fi
+    printf '\n'
+}
+
+clear_leftovers() {
+    local l p; l=$(leftovers)
+    [[ -n "$l" ]] || { log_info "No safety copies to remove."; return 0; }
+    sed 's/^/    /' <<<"$l"
+    confirm "Delete these older copies of your data for good?" n || return 0
+    while read -r p; do safe_path "$p" && run rm -rf -- "$p"; done <<<"$l"
+    log_ok "Safety copies removed"
+}
+
+disk_cleanup_menu() {
+    ensure_config
+    disk_report
+    local c
+    printf '  %sCleanup%s (each asks first)\n' "$B" "$NC"
+    printf '   1) Superseded images                            (only ones this installer brought in)\n'
+    printf '   2) Safety copies from restores and updates\n'
+    printf '   3) Docker build cache older than 7 days         (all projects)\n'
+    printf '   4) Docker images no container uses              (all projects; re-pulled when needed)\n'
+    printf '   0) Back\n'
+    if ! is_tty; then log_info "Run this in a terminal to choose a cleanup."; return 0; fi
+    ask c "Choice" "0"
+    case "$c" in
+        1) if confirm "Remove superseded images?" y; then prune_old_images; fi ;;
+        2) clear_leftovers ;;
+        3) if confirm "Remove Docker build cache older than 7 days (all projects)?" n; then run_logged docker builder prune -f --filter until=168h; fi ;;
+        4) if confirm "Remove every Docker image no container uses (all projects)?" n; then run_logged docker image prune -a -f; fi ;;
+    esac
+    disk_notice
+    return 0
+}
+
+# -----------------------------------------------------------------------------
+# DATABASES (PostgreSQL): dump, load, and moving to a new major version
+# Copies are always made as dumps, so they load on another architecture and in a newer PostgreSQL.
+# -----------------------------------------------------------------------------
+db_version_on_disk() { cat "$(db_dir "$1")/PG_VERSION" 2>/dev/null || true; }
+
+db_wait() {   # db_wait APP  -- over TCP: during first-time setup the server only answers on its socket
+    local i c; c=$(db_container "$1")
+    for (( i = 0; i < 90; i++ )); do
+        docker exec "$c" pg_isready -q -h 127.0.0.1 -U "$1" >/dev/null 2>&1 && return 0
+        [[ "$(container_state "$c")" =~ ^(exited|dead|absent)$ ]] && break
+        sleep 2
+    done
+    log_error "The database of ${APP_TITLE[$1]} is not ready. Last log lines:"
+    docker logs --tail 15 "$c" 2>&1 | sed 's/^/    /' >&2 || true
+    return 1
+}
+
+db_dump() {   # db_dump APP OUT
+    local c; c=$(db_container "$1")
+    [[ "$(container_state "$c")" == running ]] || docker start "$c" >/dev/null 2>&1 || { log_error "The database container '$c' does not exist; start the apps first."; return 1; }
+    db_wait "$1" || return 1
+    ( umask 077; docker exec "$c" pg_dump -h /var/run/postgresql -U "$1" -Fc "$1" >"$2" ) && [[ "$(head -c 5 "$2")" == PGDMP ]] \
+        || { log_error "Dumping the database of ${APP_TITLE[$1]} failed."; return 1; }
+}
+
+# db_load_pending  -- a dump waiting as <data>/<app>/db.dump replaces that app's database. Restores, roll backs and
+# upgrades put it there; it is only removed once it is loaded, so an interrupted run simply continues.
+db_load_pending() {
+    local a d dump
+    for a in $(enabled_apps); do
+        app_db "$a" || continue
+        d=$(db_dir "$a"); dump="$(app_data "$a")/db.dump"
+        [[ -f "$dump" ]] || continue
+        log_step "Load the ${APP_TITLE[$a]} database"
+        safe_path "$d" || die "Unsafe path $d"
+        compose_run rm -sfv "$a" "$a-db" >/dev/null 2>&1 || true
+        rm -rf -- "$d"; install -d -m 0700 -o "$PUID" -g "$PGID" "$d"
+        compose_run up -d --no-deps "$a-db" >/dev/null 2>&1 || die "Could not start the database of ${APP_TITLE[$a]}."
+        db_wait "$a" || die "The database was not loaded; the dump is still in $dump."
+        docker exec -i "$(db_container "$a")" pg_restore -h /var/run/postgresql -U "$a" -d "$a" --no-owner --exit-on-error --single-transaction <"$dump" \
+            || die "Loading the database failed; the dump is still in $dump."
+        rm -f -- "$dump"
+        log_ok "${APP_TITLE[$a]} database loaded"
+    done
+    return 0
+}
+
+# db_check  -- things about the databases that need your decision before anything starts
+db_check() {
+    local a v want last; want=$(pg_major "${CFG[POSTGRES_IMAGE]}")
+    for a in $(enabled_apps); do
+        app_db "$a" && [[ ! -f "$(app_data "$a")/db.dump" ]] || continue
+        v=$(db_version_on_disk "$a")
+        [[ -z "$v" || "$v" == "$want" ]] || die "The ${APP_TITLE[$a]} database was made by PostgreSQL $v and ${CFG[POSTGRES_IMAGE]} cannot open it. Convert it with --db-upgrade ${CFG[POSTGRES_IMAGE]}, or go back with --set POSTGRES_IMAGE postgres:$v"
+    done
+    last=$(state_get mealie_db)
+    if app_on mealie && [[ -n "$last" && "$last" != "${CFG[MEALIE_DB]}" && -d "$(app_data mealie)/files" ]]; then
+        log_warn "Mealie changes from $last to ${CFG[MEALIE_DB]} and starts there with an EMPTY database. To take your recipes along:"
+        log_info "  1. in Mealie, before this change: Settings > Admin Settings > Backups > Create"
+        log_info "  2. after it: the same page, and restore that backup (it stays in the list)"
+        confirm "Is the backup made, and shall Mealie switch now?" n || die "Nothing changed. Go back with: --set MEALIE_DB $last"
+    fi
+    return 0
+}
+
+# db_upgrade IMAGE  -- convert the databases to another PostgreSQL version; the old files stay until you clean up
+db_upgrade() {
+    local img=$1 old a ts c; local -a list=()
+    require_installed
+    docker_up || die "Docker is not running."
+    validate_key POSTGRES_IMAGE "$img" || die "Invalid image '$img' (${CONF_HELP[POSTGRES_IMAGE]})"
+    old=${CFG[POSTGRES_IMAGE]}
+    for a in $(enabled_apps); do app_db "$a" && list+=("$a"); done
+    (( ${#list[@]} )) || die "No PostgreSQL database is in use."
+    a=$(db_version_on_disk "${list[0]}")          # the setting may already name the new version
+    if [[ -n "$a" && "$a" != "$(pg_major "$old")" ]]; then old="postgres:$a"; CFG[POSTGRES_IMAGE]=$old; fi
+    (( $(pg_major "$img") >= $(pg_major "$old") )) || die "$img is older than $old; a dump does not load into an older version."
+    if [[ "$(pg_major "$img")" == "$(pg_major "$old")" ]]; then
+        log_info "Same major version: nothing to convert, only the image changes."
+        CFG[POSTGRES_IMAGE]=$img; save_config; stack_apply; return 0
+    fi
+    log_step "Database upgrade: $old -> $img"
+    log_info "The apps are offline until it is done, usually a minute or two."
+    confirm "Continue?" y || return 0
+    (( DRY_RUN )) && { log_info "[dry-run] would dump, convert and restart"; return 0; }
+    disk_guard; run_logged docker pull "$img" || die "Could not pull $img. Nothing was changed."
+    record_images
+    trap cleanup_tmp EXIT
+    WORK_TMP=$(mktemp -d "${CFG[DATA_DIR]}/.mt-dump.XXXXXX")
+    stop_for_backup
+    if ! ( docker image inspect "$old" >/dev/null 2>&1 || run_logged docker pull "$old"; write_compose >/dev/null
+           for a in "${list[@]}"; do compose_run up -d --no-deps "$a-db" >/dev/null 2>&1; done ); then die "Could not start the databases with $old. Nothing was changed."; fi
+    for a in "${list[@]}"; do db_dump "$a" "$WORK_TMP/$a.dump" || die "Nothing was changed."; done
+    STOPPED_FOR_BACKUP=""
+    compose_run down -v >/dev/null 2>&1
+    ts=$(date +%Y%m%d-%H%M%S)
+    for a in "${list[@]}"; do mv "$(db_dir "$a")" "$(app_data "$a")/db.pre-upgrade-$ts"; mv "$WORK_TMP/$a.dump" "$(app_data "$a")/db.dump"; done
+    CFG[POSTGRES_IMAGE]=$img
+    # shellcheck disable=SC2046
+    if ( ensure_dirs; write_compose; db_load_pending; run_compose_logged up -d --remove-orphans; wait_ready $(enabled_apps) ); then
+        save_config; record_images; prune_old_images
+        log_ok "Databases now run on $img. The old files are kept as db.pre-upgrade-$ts; menu K removes them."
+        return 0
+    fi
+    log_error "The upgrade did not work. Going back to $old."
+    record_images
+    CFG[POSTGRES_IMAGE]=$old
+    compose_run down -v >/dev/null 2>&1 || true
+    for a in "${list[@]}"; do
+        c=$(db_dir "$a"); safe_path "$c" || die "Unsafe path $c"
+        rm -rf -- "$c"; rm -f -- "$(app_data "$a")/db.dump"; mv "$(app_data "$a")/db.pre-upgrade-$ts" "$c"
+    done
+    write_compose; run_compose_logged up -d --remove-orphans
+    # shellcheck disable=SC2046
+    wait_ready $(enabled_apps) || die "The old databases are back in place, but not every app answers; see above."
+    prune_old_images
+    die "Everything runs on $old again, with the same data as before."
+}
+
+# -----------------------------------------------------------------------------
+# STACK
+# -----------------------------------------------------------------------------
+ensure_dirs() {
+    log_step "Folders"
+    resolve_ids
+    local a d
+    run install -d -m 0755 -o root -g root "${CFG[INSTALL_DIR]}"
+    run install -d -m 0750 -o root -g "$PGID" "${CFG[DATA_DIR]}"
+    for a in $(app_on mealie && echo mealie mealie/files) $(app_on tandoor && echo tandoor tandoor/media tandoor/static) $(gate_on && echo proxy proxy/data proxy/config); do
+        run install -d -m 0700 -o "$PUID" -g "$PGID" "${CFG[DATA_DIR]}/$a"
+    done
+    for a in $(enabled_apps); do app_db "$a" && run install -d -m 0700 -o "$PUID" -g "$PGID" "$(db_dir "$a")"; done
+    # After a restore or a UID change the content must belong to the service account
+    for a in $ALL_APPS proxy; do
+        d="${CFG[DATA_DIR]}/$a"
+        if [[ -d "$d" ]] && [[ -n "$(find "$d" ! -uid "$PUID" -print -quit 2>/dev/null)" ]]; then
+            run chown -R "$PUID:$PGID" "$d"; log_info "Re-owned $d to $PUID:$PGID"
+        fi
+    done
+    run install -d -m 0700 -o root -g root "${CFG[BACKUP_DIR]}"
+    (( DRY_RUN )) || log_ok "Data ${CFG[DATA_DIR]} (account ${CFG[SERVICE_USER]})  backups ${CFG[BACKUP_DIR]}"
+}
+
+install_self() {
+    [[ "$SCRIPT_PATH" == "$MT_INSTALL_BIN" ]] && return 0
+    run install -m 0755 "$SCRIPT_PATH" "$MT_INSTALL_BIN"
+    (( DRY_RUN )) || log_ok "Manage it later with: sudo $(basename "$MT_INSTALL_BIN")"
+}
+
+stack_up() {
+    log_step "Start"
+    check_ports
+    (( DRY_RUN )) || db_load_pending
+    log_info "The first start prepares the databases and can take a few minutes."
+    run_compose_logged up -d --remove-orphans
+    # shellcheck disable=SC2046
+    wait_ready $(enabled_apps) || return 1
+    admin_setup
+    show_urls
+}
+
+stack_apply() {   # stack_apply [force]   (force: pull the images again)
+    preflight
+    install_docker
+    check_ports
+    db_check
+    ensure_service_account
+    secrets_init
+    ensure_dirs
+    get_images "${1:-}"
+    write_compose
+    install_self
+    stack_up || die "Not everything came up; see the log lines above. Your data is untouched."
+    record_images
+    prune_old_images
+    cron_apply
+    dashboard_register
+    app_on mealie && state_set mealie_db "${CFG[MEALIE_DB]}"
+    state_set last_apply "$(date '+%F %T')"
+    disk_notice
+}
+
+stack_stop() {
+    log_step "Stop"
+    ensure_config
+    [[ -f "$(compose_file)" ]] || { log_info "Not installed."; return 0; }
+    run_compose_logged down -v          # -v: only the empty volumes the images declare; your data is in folders
+    (( DRY_RUN )) || docker network rm "${PROJECT_NAME}_data" >/dev/null 2>&1 || true       # left over when the last database app was turned off
+    log_ok "Stopped (data kept in ${CFG[DATA_DIR]})"
+}
+
+# Through compose, so changed settings and secrets are picked up (docker restart would keep the old ones)
+stack_restart() {
+    log_step "Restart"
+    ensure_config
+    write_compose
+    run_compose_logged up -d --force-recreate --remove-orphans
+    # shellcheck disable=SC2046
+    wait_ready $(enabled_apps)
+    admin_setup
+    show_urls
+}
+
+address_hint() {   # address_hint APP  -- when the main address is not one this stack serves by itself
+    local u; u=$(app_url "$1")
+    own_host "$(url_host "$u")" && [[ "${u%%://*}" == "$(own_scheme)" ]] && return 0
+    if [[ "$u" == https://* ]] && ! tls_on; then
+        log_info "            (HTTPS name: your reverse proxy sends it to $(host_addr):$(app_cfg "$1" PORT))"
+    fi
+    return 0
+}
+
+show_urls() {
+    ensure_config
+    local a u r
+    for a in $(enabled_apps); do
+        u=$(app_url "$a")
+        log_info "$(printf '%-9s' "${APP_TITLE[$a]}") ${B}$u${NC}"
+        [[ "$u" == "$(lan_url "$a")" ]] || log_info "$(printf '%-9s' '') $(lan_url "$a")"
+        address_hint "$a"
+    done
+    if [[ "${CFG[TLS_MODE]}" == internal ]]; then
+        log_info "Browsers warn until you trust this certificate authority: ${CFG[DATA_DIR]}/proxy/data/caddy/pki/authorities/local/root.crt"
+    fi
+    if app_on tandoor && docker_up; then
+        while read -r r; do
+            [[ -n "$r" ]] && log_warn "Tandoor refused to open at the name '$r' (the page only says Bad Request). Is it yours? Menu A > 6."
+        done < <(tandoor_rejected)
+    fi
+    return 0
+}
+
+show_status() {
+    log_step "Status"
+    ensure_config
+    local a c id
+    row() { printf '    %-14s %s\n' "$1" "$2"; }
+    row "Installer" "v$SCRIPT_VERSION"
+    row "State" "$([[ -f "$(compose_file)" ]] && echo installed || echo 'not installed')  (last apply: $(state_get last_apply | grep . || echo never))"
+    row "Data" "${CFG[DATA_DIR]}  $(du -sh "${CFG[DATA_DIR]}" 2>/dev/null | cut -f1 || true)"
+    row "HTTPS" "${CFG[TLS_MODE]}$([[ "${CFG[TLS_MODE]}" == files && -r "${CFG[TLS_CERT_FILE]}" ]] && printf '  expires %s' "$(openssl x509 -in "${CFG[TLS_CERT_FILE]}" -noout -enddate 2>/dev/null | cut -d= -f2)")"
+    row "Mail" "${CFG[SMTP_HOST]:-off}"
+    row "Backups" "${CFG[BACKUP_FORMAT]}, daily: ${CFG[BACKUP_SCHEDULE]}, newest: $(list_backups | head -n1 | xargs -r basename | grep . || echo none)"
+    row "Vault" "$([[ -f "$SECRETS_FILE" ]] && printf '%s (%s)' "$SECRETS_FILE" "$(secrets_file_backend)" || echo 'not created')"
+    row "Dashboard" "$(dashboard_state)"
+    for a in $ALL_APPS; do
+        printf '\n    %s%s%s\n' "$B" "${APP_TITLE[$a]}" "$NC"
+        app_on "$a" || { row "State" "turned off"; continue; }
+        c=$(app_cfg "$a" CONTAINER)
+        if docker_up; then
+            row "Container" "$c: $(container_state "$c")$(app_answers "$a" && echo ', answering' || echo ', not answering')"
+            id=$(docker inspect -f '{{.Image}}' "$c" 2>/dev/null | cut -c8-19) || id=""
+            row "Image" "$(image_ref "$a")${id:+  ($id)}"
+            if app_db "$a"; then row "Database" "$(db_container "$a"): $(container_state "$(db_container "$a")"), PostgreSQL $(db_version_on_disk "$a" | grep . || echo '?')"
+            else row "Database" "SQLite"; fi
+            app_answers "$a" && app_unclaimed "$a" && log_warn "${APP_TITLE[$a]} has no admin account of yours yet: run --apply, or claim it in the browser."
+        else row "Container" "docker not running"; fi
+        [[ -s "$(app_env_file "$a")" ]] && row "Extra options" "$(app_env_file "$a")"
+    done
+    printf '\n    %sAddresses%s\n' "$B" "$NC"
+    show_urls
+    printf '\n'
+}
+
+show_logs() {   # show_logs WHAT [N] [follow]
+    ensure_config
+    local w=$1 n=${2:-100} c
+    case "$w" in mealie|tandoor) c=$(app_cfg "$w" CONTAINER) ;; mealie-db|tandoor-db) c=$(db_container "${w%-db}") ;; proxy) c=${CFG[PROXY_CONTAINER]} ;;
+        *) die "Logs of what? mealie, tandoor, mealie-db, tandoor-db or proxy." ;; esac
+    if [[ "${3:-}" == follow ]]; then docker logs -f --tail "$n" "$c"; else docker logs --tail "$n" "$c" 2>&1; fi
+}
+
+# -----------------------------------------------------------------------------
+# UPDATES  (safety copy first, automatic roll back when the new version does not come up)
+# -----------------------------------------------------------------------------
+latest_release() {   # newest release version of APP, from the redirect of /releases/latest
+    local u; u=$(curl -fsSL -m 20 -o /dev/null -w '%{url_effective}' "$GITHUB_BASE/$(app_repo "$1")/releases/latest" 2>/dev/null) || return 1
+    u=${u##*/tag/}; u=${u#v}
+    is_semver "$u" && printf '%s' "$u"
+}
+version_newer() { [[ "$1" != "$2" && "$(printf '%s\n%s\n' "$1" "$2" | sort -V | tail -n1)" == "$1" ]]; }
+
+check_updates() {
+    ensure_config
+    log_step "Check for updates"
+    local a v l
+    for a in $(enabled_apps); do
+        v=$(app_cfg "$a" VERSION)
+        l=$(latest_release "$a") || { log_warn "${APP_TITLE[$a]}: could not ask GitHub"; continue; }
+        if ! is_semver "$v"; then log_info "${APP_TITLE[$a]}: follows '$v' (newest release: $l). An update fetches '$v' again."
+        elif version_newer "$l" "$v"; then log_info "${APP_TITLE[$a]}: $v installed, ${B}$l available${NC}"
+        else log_ok "${APP_TITLE[$a]}: $v is the newest release"; fi
+    done
+}
+
+app_snapshot() {   # app_snapshot APP OUT  -- the app must be stopped, its database may run
+    local t rc=0; t=$(mktemp -d "${CFG[BACKUP_DIR]}/.snap.XXXXXX")
+    mkdir "$t/$1"
+    if app_db "$1"; then db_dump "$1" "$t/$1/db.dump" || rc=1; fi
+    (( rc )) || ( umask 077; tar -czf "$2" -C "${CFG[DATA_DIR]}" "$1/$(app_files "$1")" -C "$t" "$1" ) || rc=1
+    rm -rf -- "$t"
+    return "$rc"
+}
+app_rollback_data() {   # put a snapshot back; the database dump is loaded by db_load_pending
+    local d; d="$(app_data "$1")/$(app_files "$1")"
+    safe_path "$d" || die "Unsafe path $d"
+    find "$d" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
+    tar -C "${CFG[DATA_DIR]}" -xzpf "$2" --numeric-owner
+}
+
+update_app() {   # update_app APP [VERSION]
+    local a=$1 want=${2:-} cur c oldref oldid newid snap oldimg=yes
+    require_installed
+    app_on "$a" || { log_info "${APP_TITLE[$a]} is turned off."; return 0; }
+    docker_up || die "Docker is not running."
+    cur=$(app_cfg "$a" VERSION); c=$(app_cfg "$a" CONTAINER)
+    if [[ -z "$want" ]]; then
+        want=$cur
+        if is_semver "$cur"; then
+            want=$(latest_release "$a") || die "Could not find the newest ${APP_TITLE[$a]} release on GitHub."
+            version_newer "$want" "$cur" || { log_ok "${APP_TITLE[$a]} $cur is already the newest release"; return 0; }
+        fi
+    fi
+    valid_version "$want" || die "Invalid version '$want'"
+    if is_semver "$cur" && is_semver "$want" && version_newer "$cur" "$want"; then
+        log_warn "$want is older than $cur. An older version may not be able to read the newer database."
+        confirm "Go back to $want anyway?" n || return 0
+    elif [[ "$cur" != "$want" ]] && ! is_semver "$cur"; then
+        log_warn "Moving from '$cur' to '$want' can be a step back; an older version may not read the newer database."
+        confirm "Continue?" y || return 0
+    fi
+    log_step "Update ${APP_TITLE[$a]}: $cur -> $want"
+    # What the container runs now, which is not always what the local tag points at (e.g. after a manual docker pull)
+    oldref=$(image_ref "$a"); oldid=$(docker inspect -f '{{.Image}}' "$c" 2>/dev/null) || oldid=$(image_id "$oldref")
+    record_images
+    if (( DRY_RUN )); then log_info "[dry-run] would fetch the image, copy the data, restart, and roll back on failure"; return 0; fi
+    # A second tag keeps the old image reachable when a moving tag (edge, latest) is pulled over it
+    if [[ -n "$oldid" ]] && ! docker tag "$oldid" "mealie-tandoor/rollback-$a:previous" 2>/dev/null; then
+        log_warn "The image the container runs is no longer stored on this host, so only its data can be rolled back."
+        confirm "Update anyway?" y || return 0
+        oldimg=""
+    fi
+    CFG[$(app_key "$a" VERSION)]=$want
+    ( get_image "$a" force ) || { docker image rm "mealie-tandoor/rollback-$a:previous" >/dev/null 2>&1 || true; die "Nothing was changed: ${APP_TITLE[$a]} $cur keeps running."; }
+    newid=$(image_id "$(image_ref "$a")")
+    if [[ "$cur" == "$want" && "$newid" == "$oldid" ]]; then
+        docker image rm "mealie-tandoor/rollback-$a:previous" >/dev/null 2>&1 || true
+        log_ok "${APP_TITLE[$a]} is already up to date"; return 0
+    fi
+    snap="${CFG[BACKUP_DIR]}/pre-update-$a-$(date +%Y%m%d-%H%M%S).tar.gz"
+    docker stop -t 30 "$c" >/dev/null 2>&1 || true
+    if ! { need_space "${CFG[BACKUP_DIR]}" "$(app_data "$a")" && app_snapshot "$a" "$snap"; }; then
+        rm -f -- "$snap"; [[ -n "$oldid" && -n "$oldimg" ]] && docker tag "$oldid" "$oldref"
+        docker start "$c" >/dev/null; die "Could not make the safety copy, so nothing was updated."
+    fi
+    log_ok "Safety copy: $snap"
+    if ( write_compose; run_compose_logged up -d --remove-orphans; wait_ready "$a" ); then
+        admin_setup
+        save_config
+        docker image rm "mealie-tandoor/rollback-$a:previous" >/dev/null 2>&1 || true
+        record_images
+        prune_old_images
+        # keep the two newest safety copies of this app
+        find "${CFG[BACKUP_DIR]}" -maxdepth 1 -name "pre-update-$a-*.tar.gz" | sort -r | tail -n +3 | while read -r c; do rm -f -- "$c"; done
+        log_ok "${APP_TITLE[$a]} updated to $want"
+        return 0
+    fi
+    log_error "The new version did not come up. Rolling back to $cur."
+    docker stop -t 30 "$c" >/dev/null 2>&1 || true
+    record_images
+    app_rollback_data "$a" "$snap"
+    if [[ -z "$oldid" || -z "$oldimg" ]] && [[ "$cur" == "$want" ]]; then
+        # Starting the same broken image again could damage the data that was just put back
+        die "The previous data is back in place, but the previous image is gone, so ${APP_TITLE[$a]} is left stopped. Choose a version that works: --update $a VERSION (safety copy: $snap)"
+    fi
+    [[ -n "$oldid" && -n "$oldimg" ]] && docker tag "$oldid" "$oldref"
+    CFG[$(app_key "$a" VERSION)]=$cur
+    write_compose
+    db_load_pending
+    run_compose_logged up -d --remove-orphans
+    docker image rm "mealie-tandoor/rollback-$a:previous" >/dev/null 2>&1 || true
+    if wait_ready "$a"; then prune_old_images; die "Rolled back: ${APP_TITLE[$a]} runs its previous version with its previous data."; fi
+    die "The roll back did not come up either. Your data is in $snap."
+}
+
+update_all() { local a rc=0; for a in $(enabled_apps); do ( update_app "$a" ) || rc=1; load_config; done; return "$rc"; }
+
+# -----------------------------------------------------------------------------
+# DOCKER-DASHBOARD (optional): custom-app entries, so each app gets a name, a card and the certificate
+# -----------------------------------------------------------------------------
+dd_conf_value() { [[ -f "$DD_CONF_FILE" ]] && sed -n "s/^$1=//p" "$DD_CONF_FILE" | head -n1 | tr -d "'\""; return 0; }
+dd_stacks_dir() { local d; d=$(dd_conf_value STACKS_DIR); printf '%s' "${d:-/opt/stacks}"; }
+dd_app_conf()   { printf '%s/custom/%s/app.conf' "$(dd_stacks_dir)" "$1"; }
+dd_present()    { command -v docker-dashboard >/dev/null 2>&1 || [[ -f "$DD_CONF_FILE" ]]; }
+
+dashboard_state() {
+    local a n=""
+    for a in $ALL_APPS; do [[ -f "$(dd_app_conf "$a")" ]] && n+="${n:+, }$a"; done
+    if [[ -n "$n" ]]; then printf 'registered: %s' "$n"
+    elif dd_present; then printf 'docker-dashboard found, not registered (DASHBOARD_LINK=%s)' "${CFG[DASHBOARD_LINK]}"
+    else printf 'docker-dashboard not on this host'; fi
+}
+
+render_dd_conf() {
+    # docker-dashboard brings its own HTTPS, so it talks to the app directly
+    local a=$1 desc
+    if [[ "$a" == mealie ]]; then desc="Recipes, meal plans and shopping lists"; else desc="Recipes, meal plans and shopping lists (Tandoor)"; fi
+    cat <<EOT
+# Written by $SCRIPT_NAME v$SCRIPT_VERSION, which starts and updates the app itself (MANAGED='no').
+# Remove the next line to keep your own edits: the installer then leaves this file alone.
+# mealie-tandoor-managed
+TITLE='${APP_TITLE[$a]}'
+ENABLED='yes'
+KIND='app'
+MANAGED='no'
+PROJECT='$PROJECT_NAME'
+CONTAINER=''
+SUBDOMAIN='$(app_cfg "$a" SUBDOMAIN)'
+SERVICE='$a'
+PORT='${APP_PORT[$a]}'
+TLS='no'
+FLAGS='ws'
+UPSTREAM_URL=''
+HOST_HEADER='proxy'
+FALLBACK_URL='$(own_scheme)://$(host_addr):$(app_cfg "$a" PORT)/'
+DESCRIPTION='$desc'
+EOT
+}
+
+dashboard_register() {
+    ensure_config
+    [[ "${CFG[DASHBOARD_LINK]}" == no ]] && return 0
+    if ! dd_present; then
+        [[ "${CFG[DASHBOARD_LINK]}" == yes ]] && log_warn "DASHBOARD_LINK=yes but docker-dashboard was not found on this host."
+        return 0
+    fi
+    log_step "docker-dashboard"
+    local a f changed=0
+    for a in $ALL_APPS; do
+        f=$(dd_app_conf "$a")
+        if [[ -f "$f" ]] && ! grep -qx '# mealie-tandoor-managed' "$f"; then log_ok "$f was edited by hand; left alone"; continue; fi
+        if ! app_on "$a"; then [[ -f "$f" ]] && { run rm -f -- "$f"; run rmdir --ignore-fail-on-non-empty "$(dirname "$f")"; changed=1; }; continue; fi
+        if [[ -f "$f" ]] && diff -q <(render_dd_conf "$a") "$f" >/dev/null 2>&1; then continue; fi
+        render_dd_conf "$a" | write_file "$f" 644 root:root; changed=1
+    done
+    if (( changed )); then log_ok "Entries written. Activate them with: ${B}sudo docker-dashboard --apply${NC}"; else log_ok "Entries up to date"; fi
+}
+
+# -----------------------------------------------------------------------------
+# SCHEDULE (cron): daily backup, nightly certificate pickup, hourly disk check for the warning inside Tandoor
+# -----------------------------------------------------------------------------
+cron_apply() {
+    local t=${CFG[BACKUP_SCHEDULE]} body=""
+    if [[ "$t" != off ]]; then
+        [[ "${CFG[BACKUP_FORMAT]}" == portable && -z "${CFG[BACKUP_PASSPHRASE_FILE]}" ]] \
+            && log_warn "Daily portable backups need BACKUP_PASSPHRASE_FILE; without it they will fail."
+        body+="$((10#${t##*:})) $((10#${t%%:*})) * * * root $MT_INSTALL_BIN --backup >/dev/null 2>&1"$'\n'
+    fi
+    [[ "${CFG[TLS_MODE]}" == files ]] && body+="41 4 * * * root $MT_INSTALL_BIN --cert-refresh >/dev/null 2>&1"$'\n'
+    app_on tandoor && body+="23 * * * * root $MT_INSTALL_BIN --disk-notice >/dev/null 2>&1"$'\n'
+    if [[ -z "$body" ]]; then
+        if [[ -f "$CRON_FILE" ]]; then run rm -f -- "$CRON_FILE"; log_ok "Scheduled jobs removed"; fi
+        return 0
+    fi
+    printf '# Written by %s; results are in %s\nSHELL=/bin/bash\nPATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\n%s' \
+        "$SCRIPT_NAME" "$MT_LOG_DIR" "$body" | write_file "$CRON_FILE" 644 root:root
+    command -v cron >/dev/null 2>&1 || command -v crond >/dev/null 2>&1 || log_warn "No cron daemon found (apt install cron): scheduled jobs will not run."
+    (( DRY_RUN )) || log_ok "Schedule: $CRON_FILE (backup: $t$([[ "${CFG[TLS_MODE]}" == files ]] && echo ', certificate pickup: 04:41'))"
+}
+
+# -----------------------------------------------------------------------------
+# BACKUP / RESTORE
+# -----------------------------------------------------------------------------
+readonly PORTABLE_MAGIC="MT-BACKUP v1 portable"
+readonly PORTABLE_ITER=600000
+readonly PASSPHRASE_MIN=12
+
+get_passphrase() {
+    local __var=$1 mode=$2 __p="" __src="" __b=""
+    if [[ -n "$PASSPHRASE_FILE_OPT" ]]; then __src=$PASSPHRASE_FILE_OPT
+    elif [[ -n "${MT_BACKUP_PASSPHRASE:-}" ]]; then __p=$MT_BACKUP_PASSPHRASE
+    elif [[ -n "${CFG[BACKUP_PASSPHRASE_FILE]:-}" && -f "${CFG[BACKUP_PASSPHRASE_FILE]}" ]]; then __src=${CFG[BACKUP_PASSPHRASE_FILE]}
+    fi
+    if [[ -n "$__src" ]]; then
+        [[ -r "$__src" ]] || die "Cannot read passphrase file $__src"
+        [[ "$(stat -c %a "$__src")" =~ ^[4-7]00$ ]] || log_warn "$__src is readable by others; chmod 600 it."
+        IFS= read -r __p <"$__src" || true
+    elif [[ -z "$__p" ]]; then
+        is_tty || die "A portable backup needs a passphrase: --passphrase-file FILE, MT_BACKUP_PASSPHRASE, or BACKUP_PASSPHRASE_FILE."
+        while :; do
+            read -rsp "  Backup passphrase: " __p || true; echo
+            [[ "$mode" == existing ]] && break
+            if (( ${#__p} < PASSPHRASE_MIN )); then log_warn "Use at least $PASSPHRASE_MIN characters."; continue; fi
+            read -rsp "  Confirm passphrase: " __b || true; echo
+            [[ "$__p" == "$__b" ]] && break
+            log_warn "Entries did not match, try again."
+        done
+    fi
+    [[ -n "$__p" ]] || die "Empty passphrase."
+    [[ "$mode" == new && ${#__p} -lt $PASSPHRASE_MIN ]] && die "The backup passphrase must be at least $PASSPHRASE_MIN characters."
+    printf -v "$__var" '%s' "$__p"
+}
+
+portable_encrypt() {
+    printf '%s kdf=pbkdf2-sha256 iter=%s cipher=aes-256-cbc\n' "$PORTABLE_MAGIC" "$PORTABLE_ITER"
+    openssl enc -aes-256-cbc -pbkdf2 -iter "$PORTABLE_ITER" -md sha256 -salt -pass fd:3 3<<<"$1"
+}
+
+is_portable_backup() { [[ "$(head -c ${#PORTABLE_MAGIC} "$1" 2>/dev/null)" == "$PORTABLE_MAGIC" ]]; }
+
+portable_decrypt() {
+    local hdr iter
+    hdr=$(head -n1 "$1")
+    [[ "$hdr" == "$PORTABLE_MAGIC "* ]] || return 1
+    iter=$(sed -n 's/.* iter=\([0-9]*\).*/\1/p' <<<"$hdr")
+    [[ "$iter" =~ ^[0-9]+$ ]] || return 1
+    tail -c +$(( ${#hdr} + 2 )) "$1" | openssl enc -d -aes-256-cbc -pbkdf2 -iter "$iter" -md sha256 -pass fd:3 3<<<"$2"
+}
+
+list_backups() {   # newest first, both formats
+    [[ -d "${CFG[BACKUP_DIR]}" ]] || return 0
+    find "${CFG[BACKUP_DIR]}" -maxdepth 1 -type f \( -name 'mealie-tandoor-*.tar.gz' -o -name 'mealie-tandoor-*.mtbak' \) \
+        -printf '%T@ %p\n' | sort -rn | cut -d' ' -f2-
+}
+prune_backups() {
+    local old
+    while IFS= read -r old; do rm -f -- "$old"; log_info "Pruned $old"; done < <(list_backups | tail -n +$(( CFG[BACKUP_KEEP] + 1 )))
+}
+
+# need_space DEST SRC  -- room for an uncompressed copy of SRC?
+need_space() {
+    local need have
+    need=$(du -sk --exclude='static' --exclude='db.pre-upgrade-*' "$2" 2>/dev/null | cut -f1)
+    have=$(df -P -k "$(existing_dir "$1")" | awk 'NR==2{print $4}')
+    (( have > ${need:-0} + 51200 )) && return 0
+    log_error "Not enough free space in $1: needs about $(( ${need:-0} / 1024 + 50 )) MB, has $(( have / 1024 )) MB."
+    return 1
+}
+
+# The apps pause while their files and databases are copied, so both belong to the same moment. PostgreSQL keeps running.
+stop_for_backup() {
+    trap cleanup_tmp EXIT      # also inside the menu's subshell: whatever happens, the apps start again
+    local a c
+    for a in $(enabled_apps); do
+        c=$(app_cfg "$a" CONTAINER)
+        if [[ "$(container_state "$c")" == running ]]; then STOPPED_FOR_BACKUP+=" $c"; docker stop -t 30 "$c" >/dev/null; fi
+    done
+    [[ -n "$STOPPED_FOR_BACKUP" ]] && log_info "Paused:$STOPPED_FOR_BACKUP"
+    return 0
+}
+resume_after_backup() {
+    [[ -n "$STOPPED_FOR_BACKUP" ]] || return 0
+    # shellcheck disable=SC2086
+    if docker start $STOPPED_FOR_BACKUP >/dev/null; then log_info "Started again:$STOPPED_FOR_BACKUP"
+    else log_error "Could not restart:$STOPPED_FOR_BACKUP"; fi
+    STOPPED_FOR_BACKUP=""
+}
+
+do_backup() {
+    ensure_config
+    local fmt=${BACKUP_FORMAT_OPT:-${CFG[BACKUP_FORMAT]}} pp="" out x
+    log_step "Backup ($fmt)"
+    [[ -d "${CFG[DATA_DIR]}" ]] || die "Nothing to back up (${CFG[DATA_DIR]} missing)."
+    out="${CFG[BACKUP_DIR]}/mealie-tandoor-$(date +%Y%m%d-%H%M%S)"
+    if (( DRY_RUN )); then log_info "[dry-run] would pause the apps, write $out.*, and start them again"; return 0; fi
+    load_secrets
+    [[ "$fmt" == portable ]] && get_passphrase pp new          # ask before anything stops
+    install -d -m 0700 -o root -g root "${CFG[BACKUP_DIR]}"
+    need_space "${CFG[BACKUP_DIR]}" "${CFG[DATA_DIR]}" || die "No backup made."
+
+    for x in $ALL_APPS; do
+        if ! app_on "$x" && [[ -d "$(app_data "$x")" ]]; then log_warn "${APP_TITLE[$x]} is turned off, so its data is NOT in this backup. It stays in $(app_data "$x")."; fi
+    done
+    trap cleanup_tmp EXIT
+    WORK_TMP=$(mktemp -d "${CFG[BACKUP_DIR]}/.stage.XXXXXX")
+    mkdir -p "$WORK_TMP/b/data"
+    stop_for_backup
+    # the certificate copy is not needed: it is taken again from TLS_CERT_FILE
+    ( cd "${CFG[DATA_DIR]}" && for x in $(app_on mealie && echo mealie/files) $(app_on tandoor && echo tandoor/media) proxy; do if [[ -d "$x" ]]; then printf '%s\n' "$x"; fi; done ) \
+        | tar -C "${CFG[DATA_DIR]}" --exclude='proxy/tls' -cf - -T - | tar -C "$WORK_TMP/b/data" -xf -
+    for x in $(enabled_apps); do
+        if app_db "$x"; then mkdir -p "$WORK_TMP/b/data/$x"; db_dump "$x" "$WORK_TMP/b/data/$x/db.dump" || die "No backup made."; fi
+    done
+    resume_after_backup
+    mkdir "$WORK_TMP/b/env"
+    for x in $ALL_APPS; do if [[ -s "$(app_env_file "$x")" ]]; then cp "$(app_env_file "$x")" "$WORK_TMP/b/env/$x.env"; fi; done
+    cp "$CONF_FILE" "$WORK_TMP/b/host.conf"
+    if [[ "$fmt" == portable ]]; then
+        ( umask 077; for x in "${!SECRETS[@]}"; do printf '%s=%s\n' "$x" "$(printf '%s' "${SECRETS[$x]}" | base64 -w0)"; done >"$WORK_TMP/b/secrets.env" )
+    else
+        if [[ -f "$SECRETS_FILE" ]]; then cp -p "$SECRETS_FILE" "$WORK_TMP/b/secrets.enc"; fi
+        if [[ -f "$KEY_FILE" ]]; then cp -p "$KEY_FILE" "$WORK_TMP/b/secrets.key"; fi
+    fi
+    printf 'format=1\nkind=%s\ncreated=%s\nhost=%s\ninstaller=%s\nmealie=%s\ntandoor=%s\n' "$fmt" "$(date '+%F %T %z')" \
+        "$(hostname -s)" "$SCRIPT_VERSION" "${CFG[MEALIE_VERSION]}" "${CFG[TANDOOR_VERSION]}" >"$WORK_TMP/b/manifest"
+    ( cd "$WORK_TMP/b" && find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum >SHA256SUMS )
+    if [[ "$fmt" == portable ]]; then
+        out+=.mtbak
+        ( umask 077; tar -C "$WORK_TMP/b" --numeric-owner -czf - . | portable_encrypt "$pp" >"$out.part" ) || { rm -f -- "$out.part"; die "Encrypting the backup failed."; }
+    else
+        out+=.tar.gz
+        ( umask 077; tar -C "$WORK_TMP/b" --numeric-owner -czf "$out.part" . ) || { rm -f -- "$out.part"; die "Writing the backup failed."; }
+    fi
+    mv -f -- "$out.part" "$out"; chmod 600 "$out"
+    rm -rf -- "$WORK_TMP"; WORK_TMP=""
+    log_ok "Backup written: $out ($(du -h "$out" | cut -f1))"
+    if [[ "$fmt" == portable ]]; then
+        log_warn "Without the passphrase this backup cannot be restored. Store the passphrase somewhere else."
+    else
+        log_warn "It holds your databases and the vault: keep it private."
+        [[ "$(secrets_file_backend)" == systemd-creds ]] && log_warn "Its vault opens on THIS host only. For another host use --backup --portable."
+    fi
+    prune_backups
+}
+
+do_restore() {
+    local file=$1 pp kind line k keep fresh=0 st saved
+    [[ -f "$file" ]] || die "No such file: $file"
+    log_step "Restore from $file"
+    ensure_config
+    command -v openssl >/dev/null 2>&1 || die "openssl is needed (apt-get install openssl)."
+    trap cleanup_tmp EXIT
+    WORK_TMP=$(mktemp -d "$(existing_dir "$(dirname "${CFG[DATA_DIR]}")")/.mt-restore.XXXXXX"); chmod 700 "$WORK_TMP"; st=$WORK_TMP
+    if is_portable_backup "$file"; then
+        get_passphrase pp existing
+        portable_decrypt "$file" "$pp" 2>/dev/null | tar -xzf - -C "$st" --no-same-owner 2>/dev/null \
+            || die "Cannot decrypt $file: wrong passphrase, or the file is damaged."
+    else
+        tar -xzf "$file" -C "$st" --no-same-owner || die "Not a readable backup: $file"
+    fi
+    [[ -f "$st/manifest" && -d "$st/data" && -f "$st/SHA256SUMS" && -f "$st/host.conf" ]] || die "$file is not a complete backup made by this installer."
+    [[ -z "$(find "$st" ! -type f ! -type d -print -quit)" ]] || die "The backup contains links or special files; refusing."
+    ( cd "$st" && sha256sum --quiet -c SHA256SUMS ) >/dev/null 2>&1 || die "Checksum mismatch: the backup is damaged."
+    kind=$(sed -n 's/^kind=//p' "$st/manifest")
+    log_ok "Checked: made on $(sed -n 's/^host=//p' "$st/manifest") at $(sed -n 's/^created=//p' "$st/manifest") (Mealie $(sed -n 's/^mealie=//p' "$st/manifest"), Tandoor $(sed -n 's/^tandoor=//p' "$st/manifest"))"
+
+    # Open the backup's secrets before touching anything. The mail password belongs to this host's settings.
+    local mailpw=""
+    if [[ -f "$CONF_FILE" && -f "$SECRETS_FILE" ]]; then load_secrets; mailpw=${SECRETS[SMTP_PASSWORD]:-}; fi
+    if [[ "$kind" == portable ]]; then
+        SECRETS=()
+        while IFS= read -r line; do
+            [[ "$line" =~ ^([A-Z_][A-Z0-9_]*)=(.*)$ ]] || continue
+            k=${BASH_REMATCH[1]}
+            in_list "$k" "${SECRET_KEYS[@]}" && SECRETS[$k]=$(printf '%s' "${BASH_REMATCH[2]}" | base64 -d)
+        done <"$st/secrets.env"
+    elif [[ -f "$st/secrets.enc" ]]; then
+        local sf=$SECRETS_FILE kf=$KEY_FILE
+        SECRETS_FILE="$st/secrets.enc"; KEY_FILE="$st/secrets.key"; SECRETS_LOADED=0
+        load_secrets
+        SECRETS_FILE=$sf; KEY_FILE=$kf
+    fi
+    SECRETS_LOADED=1
+
+    [[ -f "$CONF_FILE" ]] || fresh=1
+    if (( fresh )); then log_info "Nothing installed here yet: using the backup's settings."
+    else log_info "Keeping this host's settings; restoring data, versions and secrets."; fi
+    log_warn "This replaces the data of both apps in ${CFG[DATA_DIR]}. The current data is kept beside it."
+    confirm_typed RESTORE || { log_info "Cancelled."; return 0; }
+    (( DRY_RUN )) && { log_info "[dry-run] would stop, swap the data and start"; return 0; }
+
+    saved=$CONF_FILE; CONF_FILE="$st/host.conf"
+    if (( fresh )); then
+        load_config
+        CFG[SERVICE_UID]=""; CFG[SERVICE_GID]=""; CFG[SECRETS_BACKEND]=auto; CFG[TIMEZONE]=$(detect_timezone)
+        if [[ ! "${CFG[BIND_ADDRESS]}" =~ ^(0\.0\.0\.0|::|127\.0\.0\.1|::1)$ ]] && ! ip -o addr show 2>/dev/null | has -wF -- "${CFG[BIND_ADDRESS]}"; then
+            log_warn "BIND_ADDRESS ${CFG[BIND_ADDRESS]} is not on this host; using 0.0.0.0."; CFG[BIND_ADDRESS]=0.0.0.0
+        fi
+        if [[ "${CFG[TLS_MODE]}" == files && ! -r "${CFG[TLS_CERT_FILE]}" ]]; then
+            log_warn "The certificate ${CFG[TLS_CERT_FILE]} is not on this host; HTTPS uses Caddy's own CA until you set it."; CFG[TLS_MODE]=internal
+        fi
+    else   # the databases belong to the versions they were made with
+        local -A mine=(); for k in "${CONF_KEYS[@]}"; do mine[$k]=${CFG[$k]}; done
+        load_config
+        mine[MEALIE_VERSION]=${CFG[MEALIE_VERSION]}; mine[TANDOOR_VERSION]=${CFG[TANDOOR_VERSION]}; mine[MEALIE_DB]=${CFG[MEALIE_DB]}
+        for k in "${CONF_KEYS[@]}"; do CFG[$k]=${mine[$k]}; done
+    fi
+    CONF_FILE=$saved; CONFIG_LOADED=1
+    (( fresh )) || [[ -z "$mailpw" ]] || SECRETS[SMTP_PASSWORD]=$mailpw
+    if [[ -n "${CFG[SMTP_USER]}" && -z "${SECRETS[SMTP_PASSWORD]:-}" ]]; then
+        log_warn "No mail password for '${CFG[SMTP_USER]}' here: mail login is switched off until you set it again (menu 2 > 5)."; CFG[SMTP_USER]=""
+    fi
+
+    preflight; install_docker
+    if [[ -f "$(compose_file)" ]]; then stack_stop || true; fi
+    keep="${CFG[DATA_DIR]}.pre-restore-$(date +%Y%m%d-%H%M%S)"
+    if [[ -d "${CFG[DATA_DIR]}" ]]; then mv "${CFG[DATA_DIR]}" "$keep"; log_info "Previous data moved to $keep"; fi
+    install -d -m 0755 "$(dirname "${CFG[DATA_DIR]}")"
+    install -d -m 0750 "${CFG[DATA_DIR]}"
+    tar -C "$st/data" -cf - . | tar -C "${CFG[DATA_DIR]}" -xf - --no-same-owner
+    install -d -m 0700 "$MT_CONF_DIR"
+    for k in $ALL_APPS; do    # extra app options: this host's own win
+        if [[ -f "$st/env/$k.env" && ! -s "$(app_env_file "$k")" ]]; then install -m 0600 -o root -g root "$st/env/$k.env" "$(app_env_file "$k")"; fi
+    done
+    rm -f -- "$MT_STATE_DIR/mealie_db" "$MT_STATE_DIR/disk_notice"
+    save_secrets              # sealed again with this host's own backend
+    save_config
+    stack_apply
+    rm -rf -- "$WORK_TMP"; WORK_TMP=""
+    log_ok "Restore complete"
+}
+
+# -----------------------------------------------------------------------------
+# UNINSTALL
+# -----------------------------------------------------------------------------
+uninstall_stack() {
+    log_step "Uninstall"
+    ensure_config
+    log_warn "Removes both apps' containers and images, the compose file and the schedule."
+    log_info "Data (${CFG[DATA_DIR]}), settings and the vault are kept unless you also purge them. To drop only one app: --set MEALIE_ENABLED no, then --apply."
+    confirm_typed UNINSTALL || { log_info "Cancelled."; return 0; }
+    local a f r
+    if docker_up; then
+        if [[ -f "$(compose_file)" ]]; then stack_stop || true; fi
+        while read -r r; do run docker image rm "$r" >/dev/null 2>&1 || log_info "Image kept (in use elsewhere, or already gone): $r"; done < <(current_refs)
+    fi
+    for a in $ALL_APPS; do
+        f=$(dd_app_conf "$a")
+        if [[ -f "$f" ]] && grep -qx '# mealie-tandoor-managed' "$f"; then run rm -f -- "$f"; run rmdir --ignore-fail-on-non-empty "$(dirname "$f")"; fi
+    done
+
+    run rm -f -- "$(compose_file)" "$(caddy_file)" "$(nginx_template)" "$CRON_FILE" "$MT_INSTALL_BIN" "$(images_file)"
+    log_ok "Mealie and Tandoor removed"
+    if confirm "Also delete all data, settings and the vault?" n || [[ "$PURGE_OPT" == 1 ]]; then
+        log_warn "This is permanent. Backups in ${CFG[BACKUP_DIR]} are kept."
+        CONFIRM_KEYWORD=$([[ "$PURGE_OPT" == 1 ]] && echo PURGE-DATA || true)
+        if confirm_typed PURGE-DATA; then
+            safe_path "${CFG[DATA_DIR]}" && run rm -rf -- "${CFG[DATA_DIR]}"
+            while read -r r; do safe_path "$r" && run rm -rf -- "$r"; done < <(leftovers | grep -F '.pre-restore-' || true)
+            run rm -f -- "$CONF_FILE" "$SECRETS_FILE" "$KEY_FILE" "$MT_CONF_DIR/initial-admin-password" "$(app_env_file mealie)" "$(app_env_file tandoor)"
+            run rmdir --ignore-fail-on-non-empty "${CFG[INSTALL_DIR]}" "$MT_CONF_DIR" 2>/dev/null || true
+            run rm -rf -- "$MT_STATE_DIR"
+            log_ok "Data and settings deleted"
+        fi
+    fi
+    if id "${CFG[SERVICE_USER]}" >/dev/null 2>&1 && confirm "Remove the service account '${CFG[SERVICE_USER]}'?" n; then
+        run userdel "${CFG[SERVICE_USER]}" || true
+    fi
+    return 0
+}
+
+# -----------------------------------------------------------------------------
+# INSTALL WIZARD
+# -----------------------------------------------------------------------------
+# ask_valid KEY "Prompt"  -- '-' clears an optional value
+ask_valid() {
+    local k=$1 p=$2 v
+    while :; do
+        ask v "$p" "${CFG[$k]}"
+        [[ "$v" == - ]] && v=""
+        [[ "$k" == *_URL ]] && v=${v%/}
+        validate_key "$k" "$v" && { CFG[$k]=$v; return 0; }
+        log_warn "Invalid value for $k (${CONF_HELP[$k]})"
+        if (( ASSUME_YES )) || ! is_tty; then die "Invalid value '$v' for $k"; fi
+    done
+}
+
+ask_yesno() { if confirm "$2" "$([[ "${CFG[$1]}" == yes ]] && echo y || echo n)"; then CFG[$1]=yes; else CFG[$1]=no; fi; }
+
+wizard_apps() {
+    printf '\n  %sApps%s (run both to compare them; each imports the other'"'"'s recipes)\n' "$B" "$NC"
+    ask_yesno MEALIE_ENABLED  "Install Mealie?"
+    ask_yesno TANDOOR_ENABLED "Install Tandoor?"
+    [[ -n "$(enabled_apps)" ]] || { log_warn "Pick at least one."; is_tty && wizard_apps; }
+    app_on mealie && ask_valid MEALIE_DB "Mealie database (sqlite|postgres)"
+    return 0
+}
+
+wizard_network() {
+    printf '\n  %sAddresses%s\n' "$B" "$NC"
+    local a k p other=""
+    ask_valid BIND_ADDRESS "Publish on (0.0.0.0 = whole network, 127.0.0.1 = only this host's own proxy)"
+    for a in $(enabled_apps); do
+        k=$(app_key "$a" PORT); p=${CFG[$k]}
+        if ! port_free "$p" || [[ "$p" == "$other" ]]; then
+            log_info "Port $p is taken by $(port_owner "$p" | grep . || echo 'another program'); suggesting the next free one."
+            p=$((p + 1)); while ! port_free "$p" || [[ "$p" == "$other" ]]; do p=$((p + 1)); done; CFG[$k]=$p
+        fi
+        ask_valid "$k" "${APP_TITLE[$a]} port"
+        other=${CFG[$k]}
+    done
+}
+
+wizard_tls() {
+    printf '\n  %sHTTPS%s (installing as an app on a phone and offline use need it)\n' "$B" "$NC"
+    printf '   off       plain HTTP, or HTTPS comes from a reverse proxy you already run\n'
+    printf '   files     your own certificate, e.g. a wildcard (picked up again every night after renewal)\n'
+    printf '   internal  a certificate made here; browsers warn until you trust it\n'
+    ask_valid TLS_MODE "HTTPS mode"
+    if [[ "${CFG[TLS_MODE]}" == files ]]; then
+        ask_valid TLS_CERT_FILE "Certificate with chain (PEM)"
+        ask_valid TLS_KEY_FILE  "Private key (PEM)"
+    fi
+    printf '\n  %sNames%s: the exact address you type in the browser, e.g. https://mealie.example.com ("-" = use this host'"'"'s IP)\n' "$B" "$NC"
+    local a k dom; dom=$(dd_conf_value DOMAIN)
+    for a in $(enabled_apps); do
+        k=$(app_key "$a" URL)
+        if [[ -z "${CFG[$k]}" && -n "$dom" && "${CFG[DASHBOARD_LINK]}" != no ]] && dd_present; then CFG[$k]="https://$(app_cfg "$a" SUBDOMAIN).$dom"; fi
+        ask_valid "$k" "${APP_TITLE[$a]} address"
+    done
+    return 0
+}
+
+wizard_accounts() {
+    printf '\n  %sFirst admin account%s (Mealie ships with a public default login, Tandoor lets the first visitor become admin)\n' "$B" "$NC"
+    ask_yesno ADMIN_SETUP "Create your own admin account in new installs, with a generated password?"
+    if [[ "${CFG[ADMIN_SETUP]}" == yes ]]; then
+        ask_valid ADMIN_USER  "User name"
+        ask_valid ADMIN_EMAIL "Email address"
+    fi
+    return 0
+}
+wizard_signup() {
+    app_on mealie  && ask_yesno MEALIE_SIGNUP  "Let anyone who can open Mealie create an account?"
+    app_on tandoor && ask_yesno TANDOOR_SIGNUP "Let anyone who can open Tandoor create an account?"
+    return 0
+}
+wizard_mail() {
+    printf '\n  %sMail%s (optional: invitations and password resets, same server for both apps; "-" = off)\n' "$B" "$NC"
+    ask_valid SMTP_HOST "Mail server"
+    [[ -n "${CFG[SMTP_HOST]}" ]] || return 0
+    ask_valid SMTP_SECURITY "Security (starttls|ssl|none)"
+    ask_valid SMTP_PORT "Port"
+    while :; do
+        ask_valid SMTP_FROM "Sender address"
+        [[ -n "${CFG[SMTP_FROM]}" ]] && break
+        log_warn "Mail needs a sender address."
+        is_tty && (( ! ASSUME_YES )) || die "Set SMTP_FROM."
+    done
+    ask_valid SMTP_USER "Login name ('-' = none)"
+    [[ -n "${CFG[SMTP_USER]}" ]] || return 0
+    load_secrets
+    if [[ -z "${SECRETS[SMTP_PASSWORD]:-}" ]] || confirm "Change the mail password?" n; then set_smtp_password; fi
+}
+wizard_versions() {
+    printf '\n  %sVersions%s (an installed app is better updated with menu 4, which can roll back)\n' "$B" "$NC"
+    local a
+    for a in $(enabled_apps); do ask_valid "$(app_key "$a" VERSION)" "${APP_TITLE[$a]} version"; done
+    app_on tandoor && ask_valid TANDOOR_WORKERS "Tandoor web processes (about 200 MB each)"
+    return 0
+}
+# edit_extra APP  -- any option the app has and this installer does not (single sign-on, AI, LDAP, ...)
+edit_extra() {
+    local f; f=$(app_env_file "$1")
+    if [[ ! -f "$f" ]]; then
+        local doc="https://docs.mealie.io/documentation/getting-started/installation/backend-config/"
+        [[ "$1" == tandoor ]] && doc="https://docs.tandoor.dev/system/configuration/"
+        printf '# Extra options for %s, one NAME=value per line. All of them: %s\n# Put values with a $ in single quotes. What the installer sets itself wins over this file.\n' "${APP_TITLE[$1]}" "$doc" \
+            | write_file "$f" 600 root:root
+    fi
+    log_info "File: $f"
+    local e=${EDITOR:-}; [[ -n "$e" ]] || e=$(command -v nano || command -v vi || true)
+    if is_tty && [[ -n "$e" ]] && (( ! DRY_RUN )); then "$e" "$f"; fi
+    log_info "Apply (A, or --apply) puts it into effect."
+}
+
+choose_host_ip() {
+    local -a ips; local i c cur; mapfile -t ips < <(host_ips); cur=$(detect_ip)
+    printf '\n   0) Detect it each time (now: %s)\n' "${cur:-none found}"
+    for i in "${!ips[@]}"; do printf '   %s) %s\n' "$((i + 1))" "${ips[$i]}"; done
+    ask c "This host's address" 0
+    if [[ "$c" == 0 ]]; then CFG[HOST_IP]=""
+    elif [[ "$c" =~ ^[0-9]+$ ]] && (( c >= 1 && c <= ${#ips[@]} )); then CFG[HOST_IP]=${ips[$((c - 1))]}
+    elif valid_bind "$c"; then CFG[HOST_IP]=$c
+    else log_warn "Not an address: $c"; fi
+}
+
+# menu_addresses  -- which addresses work, and the usual ways to change that
+menu_addresses() {
+    ensure_config
+    local ch
+    while :; do
+        printf '\n  %sAddresses%s   host IP %s%s, Mealie port %s, Tandoor port %s\n\n' "$B" "$NC" "$(host_addr)" \
+            "$([[ -z "${CFG[HOST_IP]}" ]] && echo ' (detected)')" "${CFG[MEALIE_PORT]}" "${CFG[TANDOOR_PORT]}"
+        show_urls
+        printf '\n   1) Use this host'"'"'s IP and port for both apps (automatic)\n'
+        printf '   2) Use a name for Mealie, e.g. https://mealie.example.com\n'
+        printf '   3) Use a name for Tandoor\n'
+        printf '   4) Choose the host IP                    [%s]\n' "${CFG[HOST_IP]:-automatic}"
+        printf '   5) Change ports\n'
+        printf '   6) Accept a name Tandoor refused\n'
+        printf '   7) More names for Tandoor                [%s]\n' "${CFG[TANDOOR_HOSTS]:-none}"
+        printf '   A) Save and apply   0) Back (discard unsaved)\n'
+        read -rp "  Choice: " ch || return 0
+        case "${ch,,}" in
+            1) CFG[MEALIE_URL]=""; CFG[TANDOOR_URL]="" ;;
+            2) ask_valid MEALIE_URL "Mealie address ('-' = automatic)" ;;
+            3) ask_valid TANDOOR_URL "Tandoor address ('-' = automatic)" ;;
+            4) choose_host_ip ;;
+            5) wizard_network ;;
+            6) accept_refused ;;
+            7) ask_valid TANDOOR_HOSTS "Names, comma separated ('-' = none)" ;;
+            a) check_config_consistency && { save_config; menu_action stack_apply; return 0; } ;;
+            0|"") CONFIG_LOADED=0; load_config; return 0 ;;
+        esac
+    done
+}
+
+# accept_refused  -- asks for each one: the log only shows what a browser claimed, so you confirm it is yours
+accept_refused() {
+    local r; local -a list
+    docker_up || { log_warn "Docker is not running."; return 0; }
+    mapfile -t list < <(tandoor_rejected)
+    (( ${#list[@]} )) || { log_info "Tandoor has not refused any name since it last started."; return 0; }
+    for r in "${list[@]}"; do
+        confirm "Is '$r' your own name for Tandoor?" n && CFG[TANDOOR_HOSTS]+="${CFG[TANDOOR_HOSTS]:+,}$r"
+    done
+    return 0
+}
+
+addresses_cli() {
+    log_step "Addresses"
+    show_urls
+    printf '\n'
+    log_info "Automatic, IP and port:   --set TANDOOR_URL \"\"        (MEALIE_URL works the same way)"
+    log_info "A name:                   --set TANDOOR_URL https://tandoor.example.com"
+    log_info "More names for Tandoor:   --set TANDOOR_HOSTS a.lan,b.lan      then --apply"
+}
+
+wizard_paths() {
+    printf '\n  %sPaths%s\n' "$B" "$NC"
+    ask_valid INSTALL_DIR "Install folder"
+    ask_valid DATA_DIR    "Data folder"
+    ask_valid BACKUP_DIR  "Backup folder"
+}
+
+wizard_backup() {
+    printf '\n  %sBackups%s\n' "$B" "$NC"
+    ask_valid BACKUP_SCHEDULE "Daily backup at HH:MM, or off"
+    ask_valid BACKUP_KEEP "Backups to keep"
+    ask_valid BACKUP_FORMAT "Format (host|portable)"
+    [[ "${CFG[BACKUP_FORMAT]}" == portable ]] && ask_valid BACKUP_PASSPHRASE_FILE "Passphrase file for unattended backups"
+    return 0
+}
+
+full_install() {
+    log_step "Install / reconfigure"
+    ensure_config
+    [[ -f "$CONF_FILE" ]] && log_info "Existing settings found; press Enter to keep each value."
+    detect_os; ensure_prereqs          # the port check below needs ss
+    wizard_apps
+    wizard_network
+    wizard_tls
+    wizard_accounts
+    wizard_mail
+    wizard_paths
+    wizard_backup
+    save_config
+    stack_apply
+    log_step "Done"
+    show_urls
+    [[ -f "$MT_CONF_DIR/initial-admin-password" ]] && log_info "Sign in as '${CFG[ADMIN_USER]}'. The password is in $MT_CONF_DIR/initial-admin-password (root only)."
+    return 0
+}
+
+require_installed() {
+    ensure_config
+    [[ -f "$(compose_file)" ]] || die "Not installed yet (menu 1 / --install)."
+}
+
+# -----------------------------------------------------------------------------
+# MENUS
+# -----------------------------------------------------------------------------
+menu_settings() {
+    ensure_config
+    while :; do
+        printf '\n  %sSettings%s   (changes take effect with A)\n' "$B" "$NC"
+        printf '   1) Apps on/off        2) Ports and bind address   3) HTTPS and names\n'
+        printf '   4) Accounts, sign-up  5) Mail server              6) Versions\n'
+        printf '   7) Extra app options (SSO, AI, ...)               8) Backups\n'
+        printf '   9) Paths              D) Addresses                E) Edit one setting   V) View all\n'
+        printf '   A) Save and apply     W) Save only                0) Back (discard unsaved)\n'
+        local ch k; read -rp "  Choice: " ch || return 0
+        case "${ch,,}" in
+            1) wizard_apps ;;
+            2) wizard_network ;;
+            3) wizard_tls ;;
+            4) wizard_accounts; wizard_signup
+               if [[ -f "$(compose_file)" ]] && confirm "Set a new password for '${CFG[ADMIN_USER]}' now?" n; then menu_action set_admin_password; SECRETS_LOADED=0; fi ;;
+            5) wizard_mail ;;
+            6) wizard_versions ;;
+            7) ask k "Options of which app (mealie|tandoor)" mealie
+               if valid_app "$k"; then edit_extra "$k"; else log_warn "Unknown app"; fi ;;
+            8) wizard_backup ;;
+            9) wizard_paths ;;
+            d) menu_addresses; return 0 ;;
+            e) read -rp "  Setting name: " k || true; k=${k^^}
+               if in_list "${k:-_}" "${CONF_KEYS[@]}"; then ask_valid "$k" "$k"; else log_warn "Unknown setting '$k' (V lists them)"; fi ;;
+            v) show_config ;;
+            w) check_config_consistency && save_config ;;
+            a) check_config_consistency && { save_config; menu_action stack_apply; return 0; } ;;
+            0|"") CONFIG_LOADED=0; load_config; return 0 ;;
+        esac
+    done
+}
+
+menu_updates() {
+    menu_action check_updates
+    printf '\n   1) Update everything   2) Mealie only   3) Tandoor only   4) Choose a version\n   5) HTTPS proxy image   6) PostgreSQL to a new major version       0) Back\n'
+    local ch a v; read -rp "  Choice: " ch || return 0
+    case "$ch" in
+        1) menu_action update_all ;;
+        2) menu_action update_app mealie ;;
+        3) menu_action update_app tandoor ;;
+        4) ask a "App (mealie|tandoor)" mealie; valid_app "$a" || { log_warn "Unknown app"; return 0; }
+           ask v "Version" "$(app_cfg "$a" VERSION)"; menu_action update_app "$a" "$v" ;;
+        5) ask_valid PROXY_IMAGE "Caddy image"; save_config; menu_action stack_apply ;;
+        6) ask v "New PostgreSQL image" "${CFG[POSTGRES_IMAGE]}"; menu_action db_upgrade "$v" ;;
+    esac
+    return 0
+}
+
+menu_logs() {
+    printf '\n   1) Mealie   2) Tandoor   3) Tandoor database   4) Proxy   5) Follow one (Ctrl-C stops)\n   6) Installer log of the previous run   0) Back\n'
+    local ch w f; read -rp "  Choice: " ch || return 0
+    case "$ch" in
+        1) menu_action show_logs mealie 100 ;;
+        2) menu_action show_logs tandoor 100 ;;
+        3) menu_action show_logs tandoor-db 100 ;;
+        4) menu_action show_logs proxy 100 ;;
+        5) ask w "mealie, tandoor, mealie-db, tandoor-db or proxy" mealie; menu_action show_logs "$w" 50 follow ;;
+        6) f=$(find "$MT_LOG_DIR" -name 'installer-*.log' 2>/dev/null | sort -r | sed -n 2p)
+           if [[ -n "$f" ]]; then printf '\n  %s%s%s\n' "$B" "$f" "$NC"; tail -n 60 "$f" | sed 's/^/  /'; else log_info "No earlier run."; fi ;;
+    esac
+    return 0
+}
+
+menu_action() {
+    local rc
+    set +e
+    ( set -e; "$@" )
+    rc=$?
+    set -e
+    (( rc == 0 )) || log_warn "Action '$1' ended with rc=$rc (see $LOG_FILE)"
+    return 0
+}
+
+show_banner() {
+    load_config; SECRETS_LOADED=0
+    local inst="${Y}not installed${NC}" mode a st line=""
+    [[ -f "$(compose_file)" ]] && inst="${G}installed${NC}"
+    (( DRY_RUN )) && mode="${Y}DRY-RUN${NC}" || mode="${G}LIVE${NC}"
+    if ! command -v docker >/dev/null 2>&1; then line="docker not installed (1 installs it)"
+    elif ! docker_up; then line="docker not running"
+    else
+        for a in $ALL_APPS; do
+            if app_on "$a"; then st=$(container_state "$(app_cfg "$a" CONTAINER)"); else st="off"; fi
+            line+="${line:+   }${APP_TITLE[$a]}: $st"
+        done
+        gate_on && line+="   Proxy: $(container_state "${CFG[PROXY_CONTAINER]}")"
+    fi
+    printf '\n  %s+--------------------------------------------------------------+%s\n' "$C" "$NC"
+    printf '  %s|%s  %sMealie + Tandoor%s  v%-8s host: %-26s%s|%s\n' "$C" "$NC" "$B" "$NC" "$SCRIPT_VERSION" "$(hostname -s | cut -c1-25)" "$C" "$NC"
+    printf '  %s+--------------------------------------------------------------+%s\n' "$C" "$NC"
+    printf '  %b   Mode: %b\n  %s\n' "$inst" "$mode" "$line"
+    disk_banner
+    backup_banner
+}
+
+# backup_banner -- a schedule is set, the apps are installed, and nothing new was written for two days
+backup_banner() {
+    [[ "${CFG[BACKUP_SCHEDULE]}" != off && -f "$(compose_file)" && -f "$CRON_FILE" ]] || return 0
+    [[ -n "$(find "$CRON_FILE" -mmin +2880 2>/dev/null)" ]] || return 0
+    local n; n=$(list_backups | head -n1) || true
+    [[ -n "$n" && -z "$(find "$n" -mmin +2880 2>/dev/null)" ]] && return 0
+    printf '\n  %sThe daily backup has not run for 2 days or more.%s Check %s and that cron is running.\n' "$Y" "$NC" "$MT_LOG_DIR"
+}
+
+main_menu() {
+    while :; do
+        show_banner
+        printf '\n  %sSetup%s\n' "$B" "$NC"
+        printf '   1) Full install / reconfigure      2) Settings\n'
+        printf '  %sOperate%s\n' "$B" "$NC"
+        printf '   3) Apply (settings -> containers)  4) Updates...\n'
+        printf '   5) Start   6) Stop   7) Restart    8) Status   9) Logs\n'
+        printf '   A) Addresses (IP, port, names)     P) New admin password\n'
+        printf '  %sMaintenance%s\n' "$B" "$NC"
+        printf '   B) Backup   R) Restore...   K) Disk use and cleanup   U) Uninstall...\n'
+        printf '   F) Pull images again               T) Toggle dry-run   S) Self-test   0) Quit\n\n'
+        local ch f; read -rp "  Choice: " ch || exit 0
+        case "${ch,,}" in
+            1) menu_action full_install ;;
+            2) menu_settings ;;
+            3) menu_action stack_apply ;;
+            4) menu_updates ;;
+            5) menu_action start_installed ;;
+            6) menu_action stack_stop ;;
+            7) menu_action restart_installed ;;
+            8) menu_action show_status ;;
+            9) menu_logs ;;
+            a) menu_addresses ;;
+            p) menu_action set_admin_password ;;
+            b) ask f "Backup type: 1 = this host only, 2 = portable (passphrase, any host)" "$([[ ${CFG[BACKUP_FORMAT]} == portable ]] && echo 2 || echo 1)"
+               if [[ "$f" == 2 ]]; then BACKUP_FORMAT_OPT=portable; else BACKUP_FORMAT_OPT=host; fi
+               menu_action do_backup; BACKUP_FORMAT_OPT="" ;;
+            r) list_backups | head -n 5 | sed 's/^/    /' || true
+               ask f "Backup to restore" "$(list_backups | head -n1 || true)"
+               if [[ -n "$f" ]]; then menu_action do_restore "$f"; fi ;;
+            k) menu_action disk_cleanup_menu ;;
+            u) menu_action uninstall_stack ;;
+            f) menu_action stack_apply force ;;
+            t) DRY_RUN=$(( 1 - DRY_RUN )); log_info "Dry-run is now $( ((DRY_RUN)) && echo ON || echo OFF)"; continue ;;
+            s) menu_action self_test ;;
+            0|q) printf '\n  %sGoodbye!%s\n\n' "$G" "$NC"; exit 0 ;;
+            *) printf '  %sInvalid choice%s\n' "$R" "$NC"; sleep 1; continue ;;
+        esac
+        pause
+    done
+}
+start_installed()   { require_installed; stack_up; }
+restart_installed() { require_installed; stack_restart; }
+
+# -----------------------------------------------------------------------------
+# SELF-TEST (no root, no Docker needed)
+# -----------------------------------------------------------------------------
+self_test() {
+    log_step "Self-test ($SCRIPT_NAME v$SCRIPT_VERSION)"
+    local pass=0 fail=0 t
+    t=$(mktemp -d)
+    # each test runs in a subshell: an 'exit' or a changed CFG value cannot leak into the next test
+    st() { if ( set +e; set_default_config; CFG[HOST_IP]=10.9.9.9; MT_CONF_DIR=$t/none; IPV6_PROC=/; LOG_FILE=""; eval "$2" ) >/dev/null 2>&1; then printf '  %s[PASS]%s %s\n' "$G" "$NC" "$1"; pass=$((pass + 1)); else printf '  %s[FAIL]%s %s\n' "$R" "$NC" "$1"; fail=$((fail + 1)); fi; }
+
+    st "bash syntax"                        'bash -n "$SCRIPT_PATH"'
+    st "every setting has default + help"   'for k in "${CONF_KEYS[@]}"; do [[ -v "CFG[$k]" && -n "${CONF_HELP[$k]:-}" ]] || exit 1; done; [[ ${#CFG[@]} -eq ${#CONF_KEYS[@]} && ${#CONF_HELP[@]} -eq ${#CONF_KEYS[@]} ]]'
+    st "defaults validate"                  'for k in "${CONF_KEYS[@]}"; do validate_key "$k" "${CFG[$k]}" || exit 1; done; check_config_consistency'
+    st "conf quote round-trip"              "[[ \"\$(conf_unquote \"\$(conf_quote \"it's \\\$x\")\")\" == \"it's \\\$x\" ]]"
+    st "app URL rules"                      'valid_app_url https://mealie.example.com && valid_app_url http://10.0.0.5:9925 && valid_app_url "http://[::1]:9925" && ! valid_app_url mealie.example.com && ! valid_app_url https://x.com/path && ! valid_app_url "https://x.com\""'
+    st "CIDR rules"                         'valid_cidrs "" && valid_cidrs 10.0.0.1,192.168.0.0/24 && ! valid_cidrs 10.0.0.0/999 && ! valid_cidrs "10.0.0.1;x"'
+    st "host list rules"                    'valid_hosts "" && valid_hosts a.lan,b && ! valid_hosts "a," && ! valid_hosts "*" && ! valid_hosts "a b"'
+    st "version rules"                      'valid_version latest && valid_version 3.33.0 && ! valid_version "a/b" && ! valid_version "-x" && ! valid_version "1 2"'
+    st "PostgreSQL image rules"             'valid_pgimage postgres:17 && valid_pgimage postgres:17.6-bookworm && ! valid_pgimage postgres:17-alpine && ! valid_pgimage postgres && ! valid_pgimage postgres:latest && [[ "$(pg_major reg.lan:5000/postgres:18.1)" == 18 ]]'
+    st "Mealie's public default is refused" '! validate_key ADMIN_EMAIL ChangeMe@example.com && validate_key ADMIN_EMAIL me@example.com'
+    st "safe_path refuses system paths"     '! safe_path / && ! safe_path /opt && ! safe_path /home/x && ! safe_path /opt/x/../etc && safe_path /opt/mealie-tandoor'
+    st "host from URL"                      '[[ "$(url_host https://a.b:1/)" == a.b && "$(url_host "http://[::1]:3000")" == ::1 && "$(url_host http://h)" == h ]]'
+    st "address follows port and HTTPS"     'CFG[BIND_ADDRESS]=10.1.1.1; CFG[MEALIE_PORT]=3005; [[ "$(app_url mealie)" == http://10.1.1.1:3005 ]] && CFG[TLS_MODE]=internal && [[ "$(app_url mealie)" == https://10.1.1.1:3005 ]]'
+    st "own IP: missing port filled in"     'CFG[TANDOOR_URL]=http://10.9.9.9; [[ "$(app_url tandoor)" == http://10.9.9.9:9926 ]] && CFG[TANDOOR_PORT]=3111 && [[ "$(app_url tandoor)" == http://10.9.9.9:3111 ]]'
+    st "other names keep their port"        'CFG[MEALIE_URL]=http://mealie.example.com; [[ "$(app_url mealie)" == http://mealie.example.com ]] && CFG[MEALIE_URL]=https://10.9.9.9 && [[ "$(app_url mealie)" == https://10.9.9.9 ]]'
+    st "Tandoor accepts name, IP and extras" 'CFG[TANDOOR_URL]=https://t.example.com; CFG[TANDOOR_HOSTS]=nas.lan; a=",$(tandoor_allowed),"; for h in t.example.com 10.9.9.9 nas.lan localhost tandoor; do [[ "$a" == *",$h,"* ]] || exit 1; done; [[ "$a" != *"*"* ]]'
+    st "Tandoor form origins"               'CFG[TANDOOR_URL]=https://t.example.com; CFG[TANDOOR_HOSTS]=nas.lan; o=",$(tandoor_origins),"; [[ "$o" == *,https://t.example.com,* && "$o" == *,http://10.9.9.9:9926,* && "$o" == *,https://nas.lan,* ]]'
+    st "refused names are read from the log" 'docker() { echo "Invalid HTTP_HOST header: '"'10.9.9.9:9926'"'. You may"; echo "Invalid HTTP_HOST header: '"'Nas.lan:9926'"'. You may"; echo "Invalid HTTP_HOST header: '"'x\$(id)'"'."; }; [[ "$(tandoor_rejected)" == nas.lan ]]'
+    st "same port for both is refused"      'CFG[MEALIE_PORT]=9926; ! check_config_consistency'
+    st "both apps off is refused"           'CFG[MEALIE_ENABLED]=no; CFG[TANDOOR_ENABLED]=no; ! check_config_consistency'
+    st "container name clash is refused"    'CFG[MEALIE_CONTAINER]=tandoor-db; ! check_config_consistency'
+    st "mail needs a sender"                'CFG[SMTP_HOST]=mail.lan; ! check_config_consistency && CFG[SMTP_FROM]=a@b.lan && check_config_consistency'
+    st "image names"                        '[[ "$(image_ref mealie)" == ghcr.io/mealie-recipes/mealie:v3.33.0 && "$(image_ref tandoor)" == vabene1111/recipes:2.7.11 ]] && CFG[MEALIE_VERSION]=latest && [[ "$(image_ref mealie)" == *:latest ]]'
+    st "version compare"                    'version_newer 2.7.11 2.7.9 && ! version_newer 2.7.9 2.7.11 && ! version_newer 3.33.0 3.33.0'
+    st "compose: direct ports, no proxy"    'c=$(render_compose); grep -qF "0.0.0.0:9925:9000" <<<"$c" && grep -qF "0.0.0.0:9926:8080" <<<"$c" && ! grep -q "^  proxy:" <<<"$c"'
+    st "compose: proxy owns the ports"      'CFG[TLS_MODE]=files; c=$(render_compose); grep -qF "0.0.0.0:9925:9001" <<<"$c" && grep -qF "0.0.0.0:9926:9002" <<<"$c" && ! grep -qF ":9925:9000" <<<"$c"'
+    st "compose: one app only"              'CFG[TANDOOR_ENABLED]=no; c=$(render_compose); grep -q "^  mealie:" <<<"$c" && ! grep -qi "tandoor-db\|^  tandoor:\|postgres" <<<"$c"'
+    st "compose: Mealie on PostgreSQL"      'CFG[MEALIE_DB]=postgres; c=$(render_compose); grep -q "^  mealie-db:" <<<"$c" && grep -qF "POSTGRES_SERVER: \"mealie-db\"" <<<"$c"'
+    st "compose: databases are not published" 'CFG[MEALIE_DB]=postgres; c=$(render_compose); [[ $(grep -c "ports:" <<<"$c") -eq 2 && $(grep -c "networks: \[data\]" <<<"$c") -eq 2 ]] && grep -q "internal: true" <<<"$c"'
+    st "compose: no secrets inside"         'SECRETS_LOADED=1; for k in "${SECRET_KEYS[@]}"; do SECRETS[$k]=TOPSECRET; done; CFG[MEALIE_DB]=postgres; CFG[SMTP_HOST]=m.lan; CFG[SMTP_USER]=u; CFG[TLS_MODE]=internal; c=$(render_compose; render_caddyfile); ! grep -q TOPSECRET <<<"$c"'
+    st "compose: hardened"                  'CFG[TLS_MODE]=files; c=$(render_compose); [[ $(grep -c "no-new-privileges" <<<"$c") -eq 4 && $(grep -c "cap_drop" <<<"$c") -eq 4 && $(grep -c "^    user: " <<<"$c") -eq 4 && $(grep -c "read_only: true" <<<"$c") -eq 3 ]]'
+    st "compose: sign-up stays closed"      'c=$(render_compose); grep -qF "ALLOW_SIGNUP: \"false\"" <<<"$c" && grep -qF "ENABLE_SIGNUP: \"0\"" <<<"$c"'
+    st "compose: mail in both dialects"     'CFG[SMTP_HOST]=m.lan; CFG[SMTP_FROM]=a@b.lan; CFG[SMTP_SECURITY]=ssl; c=$(render_compose); grep -qF "SMTP_AUTH_STRATEGY: \"SSL\"" <<<"$c" && grep -qF "EMAIL_USE_SSL: \"1\"" <<<"$c" && grep -qF "EMAIL_USE_TLS: \"0\"" <<<"$c" && ! grep -q "SMTP_USER\|EMAIL_HOST_USER" <<<"$c"'
+    st "compose: IPv4-only host"            '! grep -q nginx.template <<<"$(render_compose)" && IPV6_PROC=/nonexistent && grep -qF "mealie-tandoor/tandoor-nginx.template:/opt/recipes/http.d/Recipes.conf.template:ro" <<<"$(render_compose)"'
+    st "compose: extra options file"        "MT_CONF_DIR=$t; echo A=1 >$t/mealie.env; c=\$(render_compose); grep -qF '$t/mealie.env' <<<\"\$c\" && ! grep -qF tandoor.env <<<\"\$c\""
+    st "proxy: your certificate"            'CFG[TLS_MODE]=files; c=$(render_caddyfile); [[ $(grep -c "tls /tls/cert.pem /tls/key.pem" <<<"$c") -eq 2 ]] && grep -q http_redirect <<<"$c"'
+    st "proxy: internal CA names"           'CFG[TLS_MODE]=internal; CFG[MEALIE_URL]=https://mealie.lan; grep -q "^https://mealie.lan:9001, " <<<"$(render_caddyfile)"'
+    st "database of another version stops"  "CFG[DATA_DIR]=$t/dd; mkdir -p $t/dd/tandoor/db; echo 16 >$t/dd/tandoor/db/PG_VERSION; MT_STATE_DIR=$t/ns; ! ( db_check ) && CFG[POSTGRES_IMAGE]=postgres:16 && ( db_check )"
+    st "Mealie database switch asks first"  "CFG[DATA_DIR]=$t/de; mkdir -p $t/de/mealie/files $t/st; echo sqlite >$t/st/mealie_db; MT_STATE_DIR=$t/st; ASSUME_YES=1; ( db_check ) && CFG[MEALIE_DB]=postgres && ! ( db_check )"
+    if command -v openssl >/dev/null 2>&1; then
+        st "vault round-trip"               "KEY_FILE=$t/k; SECRETS_FILE=$t/s; printf 'ADMIN_PASSWORD=eA==\n' | secrets_encrypt_to openssl $t/s && [[ \"\$(secrets_decrypt)\" == 'ADMIN_PASSWORD=eA==' ]]"
+        st "portable round-trip"            "printf hello | portable_encrypt 'passphrase-123' >$t/p && is_portable_backup $t/p && [[ \"\$(portable_decrypt $t/p passphrase-123)\" == hello ]]"
+        st "portable: wrong passphrase"     "[[ \"\$(portable_decrypt $t/p wrong-passphrase 2>/dev/null | tr -d '\\0')\" != hello ]]"
+        st "certificate must match key"     "cd $t; openssl req -x509 -newkey rsa:2048 -nodes -keyout a.key -out a.crt -days 30 -subj /CN=x -addext subjectAltName=DNS:*.example.com && openssl genrsa -out b.key 2048; CFG[TLS_CERT_FILE]=$t/a.crt; CFG[TLS_KEY_FILE]=$t/a.key; check_cert_pair && CFG[TLS_KEY_FILE]=$t/b.key && ! check_cert_pair"
+    fi
+    st "disk: 10% rule"                     '[[ -n "$(DISK_WARN_PCT=100 disk_low_list)" && -z "$(DISK_WARN_PCT=-1 disk_low_list)" ]]'
+    st "cron: backup time and disk check"   "CRON_FILE=$t/cron; CFG[BACKUP_SCHEDULE]=03:07; write_file() { cat >\"\$1\"; }; cron_apply; grep -q '^7 3 \* \* \* root .* --backup' $t/cron && grep -q -- --disk-notice $t/cron && CFG[BACKUP_SCHEDULE]=off && CFG[TANDOOR_ENABLED]=no && cron_apply && [[ ! -e $t/cron ]]"
+    st "dashboard entries"                  'grep -qx "PORT=.9000." <<<"$(render_dd_conf mealie)" && grep -qx "SERVICE=.tandoor." <<<"$(render_dd_conf tandoor)"'
+    st "pipes survive a match on line one"  'set -o pipefail; for _ in 1 2 3 4 5; do seq 200000 | has -x 1 || exit 1; done'
+    rm -rf "$t"
+    printf '\n  %s passed, %s failed\n' "$pass" "$fail"
+    (( fail == 0 ))
+}
+
+# -----------------------------------------------------------------------------
+# CLI
+# -----------------------------------------------------------------------------
+PURGE_OPT=0
+usage() {
+    cat <<EOT
+$SCRIPT_NAME v$SCRIPT_VERSION -- Mealie and Tandoor on Docker: install and manage
+
+Usage: sudo $(basename "$SCRIPT_PATH") [options] [action]
+
+Actions (default: interactive menu)
+  --install               Full install / reconfigure (wizard, vault, Docker, containers, admin accounts)
+  --apply                 Put the saved settings into effect
+  --refresh               Pull the current versions again (also PostgreSQL and the proxy), then apply
+  --start | --stop | --restart
+  --status                Settings, container state, addresses
+  --addresses             Every address that works, and any name Tandoor refused
+  --logs WHAT [N]         Last N log lines of mealie, tandoor, mealie-db, tandoor-db or proxy (default 100)
+  --check-updates         Compare with the newest releases
+  --update [APP [VER]]    Update both apps or one, optionally to a given version. Makes a safety copy first and
+                          rolls back by itself when the new version does not come up
+  --db-upgrade IMAGE      Convert the databases to a newer PostgreSQL, e.g. postgres:18; goes back if that fails
+  --show-config           Print all settings
+  --set KEY VALUE         Change one setting (see --show-config), then --apply
+  --extra APP             Edit extra app options such as single sign-on or AI (<conf>/APP.env), then --apply
+  --password              New password for ADMIN_USER in both apps (prompt, or one line on stdin)
+  --smtp-password         Store the mail server password (prompt, or one line on stdin), then --apply
+  --backup [--portable]   Back up data, settings and secrets. Portable: passphrase-encrypted, restores on any host
+  --restore FILE          Restore a backup (keyword RESTORE); works on a host with nothing installed
+  --cert-refresh          Pick up a renewed certificate (runs nightly with TLS_MODE=files)
+  --disk                  Disk use       --cleanup   Disk use, then cleanup choices
+  --disk-notice           Show or clear the low disk space warning inside Tandoor (runs hourly)
+  --prune-images          Remove superseded images this installer brought in
+  --dashboard             Write the docker-dashboard entries
+  --rekey                 Re-encrypt the vault with the configured SECRETS_BACKEND
+  --uninstall [--purge]   Remove the apps (keyword UNINSTALL); --purge also deletes the data
+  --self-test             Run the installer's tests (no root needed)
+  --version | -h, --help
+
+Options
+  --dry-run               Show what would change; change nothing
+  --yes                   Accept defaults for all prompts
+  --passphrase-file FILE  Portable backup passphrase (first line); or set MT_BACKUP_PASSPHRASE
+  --confirm KEYWORD       Pre-answer a typed confirmation (UNINSTALL, RESTORE)
+
+Unattended install
+  sudo ./$(basename "$SCRIPT_PATH") --install --yes
+
+Files
+  $CONF_FILE   settings       $SECRETS_FILE   encrypted vault
+  <DATA_DIR>/mealie, /tandoor    recipes and databases       $MT_LOG_DIR/   run logs (newest $LOG_KEEP)
+EOT
+}
+
+check_root() {
+    [[ $EUID -eq 0 ]] && return 0
+    command -v sudo >/dev/null 2>&1 || die "Run as root (sudo not found)."
+    exec sudo -E bash "$SCRIPT_PATH" "$@"
+}
+
+acquire_lock() {
+    exec 9>"$MT_LOCK_FILE"
+    # a scheduled run waits for an open menu instead of skipping the night's backup
+    if ! is_tty; then flock -w 1800 9 && return 0; fi
+    flock -n 9 || die "Another $SCRIPT_NAME run is in progress ($MT_LOCK_FILE)."
+}
+
+main() {
+    local action="menu" arg1="" arg2="" set_k="" set_v=""; local -a orig=("$@")
+    need() { [[ -n "${2:-}" ]] || die "$1 needs a value"; }
+    while (( $# )); do
+        case "$1" in
+            --install|--apply|--refresh|--start|--stop|--restart|--status|--addresses|--show-config|--check-updates|--password|--smtp-password|--backup|--cert-refresh|--disk|--disk-notice|--cleanup|--prune-images|--dashboard|--rekey|--uninstall|--self-test)
+                             action=${1#--} ;;
+            --logs)          action=logs; need "$1" "${2:-}"; arg1=$2; shift; [[ "${2:-}" =~ ^[0-9]+$ ]] && { arg2=$2; shift; } ;;
+            --update)        action=update
+                             if [[ -n "${2:-}" && "$2" != --* ]]; then valid_app "$2" || die "Unknown app '$2' (mealie or tandoor)"; arg1=$2; shift
+                                 if [[ -n "${2:-}" && "$2" != --* ]]; then arg2=${2#v}; shift; fi
+                             fi ;;
+            --db-upgrade)    action=db-upgrade; need "$1" "${2:-}"; arg1=$2; shift ;;
+            --extra)         action=extra; need "$1" "${2:-}"; valid_app "$2" || die "Unknown app '$2' (mealie or tandoor)"; arg1=$2; shift ;;
+            --set)           action="set"; (( $# >= 3 )) || die "--set needs KEY VALUE"; set_k=$2; set_v=$3; shift 2 ;;
+            --restore)       action=restore; need "$1" "${2:-}"; arg1=$2; shift ;;
+            --portable)      BACKUP_FORMAT_OPT=portable ;;
+            --host-bound)    BACKUP_FORMAT_OPT=host ;;
+            --purge)         PURGE_OPT=1 ;;
+            --passphrase-file) need "$1" "${2:-}"; PASSPHRASE_FILE_OPT=$2; shift ;;
+            --dry-run)       DRY_RUN=1 ;;
+            --yes|-y)        ASSUME_YES=1 ;;
+            --confirm)       need "$1" "${2:-}"; CONFIRM_KEYWORD=$2; shift ;;
+            --version)       printf '%s v%s\n' "$SCRIPT_NAME" "$SCRIPT_VERSION"; exit 0 ;;
+            -h|--help)       usage; exit 0 ;;
+            *)               die "Unknown option '$1' (see --help)" ;;
+        esac
+        shift
+    done
+
+    if [[ "$action" == self-test ]]; then
+        set_default_config; CONFIG_LOADED=1
+        if self_test; then exit 0; else exit 1; fi
+    fi
+
+    check_root "${orig[@]}"
+    # The hourly disk check gives way to anything else that runs, and keeps no log of its own
+    if [[ "$action" == disk-notice ]] && ! is_tty; then
+        exec 9>"$MT_LOCK_FILE"; flock -n 9 || exit 0
+        load_config; disk_notice; exit 0
+    fi
+    init_logging
+    acquire_lock
+    _log_file INFO "$SCRIPT_NAME v$SCRIPT_VERSION action=$action dry_run=$DRY_RUN user=$REAL_USER"
+    load_config
+
+    case "$action" in
+        menu)          is_tty || die "No terminal; use a CLI action (see --help)."; main_menu ;;
+        install)       full_install ;;
+        apply)         stack_apply ;;
+        refresh)       stack_apply force ;;
+        start)         start_installed ;;
+        stop)          stack_stop ;;
+        restart)       restart_installed ;;
+        status)        show_status ;;
+        addresses)     addresses_cli ;;
+        logs)          show_logs "$arg1" "${arg2:-100}" ;;
+        show-config)   show_config ;;
+        check-updates) check_updates ;;
+        update)        require_installed; if [[ -n "$arg1" ]]; then update_app "$arg1" "$arg2"; else update_all; fi ;;
+        db-upgrade)    db_upgrade "$arg1" ;;
+        extra)         edit_extra "$arg1" ;;
+        set)           set_conf_value "$set_k" "$set_v"; save_config; log_info "Run --apply to put it into effect." ;;
+        password)      set_admin_password ;;
+        smtp-password) set_smtp_password; log_info "Run --apply to put it into effect." ;;
+        backup)        do_backup ;;
+        restore)       do_restore "$arg1" ;;
+        cert-refresh)  cert_refresh ;;
+        disk)          disk_report ;;
+        disk-notice)   disk_notice ;;
+        cleanup)       disk_cleanup_menu ;;
+        prune-images)  prune_old_images ;;
+        dashboard)     dashboard_register ;;
+        rekey)         secrets_rekey ;;
+        uninstall)     uninstall_stack ;;
+    esac
+    _log_file INFO "Finished action=$action"
+}
+
+main "$@"
