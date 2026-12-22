@@ -1,0 +1,23 @@
+# Changelog
+
+All notable changes to mealie-tandoor-installer are documented here.
+Author: netgeek1 & Claude (Anthropic). Format follows Keep a Changelog; versions follow Semantic Versioning.
+
+## [1.0.0] - 2026-12-22
+
+First release.
+
+### Added
+- Menu and command-line installer for Mealie 3.33.0 and Tandoor 2.7.11, one or both, on any Ubuntu or Debian Docker host.
+- First admin account created in each app right after the first start, replacing Mealie's public default login and Tandoor's open first-visitor setup. `--password` sets a new one in both apps.
+- A separate PostgreSQL per app on an internal network; SQLite or PostgreSQL for Mealie.
+- `--db-upgrade` converts the databases to a new PostgreSQL major version and goes back by itself on failure.
+- Updates with a safety copy and automatic rollback of image, files and database.
+- Host and portable (passphrase-encrypted) backups with database dumps, daily schedule, stale-backup warning, restore onto an empty host.
+- HTTPS with your own certificate (nightly pickup after renewal) or a local certificate authority, or plain HTTP behind your own proxy.
+- Tandoor accepts this host's addresses automatically; names it refused are shown and can be accepted from the menu.
+- One mail server setting for both apps, and a file per app for any other upstream option.
+- Low disk space banner at 10% free in the menu and inside Tandoor, disk report and cleanup, automatic removal of superseded images.
+- Tandoor starts on hosts without IPv6.
+- Encrypted vault, unprivileged service account, containers without extra privileges.
+- Port conflict detection, docker-dashboard entries, dry-run mode and 47 self-tests.
