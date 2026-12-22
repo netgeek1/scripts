@@ -24,7 +24,7 @@
 set -Eeuo pipefail
 umask 022
 
-readonly SCRIPT_VERSION="1.1.0"
+readonly SCRIPT_VERSION="1.2.0"
 readonly SCRIPT_NAME="mealie-tandoor-installer"
 SCRIPT_PATH="$(readlink -f "${BASH_SOURCE[0]}")"
 readonly SCRIPT_PATH
@@ -1308,8 +1308,8 @@ render_importer_service() {
     printf '    tmpfs: ["/tmp:mode=1777"]\n    networks: [default]\n    command: ["python3", "-u", "/app/importer.py"]\n'
     gate_on || printf '    ports:\n      - "%s"\n' "$(port_spec "${CFG[IMPORTER_PORT]}" "${APP_PORT[importer]}")"
     printf '    volumes:\n      - "%s:/app:ro"\n    environment:\n' "$(importer_dir)"
-    printf '      TZ: "%s"\n      PYTHONDONTWRITEBYTECODE: "1"\n      PYTHONIOENCODING: "utf-8"\n      MT_VERSION: "%s"\n      MT_PORT: "%s"\n      MT_TRUST_XFF: "%s"\n      MT_APP_SUM: "%s"\n' \
-        "${CFG[TIMEZONE]}" "$SCRIPT_VERSION" "${APP_PORT[importer]}" "$(gate_on && echo 1 || echo 0)" "$(emit_importer | sha256sum | cut -c1-16)"
+    printf '      TZ: "%s"\n      PYTHONDONTWRITEBYTECODE: "1"\n      PYTHONIOENCODING: "utf-8"\n      MT_VERSION: "%s"\n      MT_PORT: "%s"\n      MT_TRUST_XFF: "%s"\n      MT_DELAY: "%s"\n      MT_APP_SUM: "%s"\n' \
+        "${CFG[TIMEZONE]}" "$SCRIPT_VERSION" "${APP_PORT[importer]}" "$(gate_on && echo 1 || echo 0)" "${IMPORT_DELAY:-3}" "$(emit_importer | sha256sum | cut -c1-16)"
     for a in $(enabled_apps); do
         printf '      MT_%s_API: "http://%s:%s"\n      MT_%s_URL: "%s"\n' "${a^^}" "$a" "${APP_PORT[$a]}" "${a^^}" "$(app_url "$a")"
     done
@@ -2484,27 +2484,92 @@ open_editor() {
 # -----------------------------------------------------------------------------
 # IMPORT A RECIPE (terminal version of the importer page)
 # -----------------------------------------------------------------------------
-# importer_run ACTION USER PASSWORD TARGETS  -- text on stdin; the password goes through stdin as well
-importer_run() { { printf '%s\n%s\n%s\n' "$2" "$3" "$4"; cat; } | docker exec -i "${CFG[IMPORTER_CONTAINER]}" python3 /app/importer.py "$1"; }
+IMPORT_TOKENS="" IMPORT_NOTE=""
+# importer_run ACTION TARGETS  -- text on stdin; the sign-in goes through stdin as well, never on a command line
+importer_run() { { printf '@tokens\n%s\n%s\n' "$IMPORT_TOKENS" "$2"; cat; } | docker exec -i "${CFG[IMPORTER_CONTAINER]}" python3 /app/importer.py "$1"; }
 
-import_recipe() {   # import_recipe [LINK|-]
-    local in=${1:-} to=${IMPORT_TO:-} user pw rc link="" gaps=""
+# import_login TARGETS  -- once per run: Tandoor allows only a few sign-ins a minute
+import_login() {
+    local user=${CFG[ADMIN_USER]} pw rc err="$WORK_TMP/login"
+    load_secrets; pw=${SECRETS[ADMIN_PASSWORD]:-}
+    while :; do
+        if [[ -n "$pw" ]]; then
+            rc=0; IMPORT_TOKENS=$(printf '%s\n%s\n%s\n' "$user" "$pw" "$1" | docker exec -i "${CFG[IMPORTER_CONTAINER]}" python3 /app/importer.py login 2>"$err") || rc=$?
+            (( rc == 0 )) && return 0
+            log_warn "$(cat "$err")"
+            (( rc == 4 )) || die "Could not sign in."
+        fi
+        is_tty || die "The stored password of '$user' is no longer right. Set a new one with --password, or import in a terminal."
+        ask user "Your user name in the app" "$user"
+        read -rsp "  Password: " pw || true; echo
+        [[ -n "$pw" ]] || { log_info "Cancelled."; return 1; }
+    done
+}
+
+# import_one FILE TARGETS MODE  -- MODE: single (you check it), new (several links: saves complete ones by itself and
+# skips apps that have it), again (another copy). -> 0 saved, 1 failed, 2 you have it already, 3 not saved by choice, 4 sign-in expired
+import_one() {
+    local t=$1 to=$2 mode=$3 rc=0 gaps="" line name doc="$WORK_TMP/recipe.txt" err="$WORK_TMP/messages" act=read
+    IMPORT_NOTE=""
+    [[ "$mode" == new ]] && act=readnew
+    importer_run "$act" "$to" <"$t" >"$doc" 2>"$err" || rc=$?
+    case $rc in
+        0) ;;
+        3) gaps=$(sed -n 's/^# !! //p' "$doc" | paste -sd' ' -) ;;
+        4) return 4 ;;
+        5) IMPORT_NOTE=$(cat "$doc"); return 2 ;;
+        *) IMPORT_NOTE=$(cat "$err"); IMPORT_NOTE=${IMPORT_NOTE:-the importer stopped}; return 1 ;;
+    esac
+    if [[ "$mode" == single && -s "$err" ]]; then
+        log_warn "$(cat "$err")"
+        is_tty || (( ASSUME_YES )) || { IMPORT_NOTE="Add --yes to save another copy."; return 1; }
+    fi
+    line=$(sed -n 's/^# save to: //p' "$doc"); [[ -z "$line" ]] || to=$line
+    line=$(sed -n 's/^# lines not used: //p' "$doc")
+    [[ -z "$line" || -n "$gaps" || "$mode" == single ]] || log_info "$line line(s) of the caption not used"
+    if ! is_tty; then
+        [[ -z "$gaps" ]] || { IMPORT_NOTE="The caption could not be split completely: $gaps Import it on the importer page or in a terminal, where you can correct it."; return 1; }
+    elif [[ -n "$gaps" || ( "$mode" == single && $ASSUME_YES == 0 ) ]]; then
+        [[ -z "$gaps" ]] || { log_warn "$gaps The caption is at the end of the file: move its lines to the right section."; pause; }
+        open_editor "$doc" || { IMPORT_NOTE="no editor"; return 1; }
+    fi
+    while :; do
+        name=$(sed -n 's/^Name: *//p' "$doc" | head -n1)
+        if is_tty && [[ "$mode" == single || -n "$gaps" ]]; then confirm "Save '$name' to ${to% }?" y || { IMPORT_NOTE="skipped by you"; return 3; }; fi
+        (( DRY_RUN )) && { log_info "[dry-run] would save '$name'"; return 0; }
+        rc=0; importer_run save "$to" <"$doc" >"$WORK_TMP/saved" 2>"$err" || rc=$?
+        while IFS= read -r line; do log_ok "Saved in $line"; done <"$WORK_TMP/saved"
+        (( rc == 0 )) && { [[ ! -s "$err" ]] || log_warn "$(cat "$err")"; return 0; }
+        (( rc == 4 )) && return 4
+        IMPORT_NOTE=$(cat "$err")
+        # one app has it now: only the other is left, and "new" finds that out by itself
+        is_tty && [[ ! -s "$WORK_TMP/saved" && ( "$mode" == single || -n "$gaps" ) ]] && (( ! ASSUME_YES )) || return 1
+        log_warn "$IMPORT_NOTE"
+        confirm "Correct the recipe and try again?" y || return 1
+        open_editor "$doc" || return 1
+    done
+}
+
+import_recipe() {   # import_recipe [LINKS|-]
+    local in=${1:-} to=${IMPORT_TO:-} t rc link=""
     require_installed
     app_on importer || die "The importer is turned off (--set IMPORTER_ENABLED yes, then --apply)."
     docker_up && [[ "$(container_state "${CFG[IMPORTER_CONTAINER]}")" == running ]] || die "The importer is not running (menu 5 / --start)."
-    log_step "Import a recipe"
-    user=${CFG[ADMIN_USER]}
+    log_step "Import recipes"
     trap cleanup_tmp EXIT
-    WORK_TMP=$(mktemp -d); chmod 700 "$WORK_TMP"
-    local t="$WORK_TMP/input" doc="$WORK_TMP/recipe.txt" err="$WORK_TMP/messages"
+    WORK_TMP=$(mktemp -d); chmod 700 "$WORK_TMP"; t="$WORK_TMP/input"
     if [[ "$in" == - ]]; then cat >"$t"
     elif [[ -n "$in" ]]; then printf '%s\n' "$in" >"$t"
     else
-        is_tty || die "Give a link, or - to read a caption from stdin."
-        read -rp "  Instagram link (Enter = paste a caption in the editor): " link || true
+        is_tty || die "Give one or more links, or - to read links or a caption from stdin."
+        read -rp "  Instagram links, with spaces between (Enter = paste links or a caption in the editor): " link || true
         if [[ -n "$link" ]]; then printf '%s\n' "$link" >"$t"; else : >"$t"; open_editor "$t" || return 1; fi
     fi
     [[ -n "$(tr -d '[:space:]' <"$t")" ]] || { log_info "Nothing to import."; return 0; }
+    # split needs no sign-in, so a wrong list is noticed first
+    local -a items=()
+    { printf '\n\n\n'; cat "$t"; } | docker exec -i "${CFG[IMPORTER_CONTAINER]}" python3 /app/importer.py split >"$WORK_TMP/items" 2>"$WORK_TMP/messages" || die "$(cat "$WORK_TMP/messages")"
+    mapfile -t items <"$WORK_TMP/items"
 
     if [[ -z "$to" ]]; then
         to=both
@@ -2512,44 +2577,64 @@ import_recipe() {   # import_recipe [LINK|-]
     fi
     in_list "$to" mealie tandoor both || die "Choose mealie, tandoor or both."
     if [[ "$to" == both ]]; then to=$(enabled_apps); else app_on "$to" || die "${APP_TITLE[$to]} is turned off."; fi
+    import_login "$to" || return 0
+    if (( ${#items[@]} > 1 )); then import_many "$to"; return; fi
 
-    load_secrets; pw=${SECRETS[ADMIN_PASSWORD]:-}
     while :; do
-        rc=4
-        if [[ -n "$pw" ]]; then rc=0; importer_run read "$user" "$pw" "$to" <"$t" >"$doc" 2>"$err" || rc=$?; fi
+        rc=0; import_one "$t" "$to" single || rc=$?
         case $rc in
-            0|3) break ;;
-            4)  [[ ! -s "$err" ]] || log_warn "$(cat "$err")"
-                is_tty || die "The stored password of '$user' is no longer right. Set a new one with --password, or import in a terminal."
-                ask user "Your user name in the app" "$user"
-                read -rsp "  Password: " pw || true; echo
-                [[ -n "$pw" ]] || { log_info "Cancelled."; return 0; } ;;
-            *)  log_warn "$(cat "$err")"
-                is_tty && (( ! ASSUME_YES )) || die "Nothing was imported."
-                confirm "Paste the caption in the editor now?" y || return 0
-                printf '\n\n' >>"$t"; open_editor "$t" || return 1 ;;
+            0|3) (( rc == 0 )) || log_info "Not saved."; return 0 ;;
+            4)   log_warn "The sign-in has expired."; import_login "$to" || return 1 ;;
+            *)   log_warn "$IMPORT_NOTE"
+                 is_tty && (( ! ASSUME_YES )) && [[ ! -s "$WORK_TMP/saved" && ! -s "$WORK_TMP/recipe.txt" ]] || die "Not everything was saved."
+                 confirm "Paste the caption in the editor now?" y || return 1
+                 printf '\n\n' >>"$t"; open_editor "$t" || return 1 ;;
         esac
     done
-    [[ ! -s "$err" ]] || log_warn "$(cat "$err")"
-    (( rc == 3 )) && gaps=1
-    if ! is_tty; then
-        [[ -z "$gaps" ]] || die "The caption could not be split completely: $(sed -n 's/^# !! //p' "$doc" | paste -sd' ' -) Import it on the importer page or in a terminal, where you can correct it."
-        [[ ! -s "$err" ]] || (( ASSUME_YES )) || die "Add --yes to save another copy."
-    elif [[ -n "$gaps" ]] || (( ! ASSUME_YES )); then
-        [[ -z "$gaps" ]] || { log_warn "$(sed -n 's/^# !! //p' "$doc" | paste -sd' ' -) The caption is at the end of the file: move its lines to the right section."; pause; }
-        open_editor "$doc" || return 1
-    fi
-    while :; do
-        if is_tty; then confirm "Save '$(sed -n 's/^Name: *//p' "$doc" | head -n1)' to ${to% }?" y || { log_info "Not saved."; return 0; }; fi
-        (( DRY_RUN )) && { log_info "[dry-run] would save the recipe"; return 0; }
-        rc=0; importer_run save "$user" "$pw" "$to" <"$doc" >"$WORK_TMP/saved" 2>"$err" || rc=$?
-        while IFS= read -r link; do log_ok "Saved in $link"; done <"$WORK_TMP/saved"
-        [[ ! -s "$err" ]] || log_warn "$(cat "$err")"
-        (( rc == 0 )) && return 0
-        is_tty && (( ! ASSUME_YES )) && [[ ! -s "$WORK_TMP/saved" ]] || die "Not everything was saved."
-        confirm "Correct the recipe and try again?" y || return 1
-        open_editor "$doc" || return 1
+}
+
+# import_many TARGETS  -- works through items[] one at a time; what fails is listed at the end, where it can be tried again
+import_many() {
+    local to=$1 n=${#items[@]} i rc mode ch saved=0 known=0 left=0 asked="" f="$WORK_TMP/item"
+    local -a queue=() url=() why=() again=() state=()
+    for (( i = 0; i < n; i++ )); do url[i]=${items[i]#* }; queue+=("$i"); again[i]=new; state[i]="wait"; printf '%s' "${items[i]%% *}" | base64 -d >"$f.$i"; done
+    log_info "$n links. Complete recipes are saved by themselves; recipes you already have are skipped."
+    while (( ${#queue[@]} )); do
+        for i in "${queue[@]}"; do
+            printf '\n  %s%s of %s%s  %s\n' "$B" "$((i + 1))" "$n" "$NC" "${url[i]}"
+            [[ -z "$asked" ]] || sleep "${IMPORT_DELAY:-3}"
+            asked=1; mode=${again[i]}
+            rc=0; import_one "$f.$i" "$to" "$mode" || rc=$?
+            if (( rc == 4 )); then
+                log_warn "The sign-in has expired."; import_login "$to" || die "Stopped. Run it again with the same links: saved ones are skipped."
+                rc=0; import_one "$f.$i" "$to" "$mode" || rc=$?
+            fi
+            why[i]=$IMPORT_NOTE
+            case $rc in
+                0) state[i]=saved ;;
+                2) state[i]=known; asked=""; log_info "Skipped, you already have it: $IMPORT_NOTE" ;;
+                3) state[i]=skip; log_info "Skipped" ;;
+                *) state[i]=failed; log_warn "Not saved: ${IMPORT_NOTE:-sign-in refused}" ;;
+            esac
+        done
+        saved=0; known=0; left=0; queue=()
+        for (( i = 0; i < n; i++ )); do case ${state[i]} in saved) saved=$((saved + 1)) ;; known) known=$((known + 1)) ;; *) left=$((left + 1)) ;; esac; done
+        log_step "Result: $saved saved, $known already there, $left not saved"
+        (( left )) || break
+        for (( i = 0; i < n; i++ )); do [[ ! "${state[i]}" =~ ^(failed|skip)$ ]] || printf '    %s) %s\n       %s\n' "$((i + 1))" "${url[i]}" "${why[i]}"; done
+        is_tty && (( ! ASSUME_YES )) || break
+        printf '\n'
+        for (( i = 0; i < n; i++ )); do
+            [[ "${state[i]}" =~ ^(failed|skip)$ ]] || continue
+            read -rp "  Link $((i + 1)): r = try again, p = paste its caption, Enter = leave it: " ch || ch=""
+            case "${ch,,}" in
+                r) queue+=("$i") ;;
+                p) printf '%s\n\n' "${url[i]}" >"$f.$i"; if open_editor "$f.$i"; then queue+=("$i"); fi ;;
+            esac
+        done
+        asked=""
     done
+    (( left == 0 )) || exit 1          # listed above already, so no error line on top
 }
 
 choose_host_ip() {
@@ -2774,7 +2859,7 @@ main_menu() {
         printf '   3) Apply (settings -> containers)  4) Updates...\n'
         printf '   5) Start   6) Stop   7) Restart    8) Status   9) Logs\n'
         printf '   A) Addresses (IP, port, names)     P) New admin password\n'
-        printf '   I) Import a recipe from Instagram\n'
+        printf '   I) Import recipes from Instagram\n'
         printf '  %sMaintenance%s\n' "$B" "$NC"
         printf '   B) Backup   R) Restore...   K) Disk use and cleanup   U) Uninstall...\n'
         printf '   F) Pull images again               T) Toggle dry-run   S) Self-test   0) Quit\n\n'
@@ -2850,6 +2935,8 @@ UA = "Mozilla/5.0 (X11; Linux x86_64; rv:140.0) Gecko/20100101 Firefox/140.0"
 MAX_BODY = 14 * 1024 * 1024
 MAX_IMAGE = 8 * 1024 * 1024
 MAX_TEXT = 60000
+MAX_LINKS = 100
+DELAY = float(os.environ.get("MT_DELAY", "3"))            # seconds between two links, so Instagram is not hammered
 
 
 class Problem(Exception):
@@ -3400,8 +3487,8 @@ def save_tandoor(token, r, photo):
     return "%s/recipe/%d" % (PUBLIC["tandoor"], made["id"]), warn
 
 
-def duplicates(tokens, source):
-    """Names of recipes that already have this source address"""
+def saved_copies(tokens, source):
+    """Recipes that already have this source address -> [{"app", "name"}]"""
     out = []
     if not source:
         return out
@@ -3410,15 +3497,51 @@ def duplicates(tokens, source):
             if app == "mealie":
                 q = urllib.parse.urlencode({"queryFilter": 'orgURL = "%s"' % source.replace('"', ""), "perPage": 3})
                 _, d = api(app, token, "GET", "/api/recipes?" + q)
-                out += ["%s (Mealie)" % x["name"] for x in (d or {}).get("items", [])]
+                found = (d or {}).get("items", [])
             else:
                 _, d = api(app, token, "POST", "/api/recipe-from-source/", {"url": source, "data": json.dumps({"name": "x"})})
-                out += ["%s (Tandoor)" % x["name"] for x in (d or {}).get("duplicates") or []]
+                found = (d or {}).get("duplicates") or []
+            out += [{"app": app, "name": x["name"]} for x in found]
         except Expired:
             raise
         except Problem:
             pass
     return out
+
+
+def describe(copies):
+    return ["%s (%s)" % (c["name"], TITLE[c["app"]]) for c in copies]
+
+
+def split_input(text):
+    """Text with several links -> one item per post, each with the caption pasted below it, if any"""
+    text = (text or "").strip()
+    cuts, end = [], 0
+    for m in LINK.finditer(text):
+        try:
+            clean = post_url(m.group(0)) or m.group(0)
+        except Problem:
+            continue
+        # A link inside a pasted caption belongs to that caption; one on its own line, or right after another link, starts a new post
+        line = text[text.rfind("\n", 0, m.start()) + 1:m.start()]
+        if not cuts or len(text[end:m.start()].strip()) < 80 or re.match(r"^[\s\d.)*•\-–]*$", line):
+            cuts.append((m.start(), clean))
+        end = m.end()
+    items, seen = [], {}
+    for i, (start, clean) in enumerate(cuts):
+        part = text[start if i else 0:cuts[i + 1][0] if i + 1 < len(cuts) else len(text)].strip()
+        key = clean.rstrip("/").rsplit("/", 1)[-1] if "/share/" not in clean else clean
+        if key in seen:
+            if len(part) > len(items[seen[key]]["text"]) + 80:
+                items[seen[key]]["text"] = part
+            continue
+        seen[key] = len(items)
+        items.append({"text": part, "source": clean})
+    if len(items) > MAX_LINKS:
+        raise Problem("That is %d links; at most %d at a time." % (len(items), MAX_LINKS))
+    if len(items) == 1:
+        items[0]["text"] = text
+    return items or [{"text": text, "source": ""}]
 
 
 def via_mealie(token, link):
@@ -3466,12 +3589,12 @@ def read_input(text, tokens):
                 caption, ready, photo = via_mealie(tokens["mealie"], source)
             except Expired:
                 raise
-            except Problem as e:
-                note = str(e)
+            except Problem:
+                pass                                     # its answer is only "something went wrong"
         if len(rest) < 80:
             rest = caption
         if not rest and not ready:
-            raise Problem("Instagram did not give out the caption for this link%s. Open the post, copy the caption, and paste it here below the link." % (" (%s)" % note.rstrip(".") if note else ""))
+            raise Problem("Instagram did not give out the caption for this link%s. Copy the caption from the post and paste it below the link." % (" (%s)" % note.rstrip(".") if note else ""))
     r = parse_caption(rest)
     if ready:
         r.update(ready, leftover=[])
@@ -3530,7 +3653,7 @@ def save_all(tokens, targets, r, photo):
 
 # ---------------------------------------------------------------------------
 # TERMINAL MODE  (the installer's menu runs this inside the container)
-# stdin: user, password, target apps (one per line), then the text
+# stdin: user, password, target apps (one per line), then the text. After "login", user is @tokens and password its answer.
 # ---------------------------------------------------------------------------
 def to_doc(r, photo_url):
     bad = problems(r)
@@ -3584,18 +3707,45 @@ def terminal(action):
     user, password, targets = (sys.stdin.readline().rstrip("\n") for _ in range(3))
     text = sys.stdin.read()
     targets = [t for t in targets.split() if t in APPS]
+    if action == "split":
+        for x in split_input(text):
+            print(base64.b64encode(x["text"].encode()).decode(), x["source"] or "-")
+        return 0
     tokens = {}
-    for app in targets:
+    if user == "@tokens":
+        tokens = json.loads(base64.b64decode(password))
+        targets = [t for t in targets if t in tokens]
+    for app in targets if user != "@tokens" else []:
         tok = sign_in(app, user, password)
         if tok:
             tokens[app] = tok
         else:
             print("%s did not accept that user name and password." % TITLE[app], file=sys.stderr)
             return 4
-    if action == "read":
+    if action == "login":
+        print(base64.b64encode(json.dumps(tokens).encode()).decode())
+        return 0
+    if action in ("read", "readnew"):                    # readnew: only for the target apps that do not have it yet
+        wanted = {t: tokens[t] for t in targets}
+        m = LINK.search(text)
+        if action == "readnew" and m:
+            copies = saved_copies(wanted, post_url(m.group(0)))
+            if {c["app"] for c in copies} >= set(wanted):
+                print(", ".join(describe(copies)))
+                return 5
         r, _ = read_input(text, tokens)
-        for d in duplicates(tokens, r["source"]):
-            print("Already saved: " + d, file=sys.stderr)
+        copies = saved_copies(wanted, r["source"])
+        have = {c["app"] for c in copies}
+        if action == "readnew" and have >= set(wanted):
+            print(", ".join(describe(copies)))
+            return 5
+        if action == "read":
+            for d in describe(copies):
+                print("Already saved: " + d, file=sys.stderr)
+        else:
+            print("# save to: " + " ".join(t for t in targets if t not in have))
+        if r["leftover"]:
+            print("# lines not used: %d" % len(r["leftover"]))
         sys.stdout.write(to_doc(r, r["image"]))
         return 3 if problems(r) else 0
     r, photo_url = from_doc(text)
@@ -3607,7 +3757,7 @@ def terminal(action):
             print("%s: %s" % (x["title"], x["url"]))
             for w in x["warnings"]:
                 print("%s: %s" % (x["title"], w), file=sys.stderr)
-    return 1 if any(x.get("error") for x in results) else 0
+    return 4 if any(x.get("expired") for x in results) else 1 if any(x.get("error") for x in results) else 0
 
 
 # ---------------------------------------------------------------------------
@@ -3668,7 +3818,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 notice = f.read(1000).strip()
         except OSError:
             notice = ""
-        return {"version": VERSION, "user": s["user"] if s else "", "notice": notice if s else "",
+        return {"version": VERSION, "delay": DELAY, "user": s["user"] if s else "", "notice": notice if s else "",
                 "apps": [{"id": a, "title": TITLE[a], "on": bool(s and a in s["tokens"])} for a in APPS]}
 
     def do_HEAD(self):
@@ -3711,10 +3861,27 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 with LOCK:
                     SESSIONS.pop(sid, None)
                 return self.send(200, self.state(None))
+            if path == "/api/split":
+                return self.send(200, {"items": split_input(str(data.get("text") or ""))})
             if path == "/api/read":
-                r, photo = read_input(str(data.get("text") or ""), s["tokens"])
+                text = str(data.get("text") or "")
+                # one of several links: apps that have the recipe already are left out, before Instagram is asked
+                wanted = {a: t for a, t in s["tokens"].items() if a in (data.get("batch") or [])}
+                m = LINK.search(text)
+                if data.get("batch") and not wanted:
+                    raise Problem("Choose at least one app you are signed in to.")
+                if wanted and m and not data.get("again"):
+                    copies = saved_copies(wanted, post_url(m.group(0)))
+                    if {c["app"] for c in copies} >= set(wanted):
+                        return self.send(200, {"known": describe(copies)})
+                r, photo = read_input(text, s["tokens"])
                 r["photo"] = "data:image/%s;base64,%s" % (sniff(photo), base64.b64encode(photo).decode()) if photo else ""
-                r["problems"], r["duplicates"] = problems(r), duplicates(s["tokens"], r["source"])
+                copies = saved_copies(s["tokens"], r["source"])
+                r["problems"], r["duplicates"] = problems(r), describe(copies)
+                if wanted and not data.get("again"):
+                    r["targets"] = [a for a in wanted if a not in {c["app"] for c in copies}]
+                    if not r["targets"]:
+                        return self.send(200, {"known": describe([c for c in copies if c["app"] in wanted])})
                 return self.send(200, r)
             if path == "/api/save":
                 targets = [a for a in APPS if a in (data.get("targets") or [])]
@@ -3784,12 +3951,16 @@ PAGE = """<!doctype html>
 <form id="loginForm"><label>User name or email<input id="user" autocomplete="username" autocapitalize="none" required></label>
 <label>Password<input id="password" type="password" autocomplete="current-password" required></label>
 <div class="row"><button>Sign in</button><button id="loginCancel" class="quiet" type="button" hidden>Cancel</button></div></form></section>
-<section id="paste" hidden><h2>Instagram link or caption</h2>
-<form id="readForm"><textarea id="text" rows="5" aria-label="Instagram link or caption" placeholder="https://www.instagram.com/reel/..."></textarea>
-<div class="row"><button>Read recipe</button><span class="hint">If the link alone does not work, paste the caption below it.</span></div></form></section>
+<section id="paste" hidden><h2>Instagram links or a caption</h2>
+<form id="readForm"><textarea id="text" rows="5" aria-label="Instagram links or a caption" placeholder="https://www.instagram.com/reel/..."></textarea>
+<div class="row"><button>Read recipe</button><span class="hint">Several links: one per line. If a link alone does not work, paste its caption below it.</span></div></form></section>
+<section id="batch" hidden><h2 id="batchTitle" role="status"></h2><progress id="bar" value="0" max="1" aria-label="Links done"></progress>
+<fieldset id="batchTargets"><legend>Save to</legend></fieldset><p id="batchHelp" class="hint"></p>
+<div class="row"><button id="start" type="button">Start</button><button id="retry" class="quiet" type="button" hidden>Retry failed links</button><button id="stop" class="quiet" type="button" hidden>Stop</button><button id="batchEnd" class="quiet" type="button">Start over</button></div>
+<ol id="items"></ol></section>
 <section id="done" hidden><h2>Result</h2><ul id="results"></ul><div class="row"><button id="again" type="button">Import another</button></div></section>
 <form id="edit" hidden>
-<p id="problems" class="bar warn" hidden></p><p id="dups" class="bar warn" hidden></p>
+<h2 id="fixTitle" hidden></h2><p id="problems" class="bar warn" hidden></p><p id="dups" class="bar warn" hidden></p>
 <div class="cols"><div>
 <label>Name<input id="name" maxlength="250"></label>
 <div class="grid"><label>Servings<input id="servings"></label><label>Prep, minutes<input id="prep" inputmode="numeric"></label><label>Cook, minutes<input id="cook" inputmode="numeric"></label></div>
@@ -3830,55 +4001,106 @@ button:disabled{opacity:.6;cursor:wait}.quiet,.file{background:transparent;color
 .save{position:sticky;bottom:0;display:flex;flex-wrap:wrap;gap:.5rem 1rem;align-items:center;background:var(--bg);border-top:1px solid var(--line);padding:.75rem 0}
 fieldset{border:0;margin:0;padding:0;display:flex;flex-wrap:wrap;gap:0 1rem;align-items:center}legend{float:left;font-weight:600;margin-right:1rem}
 fieldset label{display:flex;gap:.4rem;align-items:center;margin:0;min-height:2.75rem;font-weight:400}fieldset input{width:1.15rem;height:1.15rem;margin:0}
+progress{display:block;width:100%;height:.6rem;accent-color:var(--main);margin:.25rem 0 .75rem}
+#items{margin:1rem 0 0;padding:0;list-style:none}#items li{border-top:1px solid var(--line);padding:.6rem 0;overflow-wrap:anywhere}#items .st{display:block;font-size:.9rem;color:var(--dim)}#items li.bad{background:none}#items li.bad .st{color:var(--bi);background:var(--bad);border-radius:6px;padding:.3rem .55rem;margin-top:.25rem}#items .now{font-weight:600;color:var(--main)}#items button{min-height:2.5rem;font-size:.92rem}
 a{color:var(--main)}footer{text-align:center;color:var(--dim);font-size:.85rem;padding:1rem}
 @media(max-width:48rem){.cols{grid-template-columns:minmax(0,1fr)}}"""
 
 JS = r"""'use strict';
-const $=id=>document.getElementById(id);let st={apps:[]},photo='',loginApp='',busy=false;
+const $=id=>document.getElementById(id);let st={apps:[]},photo='',loginApp='',busy=false,batch=null,fixing=null;
 const show=(id,on)=>{$(id).hidden=!on};
 function msg(id,t){$(id).textContent=t||'';show(id,!!t)}
 async function post(path,data){let r;try{r=await fetch(path,{method:'POST',headers:{'Content-Type':'application/json','X-Requested-With':'recipe-importer'},body:JSON.stringify(data||{})})}
  catch(e){throw new Error('The importer does not answer. Check your connection and try again.')}
  let d={};try{d=await r.json()}catch(e){}
  if(d.state)state(d.state);if(r.status===401){st.user='';view()}
- if(!r.ok)throw new Error(d.error||'Error '+r.status);return d}
+ if(!r.ok){const e=new Error(d.error||'Error '+r.status);e.signin=r.status===401||r.status===409;throw e}return d}
 async function work(btn,label,fn){if(busy)return;busy=true;const old=btn.textContent;btn.textContent=label;btn.disabled=true;msg('error','');
  try{await fn()}catch(e){msg('error',e.message);window.scrollTo(0,0)}finally{busy=false;btn.textContent=old;btn.disabled=false}}
 function state(s){st=s;view()}
-function view(){const on=!!st.user;show('who',on);show('login',!on||!!loginApp);show('paste',on);if(!on){show('done',false)}
+function view(){const on=!!st.user;show('who',on);show('login',!on||!!loginApp);show('paste',on&&!batch);show('batch',on&&!!batch);if(!on){show('done',false)}
  msg('notice',st.notice);$('foot').textContent='Recipe importer '+st.version;
  const names=st.apps.map(a=>a.title);const la=st.apps.find(a=>a.id===loginApp);
  $('loginTitle').textContent=la?'Sign in to '+la.title:'Sign in';
  $('loginHelp').textContent=la?'':'Use your '+names.join(' or ')+' account.';show('loginCancel',!!la);
  const box=$('apps');box.textContent='';st.apps.forEach(a=>{if(a.on){const s=document.createElement('span');s.textContent=a.title+' connected';box.append(s)}
   else{const b=document.createElement('button');b.type='button';b.className='link';b.textContent='Sign in to '+a.title;b.onclick=()=>{loginApp=a.id;view();$('user').focus()};box.append(b)}});
- const t=$('targets');const was=Object.fromEntries([...t.querySelectorAll('input:enabled')].map(i=>[i.value,i.checked]));t.querySelectorAll('label').forEach(x=>x.remove());
- let saved={};try{saved=JSON.parse(localStorage.getItem('targets')||'{}')}catch(e){}
- st.apps.forEach(a=>{const l=document.createElement('label'),i=document.createElement('input');i.type='checkbox';i.value=a.id;i.disabled=!a.on;i.checked=a.on&&(was[a.id]??saved[a.id]??true);l.append(i,a.title+(a.on?'':' (not signed in)'));t.append(l)})}
+ ['targets','batchTargets'].forEach(id=>{const t=$(id),pref=prefs(),was=Object.fromEntries([...t.querySelectorAll('input[data-on]')].map(i=>[i.value,i.checked]));t.querySelectorAll('label').forEach(x=>x.remove());
+ st.apps.forEach(a=>{const l=document.createElement('label'),i=document.createElement('input');i.type='checkbox';i.value=a.id;i.disabled=!a.on;if(a.on)i.dataset.on=1;i.checked=a.on&&(was[a.id]??pref[a.id]??true);l.append(i,a.title+(a.on?'':' (not signed in)'));t.append(l)})})}
+function prefs(){try{return JSON.parse(localStorage.getItem('targets')||'{}')}catch(e){return{}}}
+function keep(targets){try{localStorage.setItem('targets',JSON.stringify({...prefs(),...Object.fromEntries(st.apps.filter(a=>a.on).map(a=>[a.id,targets.includes(a.id)]))}))}catch(e){}}
+const chosen=id=>[...$(id).querySelectorAll('input:checked')].map(i=>i.value);
 $('loginForm').onsubmit=e=>{e.preventDefault();work(e.submitter||e.target.querySelector('button'),'Signing in...',async()=>{const s=await post('/api/login',{user:$('user').value,password:$('password').value,app:loginApp});$('password').value='';loginApp='';state(s);setTimeout(shared)})};
 $('loginCancel').onclick=()=>{loginApp='';msg('error','');view()};
 $('logout').onclick=()=>work($('logout'),'Signing out...',async()=>{state(await post('/api/logout'));reset()});
-function tick(){let saved={};try{saved=JSON.parse(localStorage.getItem('targets')||'{}')}catch(e){}$('targets').querySelectorAll('input:enabled').forEach(i=>i.checked=saved[i.value]??true)}
-function reset(){tick();show('edit',false);show('done',false);$('text').value='';msg('error','');setPhoto('')}
+function tick(){const p=prefs();['targets','batchTargets'].forEach(id=>$(id).querySelectorAll('input[data-on]').forEach(i=>i.checked=p[i.value]??true))}
+function reset(){batch=null;fixing=null;show('fixTitle',false);$('cancel').textContent='Start over';view();tick();show('edit',false);show('done',false);$('text').value='';msg('error','');setPhoto('')}
 function setPhoto(p){photo=p;show('photo',!!p);show('noPhoto',!!p);if(p)$('photo').src=p;else $('photo').removeAttribute('src');$('file').value=''}
 const F=['name','servings','description','source'];
-$('readForm').onsubmit=e=>{e.preventDefault();work(e.submitter||e.target.querySelector('button'),'Reading...',async()=>{const r=await post('/api/read',{text:$('text').value});
- F.forEach(k=>$(k).value=r[k]||'');['prep','cook'].forEach(k=>$(k).value=r[k]||'');['calories','protein','carbs','fat'].forEach(k=>$(k).value=(r.nutrition||{})[k]||'');
+$('readForm').onsubmit=e=>{e.preventDefault();work(e.submitter||e.target.querySelector('button'),'Reading...',async()=>{const text=$('text').value,s=await post('/api/split',{text});
+ if(s.items.length>1){openBatch(s.items);return}
+ fill(await post('/api/read',{text}))})};
+function fill(r){F.forEach(k=>$(k).value=r[k]||'');['prep','cook'].forEach(k=>$(k).value=r[k]||'');['calories','protein','carbs','fat'].forEach(k=>$(k).value=(r.nutrition||{})[k]||'');
  $('ingredients').value=r.ingredients.join('\n');$('steps').value=r.steps.join('\n');$('tags').value='';
  const u=$('useTags');show('useTags',r.tags.length>0);u.textContent='Use the hashtags: '+r.tags.join(', ');u.onclick=()=>{$('tags').value=r.tags.join(', ');show('useTags',false)};
  $('leftover').textContent=r.leftover.join('\n')||'Everything was placed.';$('caption').textContent=r.caption;setPhoto(r.photo);
  msg('problems',r.problems.length?r.problems.join(' ')+' Copy the right lines from the original caption into the boxes below.':'');
  msg('dups',r.duplicates.length?'Already saved from this link: '+r.duplicates.join(', ')+'. Saving makes another copy.':'');
- show('done',false);show('edit',true);$('edit').scrollIntoView({block:'start'})})};
+ show('done',false);show('edit',true);$('edit').scrollIntoView({block:'start'})}
 $('file').onchange=()=>{const f=$('file').files[0];if(!f)return;if(f.size>8*1024*1024){msg('error','The photo must be at most 8 MB.');return}const r=new FileReader();r.onload=()=>setPhoto(r.result);r.readAsDataURL(f)};
 $('noPhoto').onclick=()=>setPhoto('');
-$('cancel').onclick=()=>{reset();window.scrollTo(0,0)};$('again').onclick=()=>{reset();$('text').focus()};
-$('edit').onsubmit=e=>{e.preventDefault();const targets=[...$('targets').querySelectorAll('input:checked')].map(i=>i.value);
+$('cancel').onclick=()=>{if(fixing){fixing('skip');return}reset();window.scrollTo(0,0)};$('again').onclick=()=>{reset();$('text').focus()};
+$('edit').onsubmit=e=>{e.preventDefault();const targets=chosen('targets');
  work($('saveBtn'),'Saving...',async()=>{const v=k=>$(k).value;const recipe={nutrition:{}};[...F,'prep','cook','ingredients','steps'].forEach(k=>recipe[k]=v(k));['calories','protein','carbs','fat'].forEach(k=>recipe.nutrition[k]=v(k));recipe.tags=v('tags').split(',').map(s=>s.trim()).filter(Boolean);
- const d=await post('/api/save',{recipe,targets,photo});try{localStorage.setItem('targets',JSON.stringify(Object.fromEntries(st.apps.filter(a=>a.on).map(a=>[a.id,targets.includes(a.id)]))))}catch(e){}
+ const d=await post('/api/save',{recipe,targets,photo});
+ if(fixing){const it=batch.now;note(it,d.results);d.results.forEach(x=>{if(!x.error){const i=$('targets').querySelector('input[value='+x.app+']');if(i)i.checked=false}});
+  const bad=d.results.filter(x=>x.error);if(bad.some(x=>x.expired)){fixing('signin');return}if(bad.length)throw new Error(bad.map(x=>x.error).join(' '));fixing('saved');return}
+ keep(targets);
  const ul=$('results');ul.textContent='';let bad=0;d.results.forEach(x=>{const li=document.createElement('li');if(x.error){bad++;li.textContent=x.error}else{const a=document.createElement('a');a.href=x.url;a.target='_blank';a.rel='noopener';a.textContent='Open in '+x.title;li.append('Saved. ',a);x.warnings.forEach(w=>li.append(' Note: '+w+'.'))}ul.append(li);
   if(!x.error){const i=$('targets').querySelector('input[value='+x.app+']');if(i)i.checked=false}});
  show('done',true);if(!bad){show('edit',false)}window.scrollTo(0,0)})};
+// ---- several links: one after the other; stops only for a recipe that needs fixing
+const sleep=ms=>new Promise(r=>setTimeout(r,ms)),title=id=>(st.apps.find(a=>a.id===id)||{}).title||id;
+const STATUS={wait:'Waiting',read:'Reading...',save:'Saving...',fix:'Needs fixing: correct it below, then save'};
+function openBatch(items){batch={items:items.map(x=>({text:x.text,url:x.source,name:'',status:'wait',msg:'',links:[],caption:''})),running:false,stop:false,now:null};show('done',false);show('edit',false);view();tick();draw();window.scrollTo(0,0)}
+function note(it,results){results.forEach(x=>{if(!x.error){it.links.push(x);it.notes=(it.notes||[]).concat(x.warnings)}})}
+function el(tag,text,cls){const e=document.createElement(tag);if(text)e.textContent=text;if(cls)e.className=cls;return e}
+function draw(){if(!batch)return;const I=batch.items,n=s=>I.filter(i=>i.status===s).length,done=I.length-I.filter(i=>STATUS[i.status]).length,bad=n('error'),run=batch.running;
+ $('batchTitle').textContent=run?'Importing '+Math.min(done+1,I.length)+' of '+I.length:done===I.length?'Finished: '+n('saved')+' of '+I.length+' saved'+(I.length>n('saved')?', '+(I.length-n('saved'))+' not':''):done?'Stopped after '+done+' of '+I.length:I.length+' links found';
+ $('bar').max=I.length;$('bar').value=done;show('start',!run&&n('wait')>0);$('start').textContent=done?'Continue':'Start';show('retry',!run&&bad>1);show('stop',run);show('batchEnd',!run);$('batchTargets').disabled=run;
+ $('batchHelp').textContent=run?'Keep this page open until it is finished.':done===I.length?'':'Complete recipes are saved by themselves. It stops only for one that needs fixing. Recipes you already have are skipped.';
+ const ol=$('items');ol.textContent='';I.forEach((it,k)=>{const li=el('li','',it.status==='error'?'bad':'');const a=el('a',it.name||it.url.replace(/^https:\/\/www\./,''));a.href=it.url;a.target='_blank';a.rel='noopener noreferrer';li.append((k+1)+'. ',a);
+  const s=el('span','','st'+(STATUS[it.status]&&it.status!=='wait'?' now':''));
+  if(it.status==='saved'){s.append('Saved. ')}else s.append(STATUS[it.status]||it.msg,' ');
+  it.links.forEach(x=>{const o=el('a','Open in '+x.title);o.href=x.url;o.target='_blank';o.rel='noopener';s.append(o,' ')});
+  if(it.links.length&&(it.notes||[]).length)s.append('Note: '+it.notes.join('; ')+'.');li.append(s);
+  if(!run&&['error','known','skip'].includes(it.status)){const row=el('div','','row'),b=(t,f)=>{const x=el('button',t,'quiet');x.type='button';x.onclick=f;row.append(x)};
+   if(it.status==='known')b('Save another copy',()=>go([it],true));else b(it.status==='skip'?'Open again':'Try again',()=>go([it]));
+   if(it.status==='error'){b('Paste caption',()=>{row.hidden=true;const t=el('textarea');t.rows=6;t.setAttribute('aria-label','Caption of link '+(k+1));const r2=el('div','','row'),ok=el('button','Read caption');ok.type='button';ok.onclick=()=>{if(!t.value.trim())return;it.caption=t.value;go([it])};r2.append(ok);li.append(t,r2);t.focus()})}
+   li.append(row)}ol.append(li)})}
+async function one(it,to,again){it.status='read';it.msg='';it.links=again?[]:it.links;draw();
+ const text=it.caption?it.url+'\n'+it.caption:it.text,r=await post('/api/read',{text,batch:to,again:!!again});
+ if(r.known){it.status=it.links.length?'saved':'known';it.msg='Skipped, you already have it: '+r.known.join(', ')+'.';return false}
+ const targets=again?to:r.targets;it.name=r.name;it.notes=r.leftover.length?[r.leftover.length+(r.leftover.length>1?' lines':' line')+' of the caption not used']:[];
+ if(!r.problems.length){it.status='save';draw();const d=await post('/api/save',{recipe:{...r,tags:[]},targets,photo:r.photo});note(it,d.results);const bad=d.results.filter(x=>x.error);
+  if(bad.some(x=>x.expired)){const e=new Error(bad.map(x=>x.error).join(' '));e.signin=true;throw e}
+  if(bad.length)throw new Error(bad.map(x=>x.error).join(' '));it.status='saved';return true}
+ it.status='fix';batch.now=it;draw();fill(r);msg('dups','');$('targets').querySelectorAll('input[data-on]').forEach(i=>i.checked=targets.includes(i.value));
+ $('fixTitle').textContent='Link '+(batch.items.indexOf(it)+1)+' of '+batch.items.length+' needs fixing';show('fixTitle',true);$('cancel').textContent='Skip this one';
+ const how=await new Promise(res=>{fixing=res});fixing=null;show('fixTitle',false);$('cancel').textContent='Start over';
+ if(how!=='signin'){show('edit',false);setPhoto('')}
+ if(how==='saved'){it.name=$('name').value||it.name;it.status='saved'}else if(how==='skip'){it.status='skip';it.msg='Skipped by you.'}else if(how==='signin'){show('edit',false);const e=new Error('Your sign-in has expired.');e.signin=true;throw e}else it.status='wait';
+ msg('error','');window.scrollTo(0,0);return true}
+async function go(list,again){if(batch.running)return;const to=chosen('batchTargets');if(!to.length){msg('error','Choose at least one app to save to.');window.scrollTo(0,0);return}
+ keep(to);msg('error','');const me=batch;me.running=true;me.stop=false;let lock=null;try{lock=await navigator.wakeLock.request('screen')}catch(e){}
+ let asked=false;list.forEach(i=>i.status='wait');
+ for(const it of list){if(me.stop)break;if(asked){draw();for(let t=0;t<st.delay*10&&!me.stop;t++)await sleep(100);if(me.stop)break}
+  try{asked=await one(it,to,again)}catch(e){asked=true;if(e.signin){it.status='wait';msg('error',e.message.replace(/ Sign in again.*/,'')+' Sign in again at the top, then choose Continue.');window.scrollTo(0,0);break}it.status='error';it.msg=e.message}
+  draw()}
+ me.running=false;me.now=null;if(lock)lock.release().catch(()=>{});draw()}
+$('start').onclick=()=>go(batch.items.filter(i=>i.status==='wait'));$('retry').onclick=()=>go(batch.items.filter(i=>i.status==='error'));
+$('stop').onclick=()=>{batch.stop=true;$('batchTitle').textContent='Stopping after this one...';if(fixing)fixing('stop')};$('batchEnd').onclick=()=>{reset();$('text').focus()};
+window.addEventListener('beforeunload',e=>{if(batch&&batch.running)e.preventDefault()});
 function shared(){const q=new URLSearchParams(location.search);const t=[q.get('title'),q.get('text'),q.get('url')].filter(Boolean).join('\n');if(!t||!st.user)return;history.replaceState(null,'','/');$('text').value=t;$('readForm').requestSubmit()}
 fetch('/api/state').then(r=>r.json()).then(s=>{state(s);shared()}).catch(()=>msg('error','The importer does not answer.'));
 """
@@ -3896,6 +4118,9 @@ def main():
     if len(sys.argv) > 1:
         try:
             sys.exit(terminal(sys.argv[1]))
+        except Expired as e:
+            print(e, file=sys.stderr)
+            sys.exit(4)
         except Problem as e:
             print(e, file=sys.stderr)
             sys.exit(1)
@@ -3973,6 +4198,7 @@ self_test() {
     if command -v python3 >/dev/null 2>&1; then
         emit_importer >"$t/importer.py"
         st "importer: reads a caption"      "cd $t && python3 -c 'import importer as m; r=m.parse_caption(\"Quick soup\\n\\nBase:\\n- 1 onion\\n- 2 cups stock\\n\\nMethod:\\n1. Fry the onion.\\n2. Simmer at 90°C.\"); assert r[\"name\"]==\"Quick soup\" and r[\"ingredients\"]==[\"Base:\",\"1 onion\",\"2 cups stock\"] and r[\"steps\"][1]==\"Simmer at 90°C.\"'"
+        st "importer: several links"        "cd $t && python3 -c 'import importer as m; a,b=[\"https://www.instagram.com/reel/\"+x*6+\"/\" for x in \"AB\"]; f=lambda t:[i[\"source\"] for i in m.split_input(t)]; assert f(a+\"?x=1 \"+b+\"\\n\"+a)==[a,b] and f(a+\"\\n\"+\"word \"*40+b)==[a] and f(\"just text\")==[\"\"]'"
         st "importer: only Instagram hosts" "cd $t && python3 -c 'import importer as m; assert m.host_ok(\"https://www.instagram.com/reel/x\",\"instagram.com\") and not m.host_ok(\"https://instagram.com.evil.com/\",\"instagram.com\") and not m.host_ok(\"https://192.168.0.1/\",\"instagram.com\") and not m.LINK.search(\"http://127.0.0.1/reel/abcdef\")'"
     fi
     st "pipes survive a match on line one"  'set -o pipefail; for _ in 1 2 3 4 5; do seq 200000 | has -x 1 || exit 1; done'
@@ -3999,8 +4225,9 @@ Actions (default: interactive menu)
   --status                Settings, container state, addresses
   --addresses             Every address that works, and any name Tandoor refused
   --logs WHAT [N]         Last N log lines of mealie, tandoor, importer, mealie-db, tandoor-db or proxy (default 100)
-  --import [LINK|-]       Import a recipe from an Instagram link, or a caption on stdin (-). In a terminal you can
-                          correct it before it is saved; otherwise it is only saved when it is complete
+  --import [LINK...|-]    Import from one or more Instagram links, or from links or a caption on stdin (-).
+                          One link: you can correct the recipe before it is saved. Several: one after the other,
+                          complete recipes are saved, ones you have are skipped, and the rest is listed at the end
   --check-updates         Compare with the newest releases
   --update [APP [VER]]    Update both apps or one, optionally to a given version. Makes a safety copy first and
                           rolls back by itself when the new version does not come up
@@ -4064,7 +4291,7 @@ main() {
                                  if [[ -n "${2:-}" && "$2" != --* ]]; then arg2=${2#v}; shift; fi
                              fi ;;
             --db-upgrade)    action=db-upgrade; need "$1" "${2:-}"; arg1=$2; shift ;;
-            --import)        action=import; if [[ -n "${2:-}" && ( "$2" == - || "$2" != -* ) ]]; then arg1=$2; shift; fi ;;
+            --import)        action=import; while [[ -n "${2:-}" && ( "$2" == - || "$2" != -* ) ]]; do arg1+="${arg1:+$'\n'}$2"; shift; done ;;
             --to)            need "$1" "${2:-}"; in_list "$2" mealie tandoor both || die "--to needs mealie, tandoor or both"; IMPORT_TO=$2; shift ;;
             --extra)         action=extra; need "$1" "${2:-}"; valid_app "$2" || die "Unknown app '$2' (mealie or tandoor)"; arg1=$2; shift ;;
             --set)           action="set"; (( $# >= 3 )) || die "--set needs KEY VALUE"; set_k=$2; set_v=$3; shift 2 ;;
