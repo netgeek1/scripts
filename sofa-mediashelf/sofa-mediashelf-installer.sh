@@ -23,7 +23,7 @@
 set -Eeuo pipefail
 umask 022
 
-readonly SCRIPT_VERSION="1.0.0"
+readonly SCRIPT_VERSION="1.1.0"
 readonly SCRIPT_NAME="sofa-mediashelf-installer"
 SCRIPT_PATH="$(readlink -f "${BASH_SOURCE[0]}")"
 readonly SCRIPT_PATH
@@ -59,8 +59,8 @@ readonly ALL_APPS="sofa mediashelf"
 # CONFIG MODEL (host/container settings -> $CONF_FILE)
 # -----------------------------------------------------------------------------
 CONF_KEYS=( INSTALL_DIR DATA_DIR BACKUP_DIR BACKUP_KEEP BACKUP_FORMAT BACKUP_PASSPHRASE_FILE BACKUP_SCHEDULE BACKUP_IMAGES
-            BIND_ADDRESS TIMEZONE
-            SOFA_ENABLED SOFA_SOURCE SOFA_IMAGE SOFA_VERSION SOFA_PORT SOFA_URL SOFA_CONTAINER SOFA_MEM_LIMIT
+            BIND_ADDRESS HOST_IP TIMEZONE
+            SOFA_ENABLED SOFA_SOURCE SOFA_IMAGE SOFA_VERSION SOFA_PORT SOFA_URL SOFA_LAN_ACCESS SOFA_CONTAINER SOFA_MEM_LIMIT
             SOFA_LOG_LEVEL SOFA_IMAGE_CACHE SOFA_OIDC_ISSUER_URL SOFA_OIDC_CLIENT_ID SOFA_OIDC_PROVIDER_NAME
             SOFA_OIDC_AUTO_REGISTER SOFA_DISABLE_PASSWORD_LOGIN
             MEDIASHELF_ENABLED MEDIASHELF_SOURCE MEDIASHELF_IMAGE MEDIASHELF_VERSION MEDIASHELF_PORT MEDIASHELF_URL
@@ -79,13 +79,15 @@ declare -A CONF_HELP=(
     [BACKUP_SCHEDULE]="Daily backup time HH:MM, or off (each app stops for a few seconds)"
     [BACKUP_IMAGES]="yes | no: include Sofa's poster/image cache in backups (it re-downloads by itself)"
     [BIND_ADDRESS]="Host address to publish on (0.0.0.0 = all, or one IP; 127.0.0.1 behind a proxy on this host)"
+    [HOST_IP]="This host's address on your network, used in links and sign-in checks (empty = detect it)"
     [TIMEZONE]="Container timezone"
     [SOFA_ENABLED]="yes | no: run Sofa"
     [SOFA_SOURCE]="pull (published image) | build (from the GitHub source on this host)"
     [SOFA_IMAGE]="Image name for pull"
     [SOFA_VERSION]="edge (upstream's own default, newest code) or a release such as 0.2.0"
     [SOFA_PORT]="Host port for Sofa"
-    [SOFA_URL]="Address you open Sofa at; sign-in only works there (empty = http(s)://<host-ip>:<port>)"
+    [SOFA_URL]="Main address you open Sofa at (empty = this host's IP and port). For this host's own IP or name the port is filled in"
+    [SOFA_LAN_ACCESS]="yes | no: also accept Sofa sign-ins at this host's IP and name with SOFA_PORT, next to SOFA_URL"
     [SOFA_CONTAINER]="Container name"
     [SOFA_MEM_LIMIT]="Memory limit, e.g. 1g (empty = none)"
     [SOFA_LOG_LEVEL]="error | warn | info | debug | trace"
@@ -356,8 +358,9 @@ validate_key() {
         BACKUP_PASSPHRASE_FILE|TLS_CERT_FILE|TLS_KEY_FILE) valid_opt_path "$v" ;;
         BACKUP_SCHEDULE)                       valid_hhmm "$v" ;;
         BIND_ADDRESS)                          valid_bind "$v" ;;
+        HOST_IP)                               [[ -z "$v" ]] || valid_bind "$v" ;;
         TIMEZONE)                              valid_tz "$v" ;;
-        SOFA_ENABLED|MEDIASHELF_ENABLED|BACKUP_IMAGES|SOFA_IMAGE_CACHE|SOFA_OIDC_AUTO_REGISTER|SOFA_DISABLE_PASSWORD_LOGIN|MEDIASHELF_YTDLP|MEDIASHELF_CLIPPER)
+        SOFA_ENABLED|MEDIASHELF_ENABLED|SOFA_LAN_ACCESS|BACKUP_IMAGES|SOFA_IMAGE_CACHE|SOFA_OIDC_AUTO_REGISTER|SOFA_DISABLE_PASSWORD_LOGIN|MEDIASHELF_YTDLP|MEDIASHELF_CLIPPER)
                                                valid_yesno "$v" ;;
         SOFA_SOURCE|MEDIASHELF_SOURCE)         in_list "$v" pull build ;;
         SOFA_IMAGE|MEDIASHELF_IMAGE)           valid_repo "$v" ;;
@@ -434,6 +437,7 @@ set_default_config() {
         [BACKUP_SCHEDULE]="off"
         [BACKUP_IMAGES]="no"
         [BIND_ADDRESS]="0.0.0.0"
+        [HOST_IP]=""
         [TIMEZONE]="$(detect_timezone)"
         [SOFA_ENABLED]="yes"
         [SOFA_SOURCE]="pull"
@@ -441,6 +445,7 @@ set_default_config() {
         [SOFA_VERSION]="edge"
         [SOFA_PORT]="3000"
         [SOFA_URL]=""
+        [SOFA_LAN_ACCESS]="yes"
         [SOFA_CONTAINER]="sofa"
         [SOFA_MEM_LIMIT]="1g"
         [SOFA_LOG_LEVEL]="info"
@@ -568,14 +573,74 @@ gate_on()      { tls_on || login_on; }                            # is the bundl
 url_host()     { local h=${1#*://}; h=${h%%/*}; if [[ "$h" == \[* ]]; then h=${h%%]*}; printf '%s' "${h#[}"; else printf '%s' "${h%%:*}"; fi; }
 host_addr() {
     local b=${CFG[BIND_ADDRESS]} ip
-    if [[ "$b" == 0.0.0.0 || "$b" == "::" ]]; then ip=$(detect_ip); ip=${ip:-localhost}; else ip=$b; fi
+    if [[ "$b" == 0.0.0.0 || "$b" == "::" ]]; then ip=${CFG[HOST_IP]:-$(detect_ip)}; ip=${ip:-localhost}; else ip=$b; fi
     [[ "$ip" == *:* ]] && ip="[$ip]"
     printf '%s' "$ip"
 }
+# host_ips  -- this host's IPv4 addresses, the main one first, without Docker's own networks
+host_ips() {
+    { url_host "http://$(host_addr)"; printf '\n'
+      if [[ "${CFG[BIND_ADDRESS]}" == 0.0.0.0 || "${CFG[BIND_ADDRESS]}" == "::" ]]; then
+          ip -o -4 addr show scope global 2>/dev/null | awk '$2 !~ /^(docker|br-|veth|virbr|cni|flannel)/ {sub("/.*", "", $4); print $4}' || true
+      fi
+    } | awk 'NF && !s[$0]++'
+}
+own_host() {   # own_host HOST -> is it this host's own address or short name (so the app's own port applies)?
+    local h=${1,,}
+    [[ "$h" == localhost || "$h" == 127.0.0.1 || "$h" == "$(hostname -s | tr '[:upper:]' '[:lower:]')" ]] && return 0
+    local all; all=$(host_ips); grep -qxF -- "$h" <<<"$all"
+}
+own_scheme() { if tls_on; then printf https; else printf http; fi; }
+lan_url()    { printf '%s://%s:%s' "$(own_scheme)" "$(host_addr)" "$(app_cfg "$1" PORT)"; }
+
+# app_url APP  -- the main address. On this host's own IP or name nothing but the published port can be right,
+# so it is filled in (http://192.0.2.5 -> http://192.0.2.5:3000) and follows a later port change.
 app_url() {
-    local u; u=$(app_cfg "$1" URL)
-    [[ -n "$u" ]] && { printf '%s' "$u"; return 0; }
-    printf '%s://%s:%s' "$(tls_on && echo https || echo http)" "$(host_addr)" "$(app_cfg "$1" PORT)"
+    local u h; u=$(app_cfg "$1" URL)
+    [[ -n "$u" ]] || { lan_url "$1"; return 0; }
+    h=$(url_host "$u")
+    if [[ "${u%%://*}" == "$(own_scheme)" ]] && own_host "$h"; then
+        [[ "$h" == *:* ]] && h="[$h]"
+        u="$(own_scheme)://$h:$(app_cfg "$1" PORT)"
+    fi
+    printf '%s' "$u"
+}
+
+# Sofa checks the browser's address in three places, and all have to agree:
+#   BETTER_AUTH_URL             decides the cookies: https:// makes them HTTPS-only, which breaks plain http://IP
+#   BETTER_AUTH_TRUSTED_ORIGINS addresses that may sign in
+#   CORS_ORIGIN                 one more address, besides BETTER_AUTH_URL, that may use the app after signing in
+# So with an https:// name plus http://IP, the http address becomes the base and the name goes in CORS_ORIGIN.
+sofa_lan_on() {   # single sign-on returns to one address only, so it keeps the main one
+    [[ "${CFG[SOFA_LAN_ACCESS]}" == yes && -z "${CFG[SOFA_OIDC_ISSUER_URL]}" ]]
+}
+sofa_base_url() {
+    local u; u=$(app_url sofa)
+    if sofa_lan_on && [[ "$u" == https://* ]] && ! tls_on; then lan_url sofa; else printf '%s' "$u"; fi
+}
+sofa_cors_url() {
+    local u; u=$(app_url sofa)
+    if sofa_lan_on && [[ "$(sofa_base_url)" == "$u" ]]; then lan_url sofa; else printf '%s' "$u"; fi
+}
+sofa_origins() {   # every address Sofa accepts, one per line, the main one first
+    local h
+    { app_url sofa; printf '\n'
+      if sofa_lan_on; then
+          lan_url sofa; printf '\n'
+          if ! tls_on; then      # over plain HTTP Sofa matches on the name used, so any own address works
+              while read -r h; do [[ "$h" == *:* ]] && h="[$h]"; printf 'http://%s:%s\n' "$h" "${CFG[SOFA_PORT]}"; done < <(host_ips; hostname -s | tr '[:upper:]' '[:lower:]')
+          fi
+      fi
+    } | awk 'NF && !s[$0]++'
+}
+
+# sofa_rejected  -- addresses Sofa refused since its container started, and still would
+sofa_rejected() {
+    local log ok o
+    log=$(docker logs "${CFG[SOFA_CONTAINER]}" 2>&1 | grep -oE 'Invalid origin: https?://[^" ]+' | sed 's/^Invalid origin: //' | sort -u) || return 0
+    ok=$(sofa_origins)
+    while read -r o; do valid_app_url "$o" && ! grep -qxF -- "$o" <<<"$ok" && printf '%s\n' "$o"; done <<<"$log"
+    return 0
 }
 
 # -----------------------------------------------------------------------------
@@ -1102,8 +1167,9 @@ render_app_service() {
         cat <<EOT
       TMDB_API_READ_ACCESS_TOKEN: "\${SM_TMDB_TOKEN:?start with $SCRIPT_NAME (it injects the secrets)}"
       BETTER_AUTH_SECRET: "\${SM_SOFA_AUTH_SECRET:?start with $SCRIPT_NAME (it injects the secrets)}"
-      BETTER_AUTH_URL: "$(app_url sofa)"
-      CORS_ORIGIN: "$(app_url sofa)"
+      BETTER_AUTH_URL: "$(sofa_base_url)"
+      BETTER_AUTH_TRUSTED_ORIGINS: "$(sofa_origins | paste -sd, -)"
+      CORS_ORIGIN: "$(sofa_cors_url)"
       LOG_LEVEL: "${CFG[SOFA_LOG_LEVEL]}"
       IMAGE_CACHE_ENABLED: "$([[ "${CFG[SOFA_IMAGE_CACHE]}" == yes ]] && echo true || echo false)"
 EOT
@@ -1487,26 +1553,36 @@ stack_restart() {
     show_urls
 }
 
-# address_hint APP  -- say so when the address in the settings is not one this stack serves by itself
-address_hint() {
-    local u p k; u=$(app_cfg "$1" URL); k=$(app_key "$1" URL)
-    [[ -n "$u" ]] || return 0
+address_hint() {   # address_hint APP  -- when the main address is not one this stack serves by itself
+    local u; u=$(app_url "$1")
+    own_host "$(url_host "$u")" && [[ "${u%%://*}" == "$(own_scheme)" ]] && return 0
     if [[ "$u" == https://* ]] && ! tls_on; then
-        log_info "            HTTPS for it must come from your reverse proxy -> $(host_addr):$(app_cfg "$1" PORT) (or set TLS_MODE)"; return 0
+        log_info "            (HTTPS name: your reverse proxy sends it to $(host_addr):$(app_cfg "$1" PORT))"
     fi
-    p=${u##*:}; if [[ ! "$p" =~ ^[0-9]+$ ]]; then if [[ "$u" == https://* ]]; then p=443; else p=80; fi; fi
-    [[ "$p" == "$(app_cfg "$1" PORT)" ]] || log_warn "$k uses port $p but ${APP_TITLE[$1]} is published on $(app_cfg "$1" PORT). Fine behind a reverse proxy; otherwise change $k."
+    return 0
 }
 
 show_urls() {
     ensure_config
-    local a
+    local a u o r
     for a in $(enabled_apps); do
-        log_info "$(printf '%-11s' "${APP_TITLE[$a]}") ${B}$(app_url "$a")${NC}$([[ "$a" == mediashelf ]] && login_on && printf '  (login: %s)' "${CFG[MEDIASHELF_LOGIN_USER]}")"
+        u=$(app_url "$a")
+        log_info "$(printf '%-11s' "${APP_TITLE[$a]}") ${B}$u${NC}$([[ "$a" == mediashelf ]] && login_on && printf '  (login: %s)' "${CFG[MEDIASHELF_LOGIN_USER]}")"
+        if [[ "$a" == sofa ]]; then
+            while read -r o; do [[ "$o" == "$u" ]] || log_info "$(printf '%-11s' '') $o"; done < <(sofa_origins)
+        elif [[ "$u" != "$(lan_url "$a")" ]]; then log_info "$(printf '%-11s' '') $(lan_url "$a")"; fi
         address_hint "$a"
     done
+    if app_on sofa && [[ "${CFG[SOFA_LAN_ACCESS]}" == yes && -n "${CFG[SOFA_OIDC_ISSUER_URL]}" ]]; then
+        log_info "Single sign-on is set up, so Sofa accepts only its main address."
+    fi
     if [[ "${CFG[TLS_MODE]}" == internal ]]; then
         log_info "Browsers warn until you trust this certificate authority: ${CFG[DATA_DIR]}/proxy/data/caddy/pki/authorities/local/root.crt"
+    fi
+    if app_on sofa && docker_up; then
+        while read -r r; do
+            [[ -n "$r" ]] && log_warn "Sofa refused a sign-in or sign-up from $r (the page only says Registration failed or Login failed). Is it yours? Menu A > 7."
+        done < <(sofa_rejected)
     fi
     return 0
 }
@@ -1532,8 +1608,9 @@ show_status() {
             id=$(docker inspect -f '{{.Image}}' "$c" 2>/dev/null | cut -c8-19) || id=""
             row "Image" "$(image_ref "$a")${id:+  ($id)}"
         else row "Container" "docker not running"; fi
-        row "Address" "$(app_url "$a")"
     done
+    printf '\n    %sAddresses%s\n' "$B" "$NC"
+    show_urls
     printf '\n'
 }
 
@@ -2050,6 +2127,82 @@ wizard_tls() {
         if [[ -z "${CFG[$k]}" && -n "$dom" && "${CFG[DASHBOARD_LINK]}" != no ]] && dd_present; then CFG[$k]="https://$(app_cfg "$a" SUBDOMAIN).$dom"; fi
         ask_valid "$k" "${APP_TITLE[$a]} address"
     done
+    app_on sofa && ask_lan_access
+    return 0
+}
+
+ask_lan_access() {
+    [[ "$(app_url sofa)" == "$(lan_url sofa)" ]] && return 0
+    ask_yesno SOFA_LAN_ACCESS "Also accept Sofa sign-ins at $(lan_url sofa)?"
+}
+
+choose_host_ip() {
+    local -a ips; local i c cur; mapfile -t ips < <(host_ips); cur=$(detect_ip)
+    printf '\n   0) Detect it each time (now: %s)\n' "${cur:-none found}"
+    for i in "${!ips[@]}"; do printf '   %s) %s\n' "$((i + 1))" "${ips[$i]}"; done
+    ask c "This host's address" 0
+    if [[ "$c" == 0 ]]; then CFG[HOST_IP]=""
+    elif [[ "$c" =~ ^[0-9]+$ ]] && (( c >= 1 && c <= ${#ips[@]} )); then CFG[HOST_IP]=${ips[$((c - 1))]}
+    elif valid_bind "$c"; then CFG[HOST_IP]=$c
+    else log_warn "Not an address: $c"; fi
+}
+
+# menu_addresses  -- which addresses work, and the usual ways to change that
+menu_addresses() {
+    ensure_config
+    local ch r
+    while :; do
+        printf '\n  %sAddresses%s   host IP %s%s, Sofa port %s, MediaShelf port %s\n\n' "$B" "$NC" "$(host_addr)" \
+            "$([[ -z "${CFG[HOST_IP]}" ]] && echo ' (detected)')" "${CFG[SOFA_PORT]}" "${CFG[MEDIASHELF_PORT]}"
+        show_urls
+        printf '\n   1) Use this host'"'"'s IP and port for both apps (automatic)\n'
+        printf '   2) Use a name for Sofa, e.g. https://sofa.example.com\n'
+        printf '   3) Use a name for MediaShelf\n'
+        printf '   4) Accept Sofa sign-ins at the IP and port as well   [%s]\n' "${CFG[SOFA_LAN_ACCESS]}"
+        printf '   5) Choose the host IP                                [%s]\n' "${CFG[HOST_IP]:-automatic}"
+        printf '   6) Change ports\n'
+        printf '   7) Accept an address Sofa refused\n'
+        printf '   A) Save and apply   0) Back (discard unsaved)\n'
+        read -rp "  Choice: " ch || return 0
+        case "${ch,,}" in
+            1) CFG[SOFA_URL]=""; CFG[MEDIASHELF_URL]="" ;;
+            2) ask_valid SOFA_URL "Sofa address ('-' = automatic)" ;;
+            3) ask_valid MEDIASHELF_URL "MediaShelf address ('-' = automatic)" ;;
+            4) if [[ "${CFG[SOFA_LAN_ACCESS]}" == yes ]]; then CFG[SOFA_LAN_ACCESS]=no; else CFG[SOFA_LAN_ACCESS]=yes; fi ;;
+            5) choose_host_ip ;;
+            6) wizard_network ;;
+            7) accept_refused ;;
+            a) check_config_consistency && { save_config; menu_action stack_apply; return 0; } ;;
+            0|"") CONFIG_LOADED=0; load_config; return 0 ;;
+        esac
+    done
+}
+
+# accept_refused  -- asks for each one: the log only shows what a browser claimed, so you confirm it is yours
+accept_refused() {
+    local r n=0; local -a list
+    docker_up || { log_warn "Docker is not running."; return 0; }
+    mapfile -t list < <(sofa_rejected)
+    for r in "${list[@]}"; do
+        [[ -n "$r" ]] || continue
+        n=1
+        if [[ "${r%%://*}" == "$(own_scheme)" ]] && own_host "$(url_host "$r")"; then
+            confirm "$r is this host. Accept its IP and port?" y && CFG[SOFA_LAN_ACCESS]=yes
+        else
+            confirm "Is $r your own address for Sofa? It becomes the main address." n && CFG[SOFA_URL]=$r
+        fi
+    done
+    (( n )) || log_info "Sofa has not refused any address since it last started."
+    return 0
+}
+
+addresses_cli() {
+    log_step "Addresses"
+    show_urls
+    printf '\n'
+    log_info "Automatic, IP and port:   --set SOFA_URL \"\""
+    log_info "A name:                   --set SOFA_URL https://sofa.example.com"
+    log_info "IP and port besides it:   --set SOFA_LAN_ACCESS yes      then --apply"
 }
 
 wizard_login() {
@@ -2147,7 +2300,7 @@ menu_settings() {
         printf '   1) Apps on/off        2) Ports and bind address   3) HTTPS and names\n'
         printf '   4) MediaShelf login   5) TMDB token               6) Sofa single sign-on\n'
         printf '   7) Images: pull/build, versions, yt-dlp           8) Backups\n'
-        printf '   9) Paths              E) Edit one setting         V) View all\n'
+        printf '   9) Paths              D) Addresses                E) Edit one setting   V) View all\n'
         printf '   A) Save and apply     W) Save only                0) Back (discard unsaved)\n'
         local ch k v; read -rp "  Choice: " ch || return 0
         case "${ch,,}" in
@@ -2160,6 +2313,7 @@ menu_settings() {
             7) wizard_sources ;;
             8) wizard_backup ;;
             9) wizard_paths ;;
+            d) menu_addresses; return 0 ;;
             e) read -rp "  Setting name: " k || true; k=${k^^}
                if in_list "${k:-_}" "${CONF_KEYS[@]}"; then ask_valid "$k" "$k"; else log_warn "Unknown setting '$k' (V lists them)"; fi ;;
             v) show_config ;;
@@ -2248,6 +2402,7 @@ main_menu() {
         printf '  %sOperate%s\n' "$B" "$NC"
         printf '   3) Apply (settings -> containers)  4) Updates...\n'
         printf '   5) Start   6) Stop   7) Restart    8) Status   9) Logs\n'
+        printf '   A) Addresses (IP, port, names, sign-in)\n'
         printf '  %sMaintenance%s\n' "$B" "$NC"
         printf '   B) Backup   R) Restore...   K) Disk use and cleanup   U) Uninstall...\n'
         printf '   F) Pull / rebuild images again      T) Toggle dry-run   S) Self-test   0) Quit\n\n'
@@ -2262,6 +2417,7 @@ main_menu() {
             7) menu_action restart_installed ;;
             8) menu_action show_status ;;
             9) menu_logs ;;
+            a) menu_addresses ;;
             b) ask f "Backup type: 1 = this host only, 2 = portable (passphrase, any host)" "$([[ ${CFG[BACKUP_FORMAT]} == portable ]] && echo 2 || echo 1)"
                if [[ "$f" == 2 ]]; then BACKUP_FORMAT_OPT=portable; else BACKUP_FORMAT_OPT=host; fi
                menu_action do_backup; BACKUP_FORMAT_OPT="" ;;
@@ -2302,6 +2458,12 @@ self_test() {
     st "safe_path refuses system paths"     '! safe_path / && ! safe_path /opt && ! safe_path /home/x && ! safe_path /opt/x/../etc && safe_path /opt/sofa-mediashelf'
     st "host from URL"                      '[[ "$(url_host https://a.b:1/)" == a.b && "$(url_host "http://[::1]:3000")" == ::1 && "$(url_host http://h)" == h ]]'
     st "address follows port and HTTPS"     'CFG[BIND_ADDRESS]=10.1.1.1; CFG[SOFA_PORT]=3005; [[ "$(app_url sofa)" == http://10.1.1.1:3005 ]] && CFG[TLS_MODE]=internal && [[ "$(app_url sofa)" == https://10.1.1.1:3005 ]]'
+    st "own IP: missing port filled in"     'CFG[HOST_IP]=10.9.9.9; CFG[SOFA_URL]=http://10.9.9.9; [[ "$(app_url sofa)" == http://10.9.9.9:3000 ]] && CFG[SOFA_PORT]=3111 && [[ "$(app_url sofa)" == http://10.9.9.9:3111 ]]'
+    st "other names keep their port"        'CFG[HOST_IP]=10.9.9.9; CFG[SOFA_URL]=http://sofa.example.com; [[ "$(app_url sofa)" == http://sofa.example.com ]] && CFG[SOFA_URL]=https://10.9.9.9 && [[ "$(app_url sofa)" == https://10.9.9.9 ]]'
+    st "Sofa: https name + http IP"         'CFG[HOST_IP]=10.9.9.9; CFG[SOFA_URL]=https://sofa.example.com; [[ "$(sofa_base_url)" == http://10.9.9.9:3000 && "$(sofa_cors_url)" == https://sofa.example.com ]] && o=$(sofa_origins) && grep -qx https://sofa.example.com <<<"$o" && grep -qx http://10.9.9.9:3000 <<<"$o"'
+    st "Sofa: own HTTPS, name + IP"         'CFG[HOST_IP]=10.9.9.9; CFG[TLS_MODE]=files; CFG[SOFA_URL]=https://sofa.example.com:3000; [[ "$(sofa_base_url)" == https://sofa.example.com:3000 && "$(sofa_cors_url)" == https://10.9.9.9:3000 && $(sofa_origins | wc -l) -eq 2 ]]'
+    st "Sofa: SSO keeps one address"        'CFG[SOFA_URL]=https://sofa.example.com; CFG[SOFA_OIDC_ISSUER_URL]=https://id.x; [[ "$(sofa_base_url)" == https://sofa.example.com && $(sofa_origins | wc -l) -eq 1 ]]'
+    st "refused addresses are read from the log" 'CFG[HOST_IP]=10.9.9.9; docker() { echo "{\"msg\":\"Invalid origin: http://10.9.9.9:3000\"}"; echo "{\"msg\":\"Invalid origin: http://nas.lan:3000\"}"; }; [[ "$(sofa_rejected)" == http://nas.lan:3000 ]]'
     st "same port for both is refused"      'CFG[SOFA_PORT]=8000; ! check_config_consistency'
     st "both apps off is refused"           'CFG[SOFA_ENABLED]=no; CFG[MEDIASHELF_ENABLED]=no; ! check_config_consistency'
     st "SSO needs both halves"              'CFG[SOFA_OIDC_ISSUER_URL]=https://id.example.com; ! check_config_consistency'
@@ -2315,7 +2477,7 @@ self_test() {
     st "compose: one app only"              'CFG[SOFA_ENABLED]=no; c=$(render_compose); ! grep -q "^  sofa:" <<<"$c" && grep -q "^  mediashelf:" <<<"$c" && ! grep -q "9001" <<<"$c"'
     st "compose: no secrets inside"         'SECRETS_LOADED=1; SECRETS=([TMDB_TOKEN]=eyTOPSECRET [SOFA_AUTH_SECRET]=TOPSECRET [MEDIASHELF_PASS]=TOPSECRET [MEDIASHELF_HASH]=TOPSECRET); c=$(render_compose; render_caddyfile); ! grep -q TOPSECRET <<<"$c"'
     st "compose: hardened"                  'c=$(render_compose); [[ $(grep -c "read_only: true" <<<"$c") -eq 3 && $(grep -c "no-new-privileges" <<<"$c") -eq 3 && $(grep -c "cap_drop" <<<"$c") -eq 3 ]]'
-    st "compose: Sofa gets its address"     'CFG[SOFA_URL]=https://sofa.example.com; c=$(render_compose); [[ $(grep -cF "\"https://sofa.example.com\"" <<<"$c") -eq 2 ]]'
+    st "compose: Sofa gets its address"     'CFG[SOFA_LAN_ACCESS]=no; CFG[SOFA_URL]=https://sofa.example.com; c=$(render_compose); [[ $(grep -cF "\"https://sofa.example.com\"" <<<"$c") -eq 3 ]]'
     st "compose: MediaShelf OAuth redirect" 'CFG[MEDIASHELF_URL]=https://ms.example.com; grep -qF "https://ms.example.com/oauth2callback" <<<"$(render_compose)"'
     st "compose: SSO only when set"         '! grep -q OIDC_ <<<"$(render_compose)" && CFG[SOFA_OIDC_ISSUER_URL]=https://id.x && CFG[SOFA_OIDC_CLIENT_ID]=sofa && grep -q OIDC_CLIENT_SECRET <<<"$(render_compose)"'
     st "proxy: login guards MediaShelf only" 'c=$(render_caddyfile); [[ $(grep -c basic_auth <<<"$c") -eq 1 ]] && grep -qF "admin {\$SM_MEDIASHELF_HASH}" <<<"$c"'
@@ -2355,6 +2517,7 @@ Actions (default: interactive menu)
   --refresh               Pull (or rebuild without cache) the current versions again, then apply
   --start | --stop | --restart
   --status                Settings, container state, addresses
+  --addresses             Every address that works, and any Sofa refused
   --logs APP [N]          Last N log lines of sofa, mediashelf or proxy (default 100)
   --check-updates         Compare with the newest releases
   --update [APP [VER]]    Update both apps or one, optionally to a given version. Makes a safety copy first and
@@ -2415,7 +2578,7 @@ main() {
     need() { [[ -n "${2:-}" ]] || die "$1 needs a value"; }
     while (( $# )); do
         case "$1" in
-            --install|--apply|--refresh|--start|--stop|--restart|--status|--show-config|--check-updates|--tmdb-token|--password|--oidc-secret|--backup|--cert-refresh|--disk|--cleanup|--prune-images|--dashboard|--rekey|--uninstall|--self-test)
+            --install|--apply|--refresh|--start|--stop|--restart|--status|--addresses|--show-config|--check-updates|--tmdb-token|--password|--oidc-secret|--backup|--cert-refresh|--disk|--cleanup|--prune-images|--dashboard|--rekey|--uninstall|--self-test)
                              action=${1#--} ;;
             --logs)          action=logs; need "$1" "${2:-}"; arg1=$2; shift; [[ "${2:-}" =~ ^[0-9]+$ ]] && { arg2=$2; shift; } ;;
             --update)        action=update
@@ -2459,6 +2622,7 @@ main() {
         stop)          stack_stop ;;
         restart)       restart_installed ;;
         status)        show_status ;;
+        addresses)     addresses_cli ;;
         logs)          show_logs "$arg1" "${arg2:-100}" ;;
         show-config)   show_config ;;
         check-updates) check_updates ;;
