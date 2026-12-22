@@ -24,7 +24,7 @@
 set -Eeuo pipefail
 umask 022
 
-readonly SCRIPT_VERSION="1.2.0"
+readonly SCRIPT_VERSION="1.2.1"
 readonly SCRIPT_NAME="mealie-tandoor-installer"
 SCRIPT_PATH="$(readlink -f "${BASH_SOURCE[0]}")"
 readonly SCRIPT_PATH
@@ -2961,6 +2961,51 @@ INLINE = re.compile(r"^(ingredients?|method|directions?|instructions?|steps?|mac
 NUTR_WORD = r"(?:k?cal(?:ories)?s?|protein|carb(?:ohydrate)?s?|fats?)"
 
 
+RATING = re.compile(r"(\b\d{1,2}(?:[.,]\d+)?\s*/\s*10\b(?!\s*(?:cup|tsp|tbsp|oz|lb|g|kg|ml|l)\b)|\b\d(?:\.\d)?\s*/\s*5 stars?\b|\b(?:not )?worth (?:the hype|it)\b|^(?:verdict|rating|score)\b)", re.I)
+EPISODE = re.compile(r"\b(?:episode|ep\.?|day|part|week|no\.?|recipe)\s*#?\s*\d{1,4}\b(?:\s*(?:of|/)\s*\d+)?", re.I)
+AMOUNT_LAST = re.compile(r"^(?P<food>[^\d%s].{1,80}?)\s*(?:\s[-–—]\s|\s?[–—]\s?|:\s)\s*(?P<amount>(?:~|about |approx\.? )?[\d%s][\d%s\s./–-]*(?:[a-zA-Z]+\.?)?)(?P<rest>(?![%%\w]).*)$" % (FRAC, FRAC, FRAC), re.I)
+
+
+def amount_first(line):
+    """'Chicken broth — 960ml / 4 cups' -> '960ml Chicken broth (4 cups)': both apps only recognise an amount in front"""
+    m = None if is_heading(line) else AMOUNT_LAST.match(line)
+    if not m:
+        return line
+    rest = m.group("rest").strip(" /,;")
+    bracket = re.match(r"^([^()]*)\(([^()]*)\)([^()]*)$", rest)
+    if bracket:
+        rest = "; ".join(x.strip(" /,;") for x in bracket.groups() if x.strip(" /,;"))
+    return "%s %s" % (m.group("amount").strip(), m.group("food").strip(" ,")) + (" (%s)" % rest if rest else "")
+
+
+def pick_name(intro):
+    """-> (name, rest of the introduction, is it only the name of a series?)
+    'Hype or Hoax | Episode 296' names the series, so the dish is looked for on the lines after it."""
+    lines, series = [], []
+    for i, x in enumerate(intro):
+        m = EPISODE.search(x)
+        if m:
+            after = x[m.end():].strip(" -–—|:.,")
+            after = re.sub(r"^of\b[^:]*:\s*", "", after)                       # "Day 12 of quick dinners: beef tacos"
+            series.append((x[:len(x) - len(after)] if after else x).strip(" -–—|:.,"))
+            if not x[:m.start()].strip(" -–—|:.,(#") and lines and i == 1:      # the episode has a line of its own
+                series.insert(0, lines.pop())
+            if after:
+                lines.append(after)
+        else:
+            lines.append(x)
+    doubt = bool(series and not lines)
+    if doubt:
+        lines, series = [EPISODE.sub("", series[0]).strip(" -–—|:.,()#") or series[0]], series[1:] if len(series) > 1 else series
+    if not lines:
+        return "", "", False
+    first = lines[0]
+    m = re.match(r"^(.{4,90}?)(?:[.!?](?=\s|$)|\s[-–—|]\s|$)", first)
+    name = m.group(1) if m else first[:90].rsplit(" ", 1)[0]
+    rest = [first[len(m.group(0)) if m else 0:].strip(" -–—|")] + lines[1:] + [" ".join(series)]
+    return name, " ".join(x for x in rest if x), doubt
+
+
 def strip_wrapper(text):
     """Instagram's page preview wraps the caption: '4,987 likes, 560 comments - user on December 14, 2026: "..."'."""
     author = ""
@@ -3061,11 +3106,14 @@ def parse_caption(text):
             return False, True, plain(body)[m.end():].strip()
         return bool(bul), False, plain(body)
 
-    intro, ingr, steps, notes, left, nutr_text = [], [], [], [], [], ""
+    intro, ingr, steps, notes, left, nutr_text, verdict = [], [], [], [], [], "", []
     mode = None
     for i, ln in enumerate(lines):
         bul, num, t = shape(ln)
         if not t:
+            continue
+        if RATING.search(t) and len(t) <= 70 and not num and mode != "steps":             # "Worth the hype (9.3/10)"
+            verdict.append(t)
             continue
         key = t.rstrip(":").strip()
         head = t.endswith(":") or (len(key) > 2 and key.upper() == key and key.lower() != key and not re.search(r"\d", key))
@@ -3155,7 +3203,7 @@ def parse_caption(text):
         elif QTY.match(t) and len(t) <= 100 and (bul or intro or ingr) and not COOK.search(t.split(",")[0][20:]):
             ingr.append(t)
         elif bul:
-            (steps if len(t) > 90 or (ingr and COOK.match(t)) else ingr).append(t)
+            (steps if (ingr and COOK.match(t)) or (len(t) > 90 and (COOK.match(t) or t.endswith("."))) else ingr).append(t)
         elif ingr and COOK.search(t):
             steps.append(t)
         elif ingr or steps:
@@ -3168,13 +3216,12 @@ def parse_caption(text):
     if len(steps) == 1 and len(ingr) > 1:
         steps = [x for x in re.split(r"(?<=[.!])\s+(?=[A-Z])", steps[0]) if x]
     intro = [x for x in intro if not re.match(r"^(?:serves|makes|servings?:?|yields?:?) ?:?\s*\d+(?:\s*[-–]\s*\d+)?(?: \w+)?\.?$", x, re.I)]
-    # name: the first sentence of the introduction
-    name, desc = "", " ".join(intro)
-    if intro:
-        first = intro[0]
-        m = re.match(r"^(.{4,90}?)(?:[.!?](?=\s|$)|\s[-–|]\s|$)", first)
-        name = m.group(1) if m else first[:90].rsplit(" ", 1)[0]
-        desc = " ".join([first[len(m.group(0)) if m else 0:].strip(" -–|")] + intro[1:]).strip()
+    name, desc, doubt = pick_name(intro)
+    desc = " ".join(x for x in [desc] + verdict if x)
+    heads = [x for x in ingr if is_heading(x)]
+    if (doubt or not name) and ingr and heads == ingr[:1] and len(plain(re.sub(r"\([^)]*\)", "", heads[0])).split()) >= 3 and not re.match(r"for ", heads[0], re.I):
+        name, doubt = re.sub(r"\s*\([^)]*\)", "", ingr.pop(0)).strip(" :"), False          # the dish, written as the only heading
+    ingr = [amount_first(x) for x in ingr]
     m = re.search(r"\b(?:serves|serving size|servings?|yields?|makes)\s*:?\s*(?:about )?(\d+(?:\s*[-–]\s*\d+)?)(?: ((?!servings?\b)[a-z]{3,15}))?", text, re.I)
     servings = ""
     if m:
@@ -3186,6 +3233,7 @@ def parse_caption(text):
         desc = (desc + "\n\n" if desc else "") + "Notes: " + " ".join(notes)
     return {"name": name.strip(" .,:;!"), "description": desc, "servings": servings, "ingredients": ingr, "steps": steps,
             "nutrition": nutrition(nutr_text), "prep": minutes(text, "prep"), "cook": minutes(text, "cook"),
+            "doubts": ["The name looks like the title of a series, not of a dish."] if doubt else [],
             "tags": tags, "leftover": left, "author": author, "caption": caption, "source": "", "image": ""}
 
 
@@ -3202,6 +3250,11 @@ def problems(r):
     if not any(not is_heading(x) for x in r.get("steps") or []):
         out.append("No steps found.")
     return out
+
+
+def to_check(r):
+    """Reasons to show a recipe before it is saved: what is missing, and what is probably wrong"""
+    return problems(r) + list(r.get("doubts") or [])
 
 
 # ---------------------------------------------------------------------------
@@ -3597,7 +3650,7 @@ def read_input(text, tokens):
             raise Problem("Instagram did not give out the caption for this link%s. Copy the caption from the post and paste it below the link." % (" (%s)" % note.rstrip(".") if note else ""))
     r = parse_caption(rest)
     if ready:
-        r.update(ready, leftover=[])
+        r.update(ready, leftover=[], doubts=[])
     r["source"], r["image"] = source, photo_url if photo else ""
     if r["author"] and "@" + r["author"] not in r["description"]:
         r["description"] = (r["description"] + "\n" if r["description"] else "") + "By @%s on Instagram." % r["author"]
@@ -3656,7 +3709,7 @@ def save_all(tokens, targets, r, photo):
 # stdin: user, password, target apps (one per line), then the text. After "login", user is @tokens and password its answer.
 # ---------------------------------------------------------------------------
 def to_doc(r, photo_url):
-    bad = problems(r)
+    bad = to_check(r)
     n = r["nutrition"]
     out = ["# Check the recipe, correct what is wrong, save and close the editor. Lines starting with # are ignored.",
            "# One ingredient or step per line. A line ending with : is a heading, such as  Crust:"]
@@ -3747,7 +3800,7 @@ def terminal(action):
         if r["leftover"]:
             print("# lines not used: %d" % len(r["leftover"]))
         sys.stdout.write(to_doc(r, r["image"]))
-        return 3 if problems(r) else 0
+        return 3 if to_check(r) else 0
     r, photo_url = from_doc(text)
     results = save_all(tokens, targets, check_recipe(r), fetch_photo(photo_url))
     for x in results:
@@ -3877,7 +3930,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 r, photo = read_input(text, s["tokens"])
                 r["photo"] = "data:image/%s;base64,%s" % (sniff(photo), base64.b64encode(photo).decode()) if photo else ""
                 copies = saved_copies(s["tokens"], r["source"])
-                r["problems"], r["duplicates"] = problems(r), describe(copies)
+                r["problems"], r["duplicates"] = to_check(r), describe(copies)
                 if wanted and not data.get("again"):
                     r["targets"] = [a for a in wanted if a not in {c["app"] for c in copies}]
                     if not r["targets"]:
@@ -4044,7 +4097,7 @@ function fill(r){F.forEach(k=>$(k).value=r[k]||'');['prep','cook'].forEach(k=>$(
  $('ingredients').value=r.ingredients.join('\n');$('steps').value=r.steps.join('\n');$('tags').value='';
  const u=$('useTags');show('useTags',r.tags.length>0);u.textContent='Use the hashtags: '+r.tags.join(', ');u.onclick=()=>{$('tags').value=r.tags.join(', ');show('useTags',false)};
  $('leftover').textContent=r.leftover.join('\n')||'Everything was placed.';$('caption').textContent=r.caption;setPhoto(r.photo);
- msg('problems',r.problems.length?r.problems.join(' ')+' Copy the right lines from the original caption into the boxes below.':'');
+ msg('problems',r.problems.length?r.problems.join(' ')+' Correct it below; the original caption is beside or under the form.':'');
  msg('dups',r.duplicates.length?'Already saved from this link: '+r.duplicates.join(', ')+'. Saving makes another copy.':'');
  show('done',false);show('edit',true);$('edit').scrollIntoView({block:'start'})}
 $('file').onchange=()=>{const f=$('file').files[0];if(!f)return;if(f.size>8*1024*1024){msg('error','The photo must be at most 8 MB.');return}const r=new FileReader();r.onload=()=>setPhoto(r.result);r.readAsDataURL(f)};
@@ -4198,6 +4251,7 @@ self_test() {
     if command -v python3 >/dev/null 2>&1; then
         emit_importer >"$t/importer.py"
         st "importer: reads a caption"      "cd $t && python3 -c 'import importer as m; r=m.parse_caption(\"Quick soup\\n\\nBase:\\n- 1 onion\\n- 2 cups stock\\n\\nMethod:\\n1. Fry the onion.\\n2. Simmer at 90°C.\"); assert r[\"name\"]==\"Quick soup\" and r[\"ingredients\"]==[\"Base:\",\"1 onion\",\"2 cups stock\"] and r[\"steps\"][1]==\"Simmer at 90°C.\"'"
+        st "importer: rating, series, amounts" "cd $t && python3 -c 'import importer as m; r=m.parse_caption(\"Hype or Hoax | Episode 296\\n✅ Worth the Hype (9.31/10)\\n• Broth — 960ml / 4 cups\\n• Beans — 1 tin (16 oz)\\n1. Pour the broth.\\n2. Add the beans.\"); assert r[\"ingredients\"]==[\"960ml Broth (4 cups)\",\"1 tin Beans (16 oz)\"] and len(r[\"steps\"])==2 and r[\"doubts\"]'"
         st "importer: several links"        "cd $t && python3 -c 'import importer as m; a,b=[\"https://www.instagram.com/reel/\"+x*6+\"/\" for x in \"AB\"]; f=lambda t:[i[\"source\"] for i in m.split_input(t)]; assert f(a+\"?x=1 \"+b+\"\\n\"+a)==[a,b] and f(a+\"\\n\"+\"word \"*40+b)==[a] and f(\"just text\")==[\"\"]'"
         st "importer: only Instagram hosts" "cd $t && python3 -c 'import importer as m; assert m.host_ok(\"https://www.instagram.com/reel/x\",\"instagram.com\") and not m.host_ok(\"https://instagram.com.evil.com/\",\"instagram.com\") and not m.host_ok(\"https://192.168.0.1/\",\"instagram.com\") and not m.LINK.search(\"http://127.0.0.1/reel/abcdef\")'"
     fi
