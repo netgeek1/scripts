@@ -3,6 +3,17 @@
 All notable changes to mealie-tandoor-installer are documented here.
 Author: netgeek1 & Claude (Anthropic). Format follows Keep a Changelog; versions follow Semantic Versioning.
 
+## [1.2.0] - 2026-12-22
+
+### Added
+- Importer: up to 100 Instagram links at once, handled one at a time with a short pause. Complete recipes are saved by themselves; it stops only for one that needs fixing. Works on the page, in menu I and with `--import LINK LINK ...` or `--import - < links.txt`.
+- Recipes already saved from the same link are skipped before Instagram is contacted, for each app separately.
+- Failed links are listed at the end, with "Try again" and "Paste caption". The page also has Stop and Continue.
+
+### Changed
+- `--import` signs in once per run, because Tandoor allows only five sign-ins a minute.
+- Shorter message when Instagram gives no caption.
+
 ## [1.1.0] - 2026-12-22
 
 ### Added
