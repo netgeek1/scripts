@@ -25,6 +25,7 @@ Later:
 | Set a new admin password in both apps | `sudo mealie-tandoor --password` |
 | Update both, with automatic rollback | `sudo mealie-tandoor --update` |
 | Import Instagram recipes in the terminal | `sudo mealie-tandoor --import LINK [LINK...]` |
+| Redo recipes that came over wrong | `sudo mealie-tandoor --import --replace LINK [LINK...]` |
 | Import a file with links | `sudo mealie-tandoor --import - < links.txt` |
 | Back up | `sudo mealie-tandoor --backup` |
 | Back up every night | `sudo mealie-tandoor --set BACKUP_SCHEDULE 03:07`, then `--apply` |
