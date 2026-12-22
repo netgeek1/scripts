@@ -24,7 +24,7 @@
 set -Eeuo pipefail
 umask 022
 
-readonly SCRIPT_VERSION="1.4.0"
+readonly SCRIPT_VERSION="1.4.1"
 readonly SCRIPT_NAME="mealie-tandoor-installer"
 SCRIPT_PATH="$(readlink -f "${BASH_SOURCE[0]}")"
 readonly SCRIPT_PATH
@@ -2990,6 +2990,8 @@ INLINE = re.compile(r"^(ingredients?|method|directions?|instructions?|steps?|mac
 H_RECIPE = re.compile(r"^(?:the |full |my )*recipe\s*(?:\([^)]{0,40}\))?$", re.I)
 H_VERDICT = re.compile(r"^(?:the |my |final |our |overall )*(?:verdict|thoughts|review|rating|score|taste test|conclusion)\b.{0,20}$", re.I)
 CREDIT = re.compile(r"\b(?:credits?|inspired by|inspiration|adapted from|original recipe|recipe (?:by|from|via)|shout ?-?out|idea from)\b", re.I)
+DOTS = "•▪▫◦●○▢☐☑✅✔🔸🔹▶►‣⁃"                                   # never part of a sentence, unlike * and -
+DOT = re.compile("[%s]\ufe0f?" % DOTS)
 NUTR_WORD = r"(?:k?cal(?:ories)?s?|protein|carb(?:ohydrate)?s?|fats?|fib(?:re|er))"
 
 
@@ -3091,6 +3093,30 @@ def unflatten(text):
     return text
 
 
+def info_only(t):
+    """'330 kcal', 'Prep 10 min', 'Serves 2', 'High protein': facts about a dish, neither its name nor an ingredient"""
+    t = re.sub(r"\d[\d.,]*\s*(?:g|grams?|kcal|cals?|min(?:ute)?s?|h(?:ou)?rs?)?\b", " ", t, flags=re.I)
+    t = re.sub(NUTR_WORD + r"|\b(?:high|low|only|just|under|over|about|approx|per|serv(?:es|ings?|e)|portions?|bowl|makes|yields?|people|prep(?:aration)?|cook(?:ing)?|total|time|ready|done|in|of|and|with|each|for|a|an|macros?|g|diet|friendly)\b", " ", t, flags=re.I)
+    return not re.search(r"\w", t)
+
+
+def break_lines(text):
+    """A bullet starts a new line, also when it is stuck to the text in front of it ('diced• 2 eggs'); so does the next number
+    of a list ('soggy.2. Dice'). A bullet that only separates facts ('330 kcal • 50g protein') stays."""
+    out = []
+    text = re.sub(r"(?<=[a-z.!?)])(?=(?:Ingredients|Method|Directions|Instructions|How to make)\b[^\n.]{0,24}:)", "\n", text)
+    for ln in text.split("\n"):
+        parts = [x.strip() for x in DOT.split(ln)]
+        rest = [x for x in parts[1:] if x]
+        facts = [info_only(x) for x in parts if x]
+        listed = not parts[0] or parts[0].endswith(":") or re.search(r"\S[%s]" % DOTS, ln) or any(not info_only(x) and (QTY.match(x) or COOK.match(x)) for x in rest)
+        if rest and listed and sum(facts) * 2 < len(facts):
+            out += ([parts[0]] if parts[0] else []) + ["\u2022 " + x for x in rest]
+        else:
+            out.append(ln)
+    return re.sub(r"(?<=[a-z][.!)])[ ]*(?=(?:[2-9]|1\d)[.)] +[A-Z])", "\n", "\n".join(out))
+
+
 def split_list(s):
     """Split 'a, b (c, d), e' at the commas outside brackets."""
     out, depth, cur = [], 0, ""
@@ -3129,7 +3155,7 @@ def parse_caption(text):
     caption = text.strip()
     tags = list(dict.fromkeys(t.lower() for t in re.findall(r"(?<!\w)#(\w{2,40})", text)))
     text = re.sub(r"(?<!\w)#\w+", "", text)
-    text = unflatten(text)
+    text = break_lines(unflatten(text))
     lines, gap, blank = [], [], False                                  # gap: was there an empty line in front?
     for ln in (x.strip() for x in text.split("\n")):
         if plain(ln) or KEYCAP.match(ln):
@@ -3285,7 +3311,11 @@ def parse_caption(text):
     if len(steps) == 1 and len(ingr) > 1:
         steps = [x for x in re.split(r"(?<=[.!])\s+(?=[A-Z])", steps[0]) if x]
     intro = [x for x in intro if not re.match(r"^(?:serves|makes|servings?:?|yields?:?) ?:?\s*\d+(?:\s*[-–]\s*\d+)?(?: \w+)?\.?$", x, re.I)]
-    name, desc, series, doubt = pick_name(intro)
+    lead = re.match(r"(?:[^.!?|]{3,60}(?:[.!?|]+\s*|$))+?", intro[0]) if intro else None
+    if lead and info_only(lead.group(0)):                            # "330 calories. 50g protein. Quick and easy.": no dish is named
+        name, desc, series, doubt = "", " ".join(intro), [], False
+    else:
+        name, desc, series, doubt = pick_name(intro)
     desc, more = shorten(desc)
     extra = series + ([more] if more else []) + extra
     desc = "\n".join(x for x in [desc] + credit if x)
@@ -3300,10 +3330,18 @@ def parse_caption(text):
     else:
         m = re.search(r"\b(\d+) (?:servings|portions)\b", text, re.I)
         servings = m.group(0) if m else ""
+    if not servings:
+        m = re.search(r"^\W*ingredients?\s*\(\s*(?:for |makes )?(\d{1,2}) (?!items?\b|ingredients?\b|cups?\b|min|g\b|ml\b|oz\b)([a-z]{3,15})\s*\)", text, re.I | re.M)
+        servings = "%s %s" % m.groups() if m else ""                  # "Ingredients (1 bowl)"
+    facts = nutrition(nutr_text or " ".join(x for x in re.split(r"[.!?|\n]", " ".join(intro)) if info_only(x)))
+    prep, cook = minutes(text, "prep"), minutes(text, "cook")
+    if not prep and not cook:
+        m = re.search(r"\b(?:done|ready|made|on the table) in (?:just |only |under |about )?(\d{1,3}) ?min", text, re.I)
+        prep = int(m.group(1)) if m else 0
     if notes:
         desc = (desc + "\n\n" if desc else "") + "Notes: " + " ".join(notes)
     return {"name": name.strip(" .,:;!"), "description": desc, "servings": servings, "ingredients": ingr, "steps": steps,
-            "nutrition": nutrition(nutr_text), "prep": minutes(text, "prep"), "cook": minutes(text, "cook"),
+            "nutrition": facts, "prep": prep, "cook": cook,
             "doubts": ["The name looks like the title of a series, not of a dish."] if doubt else [],
             "tags": tags, "leftover": left, "extra": extra, "author": author, "caption": caption, "source": "", "image": ""}
 
@@ -3603,6 +3641,42 @@ def save_mealie(token, r, photo, old=None):
     return "%s/g/%s/r/%s" % (PUBLIC["mealie"], group, slug), warn
 
 
+UNITS = set("""g gr gram grams kg kilo kilos mg ml cl dl l liter liters litre litres cup cups c tbsp tbsps tbs tablespoon tablespoons tsp tsps
+teaspoon teaspoons oz ounce ounces floz lb lbs pound pounds pint pints quart quarts gallon can cans tin tins jar jars bottle bottles carton cartons pack packs packet
+packets package packages pkg bag bags box boxes tub tubs pot pots tube tubes sachet sachets container containers block blocks pinch pinches dash dashes handful handfuls
+splash splashes drizzle drizzles squeeze drop drops knob knobs scoop scoops spoon spoons slice slices piece pieces clove cloves stick sticks stalk stalks sprig sprigs
+bunch bunches head heads sheet sheets rasher rashers fillet fillets portion portions serving servings bowl bowls inch cm part parts wedge wedges cube cubes leaf leaves
+ear ears ball balls strip strips loaf loaves x small medium large el tl prise dose dosen bund zehe zehen stück packung becher glas cucharada cucharadas cucharadita taza""".split())
+COUNTED = re.compile(r"^(.+?) (sticks?|stalks?|cloves?|sprigs?|slices?|rashers?|fillets?)$", re.I)
+
+
+def fix_tandoor(x):
+    """Tandoor takes every word behind the amount as the unit ('2 celery stick' = 2 'celery' of 'stick') and can leave remarks in the food name"""
+    food = x.get("food")
+    if not isinstance(food, dict) or not food.get("name"):
+        return
+    unit = (x.get("unit") or {}).get("name", "") if isinstance(x.get("unit"), dict) else ""
+    name, note = food["name"], []
+    if unit and not any(u in UNITS for u in re.split(r"[/.\s]+", unit.lower()) if u):
+        name, x["unit"], unit = unit + " " + name, None, ""
+    m = re.match(r"^([^()]+?)\s*\(([^()]*)\)$", name)
+    if m:
+        name = m.group(1)
+        note.append(m.group(2).strip())
+    m = re.match(r"^\(([^()]*)\)\s*(\w.*)$", name)                      # "1 cup (240ml) stock"
+    if m:
+        name = m.group(2)
+        note.append(m.group(1).strip())
+    if ", " in name:
+        name, _, more = name.partition(", ")
+        note.insert(0, more)
+    m = None if unit else COUNTED.match(name)
+    if m and x.get("amount"):
+        name, x["unit"] = m.group(1), {"name": m.group(2)}
+    x["food"] = {"name": name[:128]}
+    x["note"] = ", ".join(n for n in note + [(x.get("note") or "").strip()] if n)[:256]
+
+
 def save_tandoor(token, r, photo, old=None):
     src = dict(schema_org(r), description="")            # Tandoor would copy a long description into the first step
     n = r.get("nutrition") or {}
@@ -3628,9 +3702,7 @@ def save_tandoor(token, r, photo, old=None):
         for x in step.get("ingredients", []):
             if count in hi:
                 ing.append({"food": None, "unit": None, "amount": 0, "note": hi[count][:256], "is_header": True, "no_amount": True, "original_text": ""})
-            unit = (x.get("unit") or {}).get("name", "") if isinstance(x.get("unit"), dict) else ""
-            if unit.lower() in ("egg", "eggs") and x.get("food"):                # "1 egg white" is not an egg of white
-                x["food"]["name"], x["unit"] = "egg " + x["food"]["name"], None
+            fix_tandoor(x)
             ing.append(x)
             count += 1
         for i, x in enumerate(ing):
@@ -4368,6 +4440,7 @@ self_test() {
         st "importer: reads a caption"      "cd $t && python3 -c 'import importer as m; r=m.parse_caption(\"Quick soup\\n\\nBase:\\n- 1 onion\\n- 2 cups stock\\n\\nMethod:\\n1. Fry the onion.\\n2. Simmer at 90°C.\"); assert r[\"name\"]==\"Quick soup\" and r[\"ingredients\"]==[\"Base:\",\"1 onion\",\"2 cups stock\"] and r[\"steps\"][1]==\"Simmer at 90°C.\"'"
         st "importer: rating, series, amounts" "cd $t && python3 -c 'import importer as m; r=m.parse_caption(\"Hype or Hoax | Episode 296\\n✅ Worth the Hype (9.31/10)\\n• Broth — 960ml / 4 cups\\n• Beans — 1 tin (16 oz)\\n1. Pour the broth.\\n2. Add the beans.\"); assert r[\"ingredients\"]==[\"960ml Broth (4 cups)\",\"1 tin Beans (16 oz)\"] and len(r[\"steps\"])==2 and r[\"doubts\"]'"
         st "importer: macros, verdict, credit" "cd $t && python3 -c 'import importer as m; r=m.parse_caption(\"Bean Soup — So good.\\n\\nFull Recipe (Makes 5 Servings)\\n* Broth — 1 cup\\n\\nMethod:\\n1. Pour it.\\n2. Heat it.\\n\\nMacros & Fibre (Per Serving — 1 of 5)\\n* Calories: ~178 cals\\n* Fibre: ~7g\\n\\nVerdict\\n9/10 — Thick.\\n\\nFull credit to @someone for the idea — go.\"); assert r[\"steps\"]==[\"Pour it.\",\"Heat it.\"] and r[\"nutrition\"]=={\"calories\":\"178\",\"fiber\":\"7\"} and r[\"name\"]==\"Bean Soup\" and r[\"description\"].endswith(\"@someone for the idea.\") and not r[\"leftover\"]'"
+        st "importer: bullets without spaces" "cd $t && python3 -c 'import importer as m; r=m.parse_caption(\"330 calories. 50g protein. Quick.\\n\\nIngredients (1 bowl):• 1 tin tuna, drained• 2 celery stick, diced\\nDressing:• 1 tbsp brine• Salt\\n\\nMethod:\\n1. Dice.\\n2. Mix.\"); assert r[\"name\"]==\"\" and r[\"servings\"]==\"1 bowl\" and r[\"ingredients\"]==[\"1 tin tuna, drained\",\"2 celery stick, diced\",\"Dressing:\",\"1 tbsp brine\",\"Salt\"] and len(r[\"steps\"])==2, r'"
         st "importer: several links"        "cd $t && python3 -c 'import importer as m; a,b=[\"https://www.instagram.com/reel/\"+x*6+\"/\" for x in \"AB\"]; f=lambda t:[i[\"source\"] for i in m.split_input(t)]; assert f(a+\"?x=1 \"+b+\"\\n\"+a)==[a,b] and f(a+\"\\n\"+\"word \"*40+b)==[a] and f(\"just text\")==[\"\"]'"
         st "importer: only Instagram hosts" "cd $t && python3 -c 'import importer as m; assert m.host_ok(\"https://www.instagram.com/reel/x\",\"instagram.com\") and not m.host_ok(\"https://instagram.com.evil.com/\",\"instagram.com\") and not m.host_ok(\"https://192.168.0.1/\",\"instagram.com\") and not m.LINK.search(\"http://127.0.0.1/reel/abcdef\")'"
     fi
