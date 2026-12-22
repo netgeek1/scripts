@@ -4,7 +4,8 @@
 #  Installer and lifecycle manager for two self-hosted recipe managers (Docker):
 #    Mealie   recipes, meal plans, shopping lists   https://github.com/mealie-recipes/mealie
 #    Tandoor  recipes, meal plans, shopping lists   https://github.com/TandoorRecipes/recipes
-#  Install either one or both. Runs on any Docker host.
+#  Install either one or both. Includes a small web page that imports recipes from Instagram links and captions
+#  into them, without AI. Runs on any Docker host.
 #
 #  Version   : SCRIPT_VERSION below is the authoritative version string
 #  Changelog : CHANGELOG.md (per-version history)
@@ -23,7 +24,7 @@
 set -Eeuo pipefail
 umask 022
 
-readonly SCRIPT_VERSION="1.0.0"
+readonly SCRIPT_VERSION="1.1.0"
 readonly SCRIPT_NAME="mealie-tandoor-installer"
 SCRIPT_PATH="$(readlink -f "${BASH_SOURCE[0]}")"
 readonly SCRIPT_PATH
@@ -51,11 +52,12 @@ readonly LABEL="com.netgeek1.mealie-tandoor.installer"
 readonly MEALIE_REPO="mealie-recipes/mealie"
 readonly TANDOOR_REPO="TandoorRecipes/recipes"
 # Container-side ports: the apps' own, and the ones the bundled HTTPS proxy listens on
-declare -rA APP_PORT=( [mealie]=9000 [tandoor]=8080 )
-declare -rA GATE_PORT=( [mealie]=9001 [tandoor]=9002 )
-declare -rA APP_TITLE=( [mealie]="Mealie" [tandoor]="Tandoor" )
-declare -rA APP_HEALTH=( [mealie]="/api/app/about" [tandoor]="/accounts/login/" )
-readonly ALL_APPS="mealie tandoor"
+declare -rA APP_PORT=( [mealie]=9000 [tandoor]=8080 [importer]=8000 )
+declare -rA GATE_PORT=( [mealie]=9001 [tandoor]=9002 [importer]=9003 )
+declare -rA APP_TITLE=( [mealie]="Mealie" [tandoor]="Tandoor" [importer]="Importer" )
+declare -rA APP_HEALTH=( [mealie]="/api/app/about" [tandoor]="/accounts/login/" [importer]="/health" )
+readonly ALL_APPS="mealie tandoor"                    # have data, backups and updates
+readonly ALL_SERVICES="$ALL_APPS importer"            # have an address
 
 # -----------------------------------------------------------------------------
 # CONFIG MODEL (host/container settings -> $CONF_FILE)
@@ -67,11 +69,12 @@ CONF_KEYS=( INSTALL_DIR DATA_DIR BACKUP_DIR BACKUP_KEEP BACKUP_FORMAT BACKUP_PAS
             MEALIE_DB MEALIE_SIGNUP
             TANDOOR_ENABLED TANDOOR_IMAGE TANDOOR_VERSION TANDOOR_PORT TANDOOR_URL TANDOOR_HOSTS TANDOOR_CONTAINER
             TANDOOR_MEM_LIMIT TANDOOR_WORKERS TANDOOR_SIGNUP
+            IMPORTER_ENABLED IMPORTER_IMAGE IMPORTER_PORT IMPORTER_URL IMPORTER_CONTAINER IMPORTER_MEM_LIMIT
             POSTGRES_IMAGE POSTGRES_MEM_LIMIT
             SMTP_HOST SMTP_PORT SMTP_SECURITY SMTP_USER SMTP_FROM
             TLS_MODE TLS_CERT_FILE TLS_KEY_FILE TRUSTED_PROXIES PROXY_IMAGE PROXY_CONTAINER
             SERVICE_USER SERVICE_UID SERVICE_GID RESTART_POLICY LOG_MAX_SIZE LOG_MAX_FILE SECRETS_BACKEND
-            DASHBOARD_LINK MEALIE_SUBDOMAIN TANDOOR_SUBDOMAIN )
+            DASHBOARD_LINK MEALIE_SUBDOMAIN TANDOOR_SUBDOMAIN IMPORTER_SUBDOMAIN )
 declare -A CFG=()
 declare -A CONF_HELP=(
     [INSTALL_DIR]="Compose file and proxy config location"
@@ -106,6 +109,12 @@ declare -A CONF_HELP=(
     [TANDOOR_MEM_LIMIT]="Memory limit, e.g. 2g (empty = none)"
     [TANDOOR_WORKERS]="Web server processes; each takes about 200 MB"
     [TANDOOR_SIGNUP]="yes | no: let anyone who can open Tandoor create an account"
+    [IMPORTER_ENABLED]="yes | no: run the recipe importer page (Instagram links and pasted captions)"
+    [IMPORTER_IMAGE]="Python image the importer runs in"
+    [IMPORTER_PORT]="Host port for the importer"
+    [IMPORTER_URL]="Main address you open the importer at (empty = this host's IP and port)"
+    [IMPORTER_CONTAINER]="Container name"
+    [IMPORTER_MEM_LIMIT]="Memory limit, e.g. 192m (empty = none)"
     [POSTGRES_IMAGE]="PostgreSQL image, not an -alpine one. Move to a new major version with --db-upgrade IMAGE"
     [POSTGRES_MEM_LIMIT]="Memory limit per database, e.g. 512m (empty = none)"
     [SMTP_HOST]="Mail server for invitations and password resets, both apps (empty = no mail)"
@@ -129,6 +138,7 @@ declare -A CONF_HELP=(
     [DASHBOARD_LINK]="auto | yes | no: add docker-dashboard entries when it is installed on this host"
     [MEALIE_SUBDOMAIN]="docker-dashboard name for Mealie (<name>.<domain>)"
     [TANDOOR_SUBDOMAIN]="docker-dashboard name for Tandoor (<name>.<domain>)"
+    [IMPORTER_SUBDOMAIN]="docker-dashboard name for the importer (<name>.<domain>)"
 )
 
 # -----------------------------------------------------------------------------
@@ -147,6 +157,7 @@ ASSUME_YES=0
 CONFIRM_KEYWORD=""
 BACKUP_FORMAT_OPT=""        # --portable / --host-bound override BACKUP_FORMAT
 PASSPHRASE_FILE_OPT=""      # --passphrase-file
+IMPORT_TO=""                # --to
 WORK_TMP=""
 STOPPED_FOR_BACKUP=""
 LOG_FILE=""
@@ -368,16 +379,16 @@ validate_key() {
         BIND_ADDRESS)                          valid_bind "$v" ;;
         HOST_IP)                               [[ -z "$v" ]] || valid_bind "$v" ;;
         TIMEZONE)                              valid_tz "$v" ;;
-        MEALIE_ENABLED|TANDOOR_ENABLED|ADMIN_SETUP|MEALIE_SIGNUP|TANDOOR_SIGNUP) valid_yesno "$v" ;;
+        MEALIE_ENABLED|TANDOOR_ENABLED|IMPORTER_ENABLED|ADMIN_SETUP|MEALIE_SIGNUP|TANDOOR_SIGNUP) valid_yesno "$v" ;;
         ADMIN_USER)                            [[ "$v" =~ ^[A-Za-z0-9_.-]{1,64}$ ]] ;;
         ADMIN_EMAIL)                           valid_email "$v" && [[ "${v,,}" != changeme@example.com ]] ;;
         MEALIE_IMAGE|TANDOOR_IMAGE)            valid_repo "$v" ;;
         MEALIE_VERSION|TANDOOR_VERSION)        valid_version "$v" ;;
-        MEALIE_PORT|TANDOOR_PORT|SMTP_PORT)    valid_port "$v" ;;
-        MEALIE_URL|TANDOOR_URL)                valid_app_url "$v" ;;
+        MEALIE_PORT|TANDOOR_PORT|IMPORTER_PORT|SMTP_PORT) valid_port "$v" ;;
+        MEALIE_URL|TANDOOR_URL|IMPORTER_URL)   valid_app_url "$v" ;;
         TANDOOR_HOSTS)                         valid_hosts "$v" ;;
-        MEALIE_CONTAINER|TANDOOR_CONTAINER|PROXY_CONTAINER) valid_name "$v" && (( ${#v} >= 2 )) ;;
-        MEALIE_MEM_LIMIT|TANDOOR_MEM_LIMIT|POSTGRES_MEM_LIMIT) valid_memlimit "$v" ;;
+        MEALIE_CONTAINER|TANDOOR_CONTAINER|IMPORTER_CONTAINER|PROXY_CONTAINER) valid_name "$v" && (( ${#v} >= 2 )) ;;
+        MEALIE_MEM_LIMIT|TANDOOR_MEM_LIMIT|IMPORTER_MEM_LIMIT|POSTGRES_MEM_LIMIT) valid_memlimit "$v" ;;
         MEALIE_DB)                             in_list "$v" sqlite postgres ;;
         TANDOOR_WORKERS)                       valid_uint "$v" && (( 10#$v <= 32 )) ;;
         POSTGRES_IMAGE)                        valid_pgimage "$v" ;;
@@ -387,14 +398,14 @@ validate_key() {
         SMTP_FROM)                             [[ -z "$v" ]] || valid_email "$v" ;;
         TLS_MODE)                              in_list "$v" off files internal ;;
         TRUSTED_PROXIES)                       valid_cidrs "$v" ;;
-        PROXY_IMAGE)                           valid_image "$v" ;;
+        PROXY_IMAGE|IMPORTER_IMAGE)            valid_image "$v" ;;
         SERVICE_USER)                          valid_user "$v" ;;
         SERVICE_UID|SERVICE_GID)               valid_id "$v" ;;
         RESTART_POLICY)                        in_list "$v" unless-stopped always on-failure no ;;
         LOG_MAX_SIZE)                          valid_size "$v" ;;
         SECRETS_BACKEND)                       in_list "$v" auto systemd-creds openssl ;;
         DASHBOARD_LINK)                        in_list "$v" auto yes no ;;
-        MEALIE_SUBDOMAIN|TANDOOR_SUBDOMAIN)    valid_label "$v" ;;
+        MEALIE_SUBDOMAIN|TANDOOR_SUBDOMAIN|IMPORTER_SUBDOMAIN) valid_label "$v" ;;
         *) return 1 ;;
     esac
 }
@@ -469,6 +480,12 @@ set_default_config() {
         [TANDOOR_MEM_LIMIT]="2g"
         [TANDOOR_WORKERS]="3"
         [TANDOOR_SIGNUP]="no"
+        [IMPORTER_ENABLED]="yes"
+        [IMPORTER_IMAGE]="python:3.13-alpine"
+        [IMPORTER_PORT]="9927"
+        [IMPORTER_URL]=""
+        [IMPORTER_CONTAINER]="recipe-importer"
+        [IMPORTER_MEM_LIMIT]="192m"
         [POSTGRES_IMAGE]="postgres:17"
         [POSTGRES_MEM_LIMIT]="512m"
         [SMTP_HOST]=""
@@ -492,6 +509,7 @@ set_default_config() {
         [DASHBOARD_LINK]="auto"
         [MEALIE_SUBDOMAIN]="mealie"
         [TANDOOR_SUBDOMAIN]="tandoor"
+        [IMPORTER_SUBDOMAIN]="recipe-import"
     )
 }
 
@@ -533,15 +551,15 @@ show_config() {
 # Settings that only make sense together
 check_config_consistency() {
     [[ -n "$(enabled_apps)" ]] || { log_error "Both apps are turned off; set MEALIE_ENABLED or TANDOOR_ENABLED to yes."; return 1; }
-    if app_on mealie && app_on tandoor && [[ "${CFG[MEALIE_PORT]}" == "${CFG[TANDOOR_PORT]}" ]]; then
-        log_error "Mealie and Tandoor cannot share port ${CFG[MEALIE_PORT]}."; return 1
-    fi
+    local a dup
+    dup=$(for a in $(enabled_services); do app_cfg "$a" PORT; printf '\n'; done | sort | uniq -d | head -n1)
+    [[ -z "$dup" ]] || { log_error "Port $dup is set for more than one of Mealie, Tandoor and the importer."; return 1; }
     if [[ "${CFG[TLS_MODE]}" == files ]]; then
         [[ -n "${CFG[TLS_CERT_FILE]}" && -n "${CFG[TLS_KEY_FILE]}" ]] || { log_error "TLS_MODE=files needs TLS_CERT_FILE and TLS_KEY_FILE."; return 1; }
     fi
     if [[ -n "${CFG[SMTP_HOST]}" && -z "${CFG[SMTP_FROM]}" ]]; then log_error "SMTP_HOST needs a sender address in SMTP_FROM."; return 1; fi
-    local -a names=("${CFG[MEALIE_CONTAINER]}" "${CFG[TANDOOR_CONTAINER]}" "${CFG[PROXY_CONTAINER]}" "$(db_container mealie)" "$(db_container tandoor)")
-    [[ $(printf '%s\n' "${names[@]}" | sort -u | wc -l) -eq 5 ]] || { log_error "Container names must differ: ${names[*]}"; return 1; }
+    local -a names=("${CFG[MEALIE_CONTAINER]}" "${CFG[TANDOOR_CONTAINER]}" "${CFG[IMPORTER_CONTAINER]}" "${CFG[PROXY_CONTAINER]}" "$(db_container mealie)" "$(db_container tandoor)")
+    [[ $(printf '%s\n' "${names[@]}" | sort -u | wc -l) -eq 6 ]] || { log_error "Container names must differ: ${names[*]}"; return 1; }
 }
 
 # -----------------------------------------------------------------------------
@@ -551,6 +569,8 @@ app_key()      { printf '%s_%s' "${1^^}" "$2"; }                 # app_key meali
 app_cfg()      { printf '%s' "${CFG[$(app_key "$1" "$2")]}"; }
 app_on()       { [[ "$(app_cfg "$1" ENABLED)" == yes ]]; }
 enabled_apps() { local a; for a in $ALL_APPS; do app_on "$a" && printf '%s ' "$a"; done; return 0; }
+
+enabled_services() { enabled_apps; if app_on importer; then printf 'importer '; fi; }
 app_repo()     { if [[ "$1" == mealie ]]; then printf '%s' "$MEALIE_REPO"; else printf '%s' "$TANDOOR_REPO"; fi; }
 app_data()     { printf '%s/%s' "${CFG[DATA_DIR]}" "$1"; }
 valid_app()    { in_list "$1" mealie tandoor; }
@@ -1051,7 +1071,7 @@ next_free_port() { local p=$1; while (( p < 65535 )); do port_free "$p" && { pri
 
 check_ports() {
     local a p bad=""
-    for a in $(enabled_apps); do
+    for a in $(enabled_services); do
         p=$(app_cfg "$a" PORT)
         port_free "$p" && continue
         log_error "Port $p for ${APP_TITLE[$a]} is already used by $(port_owner "$p" | grep . || echo 'another program'). Next free: $(next_free_port $((p + 1)))"
@@ -1122,7 +1142,7 @@ site_address() {   # site_address APP -> Caddy site address(es)
 
 render_caddyfile() {
     local a first=""
-    for a in $(enabled_apps); do first=${first:-$a}; done
+    for a in $(enabled_services); do first=${first:-$a}; done
     printf '# Generated by %s v%s -- do not edit; change settings with the installer.\n' "$SCRIPT_NAME" "$SCRIPT_VERSION"
     printf '{\n\tadmin off\n\tpersist_config off\n\tauto_https disable_redirects\n'
     if [[ "${CFG[TLS_MODE]}" == internal ]]; then
@@ -1131,7 +1151,7 @@ render_caddyfile() {
     printf '\tservers {\n'
     [[ -n "${CFG[TRUSTED_PROXIES]}" ]] && printf '\t\ttrusted_proxies static %s\n' "${CFG[TRUSTED_PROXIES]//,/ }"
     printf '\t\tlistener_wrappers {\n\t\t\thttp_redirect\n\t\t\ttls\n\t\t}\n\t}\n}\n'
-    for a in $(enabled_apps); do
+    for a in $(enabled_services); do
         printf '\n%s {\n' "$(site_address "$a")"
         if [[ "${CFG[TLS_MODE]}" == files ]]; then printf '\ttls /tls/cert.pem /tls/key.pem\n'; else printf '\ttls internal\n'; fi
         printf '\treverse_proxy %s:%s\n}\n' "$a" "${APP_PORT[$a]}"
@@ -1278,13 +1298,36 @@ EOT
     smtp_env "$a"
 }
 
+importer_dir() { printf '%s/importer' "${CFG[INSTALL_DIR]}"; }
+render_importer_service() {
+    local a
+    printf '  importer:\n    image: "%s"\n    container_name: "%s"\n' "${CFG[IMPORTER_IMAGE]}" "${CFG[IMPORTER_CONTAINER]}"
+    compose_common
+    printf '    init: true\n'
+    [[ -n "${CFG[IMPORTER_MEM_LIMIT]}" ]] && printf '    mem_limit: "%s"\n' "${CFG[IMPORTER_MEM_LIMIT]}"
+    printf '    tmpfs: ["/tmp:mode=1777"]\n    networks: [default]\n    command: ["python3", "-u", "/app/importer.py"]\n'
+    gate_on || printf '    ports:\n      - "%s"\n' "$(port_spec "${CFG[IMPORTER_PORT]}" "${APP_PORT[importer]}")"
+    printf '    volumes:\n      - "%s:/app:ro"\n    environment:\n' "$(importer_dir)"
+    printf '      TZ: "%s"\n      PYTHONDONTWRITEBYTECODE: "1"\n      PYTHONIOENCODING: "utf-8"\n      MT_VERSION: "%s"\n      MT_PORT: "%s"\n      MT_TRUST_XFF: "%s"\n      MT_APP_SUM: "%s"\n' \
+        "${CFG[TIMEZONE]}" "$SCRIPT_VERSION" "${APP_PORT[importer]}" "$(gate_on && echo 1 || echo 0)" "$(emit_importer | sha256sum | cut -c1-16)"
+    for a in $(enabled_apps); do
+        printf '      MT_%s_API: "http://%s:%s"\n      MT_%s_URL: "%s"\n' "${a^^}" "$a" "${APP_PORT[$a]}" "${a^^}" "$(app_url "$a")"
+    done
+}
+write_importer() {
+    app_on importer || return 0
+    run install -d -m 0755 -o root -g root "$(importer_dir)"
+    emit_importer | write_file "$(importer_dir)/importer.py" 644 root:root
+}
+
 render_compose() {
     resolve_ids
     local a
     printf '# Generated by %s v%s -- do not edit; change settings with the installer.\n' "$SCRIPT_NAME" "$SCRIPT_VERSION"
     printf '# Secrets are injected by the installer at start time and never written here.\n'
     printf 'name: %s\n\nservices:\n' "$PROJECT_NAME"
-    for a in $(enabled_apps); do
+    for a in $(enabled_services); do
+        if [[ "$a" == importer ]]; then render_importer_service; printf '\n'; continue; fi
         render_app_service "$a" | sed '/^$/d'; printf '\n'
         if app_db "$a"; then render_db_service "$a"; printf '\n'; fi
     done
@@ -1293,9 +1336,9 @@ render_compose() {
         compose_common
         # The Caddy binary carries this file capability and will not start if it is dropped
         printf '    init: true\n    tmpfs: ["/tmp:mode=1777"]\n    cap_add: ["NET_BIND_SERVICE"]\n    mem_limit: "128m"\n    depends_on:\n'
-        for a in $(enabled_apps); do printf '      - %s\n' "$a"; done
+        for a in $(enabled_services); do printf '      - %s\n' "$a"; done
         printf '    ports:\n'
-        for a in $(enabled_apps); do printf '      - "%s"\n' "$(port_spec "$(app_cfg "$a" PORT)" "${GATE_PORT[$a]}")"; done
+        for a in $(enabled_services); do printf '      - "%s"\n' "$(port_spec "$(app_cfg "$a" PORT)" "${GATE_PORT[$a]}")"; done
         printf '    volumes:\n      - "%s:/etc/caddy/Caddyfile:ro"\n' "$(caddy_file)"
         printf '      - "%s/proxy/data:/data"\n      - "%s/proxy/config:/config"\n' "${CFG[DATA_DIR]}" "${CFG[DATA_DIR]}"
         [[ "${CFG[TLS_MODE]}" == files ]] && printf '      - "%s:/tls:ro"\n' "$(tls_dir)"
@@ -1310,6 +1353,7 @@ write_compose() {
     log_step "Configuration files"
     resolve_ids
     write_nginx_template
+    write_importer
     render_compose | write_file "$(compose_file)" 644 root:root
     if gate_on; then
         render_caddyfile | write_file "$(caddy_file)" 640 "root:$PGID"
@@ -1390,7 +1434,7 @@ get_image() {
 get_images() {   # get_images [force]
     local a r
     for a in $(enabled_apps); do get_image "$a" "${1:-}"; done
-    for r in $(any_db && printf '%s\n' "${CFG[POSTGRES_IMAGE]}") $(gate_on && printf '%s\n' "${CFG[PROXY_IMAGE]}"); do
+    for r in $(app_on importer && printf '%s\n' "${CFG[IMPORTER_IMAGE]}") $(any_db && printf '%s\n' "${CFG[POSTGRES_IMAGE]}") $(gate_on && printf '%s\n' "${CFG[PROXY_IMAGE]}"); do
         [[ -z "${1:-}" ]] && docker image inspect "$r" >/dev/null 2>&1 && continue
         log_step "Pull $r"
         run_logged docker pull "$r" || die "Could not pull $r."
@@ -1400,6 +1444,7 @@ get_images() {   # get_images [force]
 
 current_refs() {
     local a; for a in $(enabled_apps); do image_ref "$a"; printf '\n'; done
+    app_on importer && printf '%s\n' "${CFG[IMPORTER_IMAGE]}"
     any_db && printf '%s\n' "${CFG[POSTGRES_IMAGE]}"
     gate_on && printf '%s\n' "${CFG[PROXY_IMAGE]}"
     return 0
@@ -1482,7 +1527,7 @@ disk_guard() {
 }
 
 # disk_notice  -- the same warning inside Tandoor, as its space message (a bar at the top for every signed-in user).
-# A message you wrote yourself is never replaced. Mealie has no place for one.
+# A message you wrote yourself is never replaced. The importer page shows it too; Mealie has no place for one.
 readonly NOTICE_MARK="Low disk space on the server"
 readonly NOTICE_PY='
 import os
@@ -1498,11 +1543,14 @@ print("MT:ok")
 disk_notice() {
     ensure_config
     (( DRY_RUN )) && return 0
-    app_on tandoor && docker_up && [[ "$(container_state "${CFG[TANDOOR_CONTAINER]}")" == running ]] || return 0
     local low mounts text=""; low=$(disk_low_list) || true
     mounts=$(awk '{print $1}' <<<"$low" | paste -sd' ' -)
-    [[ "$mounts" == "$(state_get disk_notice)" ]] && return 0          # only when something changed: this starts a Python process
     [[ -n "$low" ]] && text="$NOTICE_MARK: $(awk '{printf "%s%s has %s free of %s (%s%%)", (NR>1 ? ", " : ""), $1, $2, $3, $4}' <<<"$low"). Ask the administrator to run mealie-tandoor --cleanup."
+    if app_on importer && [[ -d "$(importer_dir)" && "$(cat "$(importer_dir)/notice.txt" 2>/dev/null)" != "$text" ]]; then
+        printf '%s\n' "$text" | write_file "$(importer_dir)/notice.txt" 644 root:root
+    fi
+    app_on tandoor && docker_up && [[ "$(container_state "${CFG[TANDOOR_CONTAINER]}")" == running ]] || return 0
+    [[ "$mounts" == "$(state_get disk_notice)" ]] && return 0          # only when something changed: this starts a Python process
     if docker exec -e MT_MARK="$NOTICE_MARK" -e MT_TEXT="$text" "${CFG[TANDOOR_CONTAINER]}" \
         /opt/recipes/venv/bin/python manage.py shell -c "$NOTICE_PY" 2>/dev/null | has '^MT:ok'; then
         state_set disk_notice "$mounts"
@@ -1721,7 +1769,7 @@ stack_up() {
     log_info "The first start prepares the databases and can take a few minutes."
     run_compose_logged up -d --remove-orphans
     # shellcheck disable=SC2046
-    wait_ready $(enabled_apps) || return 1
+    wait_ready $(enabled_services) || return 1
     admin_setup
     show_urls
 }
@@ -1763,7 +1811,7 @@ stack_restart() {
     write_compose
     run_compose_logged up -d --force-recreate --remove-orphans
     # shellcheck disable=SC2046
-    wait_ready $(enabled_apps)
+    wait_ready $(enabled_services)
     admin_setup
     show_urls
 }
@@ -1780,7 +1828,7 @@ address_hint() {   # address_hint APP  -- when the main address is not one this 
 show_urls() {
     ensure_config
     local a u r
-    for a in $(enabled_apps); do
+    for a in $(enabled_services); do
         u=$(app_url "$a")
         log_info "$(printf '%-9s' "${APP_TITLE[$a]}") ${B}$u${NC}"
         [[ "$u" == "$(lan_url "$a")" ]] || log_info "$(printf '%-9s' '') $(lan_url "$a")"
@@ -1824,6 +1872,10 @@ show_status() {
         else row "Container" "docker not running"; fi
         [[ -s "$(app_env_file "$a")" ]] && row "Extra options" "$(app_env_file "$a")"
     done
+    printf '\n    %sImporter%s\n' "$B" "$NC"
+    if app_on importer; then
+        docker_up && row "Container" "${CFG[IMPORTER_CONTAINER]}: $(container_state "${CFG[IMPORTER_CONTAINER]}")$(app_answers importer && echo ', answering' || echo ', not answering')"
+    else row "State" "turned off"; fi
     printf '\n    %sAddresses%s\n' "$B" "$NC"
     show_urls
     printf '\n'
@@ -1832,8 +1884,8 @@ show_status() {
 show_logs() {   # show_logs WHAT [N] [follow]
     ensure_config
     local w=$1 n=${2:-100} c
-    case "$w" in mealie|tandoor) c=$(app_cfg "$w" CONTAINER) ;; mealie-db|tandoor-db) c=$(db_container "${w%-db}") ;; proxy) c=${CFG[PROXY_CONTAINER]} ;;
-        *) die "Logs of what? mealie, tandoor, mealie-db, tandoor-db or proxy." ;; esac
+    case "$w" in mealie|tandoor) c=$(app_cfg "$w" CONTAINER) ;; importer) c=${CFG[IMPORTER_CONTAINER]} ;; mealie-db|tandoor-db) c=$(db_container "${w%-db}") ;; proxy) c=${CFG[PROXY_CONTAINER]} ;;
+        *) die "Logs of what? mealie, tandoor, importer, mealie-db, tandoor-db or proxy." ;; esac
     if [[ "${3:-}" == follow ]]; then docker logs -f --tail "$n" "$c"; else docker logs --tail "$n" "$c" 2>&1; fi
 }
 
@@ -1957,12 +2009,12 @@ update_all() { local a rc=0; for a in $(enabled_apps); do ( update_app "$a" ) ||
 # -----------------------------------------------------------------------------
 dd_conf_value() { [[ -f "$DD_CONF_FILE" ]] && sed -n "s/^$1=//p" "$DD_CONF_FILE" | head -n1 | tr -d "'\""; return 0; }
 dd_stacks_dir() { local d; d=$(dd_conf_value STACKS_DIR); printf '%s' "${d:-/opt/stacks}"; }
-dd_app_conf()   { printf '%s/custom/%s/app.conf' "$(dd_stacks_dir)" "$1"; }
+dd_app_conf()   { printf '%s/custom/%s/app.conf' "$(dd_stacks_dir)" "${1/#importer/recipe-importer}"; }
 dd_present()    { command -v docker-dashboard >/dev/null 2>&1 || [[ -f "$DD_CONF_FILE" ]]; }
 
 dashboard_state() {
     local a n=""
-    for a in $ALL_APPS; do [[ -f "$(dd_app_conf "$a")" ]] && n+="${n:+, }$a"; done
+    for a in $ALL_SERVICES; do [[ -f "$(dd_app_conf "$a")" ]] && n+="${n:+, }$a"; done
     if [[ -n "$n" ]]; then printf 'registered: %s' "$n"
     elif dd_present; then printf 'docker-dashboard found, not registered (DASHBOARD_LINK=%s)' "${CFG[DASHBOARD_LINK]}"
     else printf 'docker-dashboard not on this host'; fi
@@ -1972,11 +2024,12 @@ render_dd_conf() {
     # docker-dashboard brings its own HTTPS, so it talks to the app directly
     local a=$1 desc
     if [[ "$a" == mealie ]]; then desc="Recipes, meal plans and shopping lists"; else desc="Recipes, meal plans and shopping lists (Tandoor)"; fi
+    [[ "$a" == importer ]] && desc="Import recipes from Instagram into Mealie and Tandoor"
     cat <<EOT
 # Written by $SCRIPT_NAME v$SCRIPT_VERSION, which starts and updates the app itself (MANAGED='no').
 # Remove the next line to keep your own edits: the installer then leaves this file alone.
 # mealie-tandoor-managed
-TITLE='${APP_TITLE[$a]}'
+TITLE='$([[ "$a" == importer ]] && printf 'Recipe importer' || printf '%s' "${APP_TITLE[$a]}")'
 ENABLED='yes'
 KIND='app'
 MANAGED='no'
@@ -2003,7 +2056,7 @@ dashboard_register() {
     fi
     log_step "docker-dashboard"
     local a f changed=0
-    for a in $ALL_APPS; do
+    for a in $ALL_SERVICES; do
         f=$(dd_app_conf "$a")
         if [[ -f "$f" ]] && ! grep -qx '# mealie-tandoor-managed' "$f"; then log_ok "$f was edited by hand; left alone"; continue; fi
         if ! app_on "$a"; then [[ -f "$f" ]] && { run rm -f -- "$f"; run rmdir --ignore-fail-on-non-empty "$(dirname "$f")"; changed=1; }; continue; fi
@@ -2014,7 +2067,7 @@ dashboard_register() {
 }
 
 # -----------------------------------------------------------------------------
-# SCHEDULE (cron): daily backup, nightly certificate pickup, hourly disk check for the warning inside Tandoor
+# SCHEDULE (cron): daily backup, nightly certificate pickup, hourly disk check for the warning in Tandoor and the importer
 # -----------------------------------------------------------------------------
 cron_apply() {
     local t=${CFG[BACKUP_SCHEDULE]} body=""
@@ -2024,7 +2077,7 @@ cron_apply() {
         body+="$((10#${t##*:})) $((10#${t%%:*})) * * * root $MT_INSTALL_BIN --backup >/dev/null 2>&1"$'\n'
     fi
     [[ "${CFG[TLS_MODE]}" == files ]] && body+="41 4 * * * root $MT_INSTALL_BIN --cert-refresh >/dev/null 2>&1"$'\n'
-    app_on tandoor && body+="23 * * * * root $MT_INSTALL_BIN --disk-notice >/dev/null 2>&1"$'\n'
+    { app_on tandoor || app_on importer; } && body+="23 * * * * root $MT_INSTALL_BIN --disk-notice >/dev/null 2>&1"$'\n'
     if [[ -z "$body" ]]; then
         if [[ -f "$CRON_FILE" ]]; then run rm -f -- "$CRON_FILE"; log_ok "Scheduled jobs removed"; fi
         return 0
@@ -2281,11 +2334,13 @@ uninstall_stack() {
         if [[ -f "$(compose_file)" ]]; then stack_stop || true; fi
         while read -r r; do run docker image rm "$r" >/dev/null 2>&1 || log_info "Image kept (in use elsewhere, or already gone): $r"; done < <(current_refs)
     fi
-    for a in $ALL_APPS; do
+    for a in $ALL_SERVICES; do
         f=$(dd_app_conf "$a")
         if [[ -f "$f" ]] && grep -qx '# mealie-tandoor-managed' "$f"; then run rm -f -- "$f"; run rmdir --ignore-fail-on-non-empty "$(dirname "$f")"; fi
     done
 
+    run rm -f -- "$(importer_dir)/importer.py" "$(importer_dir)/notice.txt"
+    [[ ! -d "$(importer_dir)" ]] || run rmdir --ignore-fail-on-non-empty "$(importer_dir)"
     run rm -f -- "$(compose_file)" "$(caddy_file)" "$(nginx_template)" "$CRON_FILE" "$MT_INSTALL_BIN" "$(images_file)"
     log_ok "Mealie and Tandoor removed"
     if confirm "Also delete all data, settings and the vault?" n || [[ "$PURGE_OPT" == 1 ]]; then
@@ -2329,22 +2384,23 @@ wizard_apps() {
     ask_yesno MEALIE_ENABLED  "Install Mealie?"
     ask_yesno TANDOOR_ENABLED "Install Tandoor?"
     [[ -n "$(enabled_apps)" ]] || { log_warn "Pick at least one."; is_tty && wizard_apps; }
+    ask_yesno IMPORTER_ENABLED "Add the recipe importer page (Instagram links and pasted captions, no AI)?"
     app_on mealie && ask_valid MEALIE_DB "Mealie database (sqlite|postgres)"
     return 0
 }
 
 wizard_network() {
     printf '\n  %sAddresses%s\n' "$B" "$NC"
-    local a k p other=""
+    local a k p used=" "
     ask_valid BIND_ADDRESS "Publish on (0.0.0.0 = whole network, 127.0.0.1 = only this host's own proxy)"
-    for a in $(enabled_apps); do
+    for a in $(enabled_services); do
         k=$(app_key "$a" PORT); p=${CFG[$k]}
-        if ! port_free "$p" || [[ "$p" == "$other" ]]; then
+        if ! port_free "$p" || [[ "$used" == *" $p "* ]]; then
             log_info "Port $p is taken by $(port_owner "$p" | grep . || echo 'another program'); suggesting the next free one."
-            p=$((p + 1)); while ! port_free "$p" || [[ "$p" == "$other" ]]; do p=$((p + 1)); done; CFG[$k]=$p
+            p=$((p + 1)); while ! port_free "$p" || [[ "$used" == *" $p "* ]]; do p=$((p + 1)); done; CFG[$k]=$p
         fi
         ask_valid "$k" "${APP_TITLE[$a]} port"
-        other=${CFG[$k]}
+        used+="${CFG[$k]} "
     done
 }
 
@@ -2360,7 +2416,7 @@ wizard_tls() {
     fi
     printf '\n  %sNames%s: the exact address you type in the browser, e.g. https://mealie.example.com ("-" = use this host'"'"'s IP)\n' "$B" "$NC"
     local a k dom; dom=$(dd_conf_value DOMAIN)
-    for a in $(enabled_apps); do
+    for a in $(enabled_services); do
         k=$(app_key "$a" URL)
         if [[ -z "${CFG[$k]}" && -n "$dom" && "${CFG[DASHBOARD_LINK]}" != no ]] && dd_present; then CFG[$k]="https://$(app_cfg "$a" SUBDOMAIN).$dom"; fi
         ask_valid "$k" "${APP_TITLE[$a]} address"
@@ -2406,7 +2462,6 @@ wizard_versions() {
     app_on tandoor && ask_valid TANDOOR_WORKERS "Tandoor web processes (about 200 MB each)"
     return 0
 }
-# edit_extra APP  -- any option the app has and this installer does not (single sign-on, AI, LDAP, ...)
 edit_extra() {
     local f; f=$(app_env_file "$1")
     if [[ ! -f "$f" ]]; then
@@ -2416,9 +2471,85 @@ edit_extra() {
             | write_file "$f" 600 root:root
     fi
     log_info "File: $f"
-    local e=${EDITOR:-}; [[ -n "$e" ]] || e=$(command -v nano || command -v vi || true)
-    if is_tty && [[ -n "$e" ]] && (( ! DRY_RUN )); then "$e" "$f"; fi
+    if is_tty && (( ! DRY_RUN )); then open_editor "$f" || true; fi
     log_info "Apply (A, or --apply) puts it into effect."
+}
+
+open_editor() {
+    local e=${EDITOR:-}; [[ -n "$e" ]] || e=$(command -v nano || command -v vi || true)
+    [[ -n "$e" ]] || { log_warn "No text editor found (apt install nano)."; return 1; }
+    "$e" "$1"
+}
+
+# -----------------------------------------------------------------------------
+# IMPORT A RECIPE (terminal version of the importer page)
+# -----------------------------------------------------------------------------
+# importer_run ACTION USER PASSWORD TARGETS  -- text on stdin; the password goes through stdin as well
+importer_run() { { printf '%s\n%s\n%s\n' "$2" "$3" "$4"; cat; } | docker exec -i "${CFG[IMPORTER_CONTAINER]}" python3 /app/importer.py "$1"; }
+
+import_recipe() {   # import_recipe [LINK|-]
+    local in=${1:-} to=${IMPORT_TO:-} user pw rc link="" gaps=""
+    require_installed
+    app_on importer || die "The importer is turned off (--set IMPORTER_ENABLED yes, then --apply)."
+    docker_up && [[ "$(container_state "${CFG[IMPORTER_CONTAINER]}")" == running ]] || die "The importer is not running (menu 5 / --start)."
+    log_step "Import a recipe"
+    user=${CFG[ADMIN_USER]}
+    trap cleanup_tmp EXIT
+    WORK_TMP=$(mktemp -d); chmod 700 "$WORK_TMP"
+    local t="$WORK_TMP/input" doc="$WORK_TMP/recipe.txt" err="$WORK_TMP/messages"
+    if [[ "$in" == - ]]; then cat >"$t"
+    elif [[ -n "$in" ]]; then printf '%s\n' "$in" >"$t"
+    else
+        is_tty || die "Give a link, or - to read a caption from stdin."
+        read -rp "  Instagram link (Enter = paste a caption in the editor): " link || true
+        if [[ -n "$link" ]]; then printf '%s\n' "$link" >"$t"; else : >"$t"; open_editor "$t" || return 1; fi
+    fi
+    [[ -n "$(tr -d '[:space:]' <"$t")" ]] || { log_info "Nothing to import."; return 0; }
+
+    if [[ -z "$to" ]]; then
+        to=both
+        if app_on mealie && app_on tandoor; then ask to "Save to (mealie|tandoor|both)" both; fi
+    fi
+    in_list "$to" mealie tandoor both || die "Choose mealie, tandoor or both."
+    if [[ "$to" == both ]]; then to=$(enabled_apps); else app_on "$to" || die "${APP_TITLE[$to]} is turned off."; fi
+
+    load_secrets; pw=${SECRETS[ADMIN_PASSWORD]:-}
+    while :; do
+        rc=4
+        if [[ -n "$pw" ]]; then rc=0; importer_run read "$user" "$pw" "$to" <"$t" >"$doc" 2>"$err" || rc=$?; fi
+        case $rc in
+            0|3) break ;;
+            4)  [[ ! -s "$err" ]] || log_warn "$(cat "$err")"
+                is_tty || die "The stored password of '$user' is no longer right. Set a new one with --password, or import in a terminal."
+                ask user "Your user name in the app" "$user"
+                read -rsp "  Password: " pw || true; echo
+                [[ -n "$pw" ]] || { log_info "Cancelled."; return 0; } ;;
+            *)  log_warn "$(cat "$err")"
+                is_tty && (( ! ASSUME_YES )) || die "Nothing was imported."
+                confirm "Paste the caption in the editor now?" y || return 0
+                printf '\n\n' >>"$t"; open_editor "$t" || return 1 ;;
+        esac
+    done
+    [[ ! -s "$err" ]] || log_warn "$(cat "$err")"
+    (( rc == 3 )) && gaps=1
+    if ! is_tty; then
+        [[ -z "$gaps" ]] || die "The caption could not be split completely: $(sed -n 's/^# !! //p' "$doc" | paste -sd' ' -) Import it on the importer page or in a terminal, where you can correct it."
+        [[ ! -s "$err" ]] || (( ASSUME_YES )) || die "Add --yes to save another copy."
+    elif [[ -n "$gaps" ]] || (( ! ASSUME_YES )); then
+        [[ -z "$gaps" ]] || { log_warn "$(sed -n 's/^# !! //p' "$doc" | paste -sd' ' -) The caption is at the end of the file: move its lines to the right section."; pause; }
+        open_editor "$doc" || return 1
+    fi
+    while :; do
+        if is_tty; then confirm "Save '$(sed -n 's/^Name: *//p' "$doc" | head -n1)' to ${to% }?" y || { log_info "Not saved."; return 0; }; fi
+        (( DRY_RUN )) && { log_info "[dry-run] would save the recipe"; return 0; }
+        rc=0; importer_run save "$user" "$pw" "$to" <"$doc" >"$WORK_TMP/saved" 2>"$err" || rc=$?
+        while IFS= read -r link; do log_ok "Saved in $link"; done <"$WORK_TMP/saved"
+        [[ ! -s "$err" ]] || log_warn "$(cat "$err")"
+        (( rc == 0 )) && return 0
+        is_tty && (( ! ASSUME_YES )) && [[ ! -s "$WORK_TMP/saved" ]] || die "Not everything was saved."
+        confirm "Correct the recipe and try again?" y || return 1
+        open_editor "$doc" || return 1
+    done
 }
 
 choose_host_ip() {
@@ -2534,7 +2665,7 @@ menu_settings() {
         printf '\n  %sSettings%s   (changes take effect with A)\n' "$B" "$NC"
         printf '   1) Apps on/off        2) Ports and bind address   3) HTTPS and names\n'
         printf '   4) Accounts, sign-up  5) Mail server              6) Versions\n'
-        printf '   7) Extra app options (SSO, AI, ...)               8) Backups\n'
+        printf '   7) Extra app options (SSO, LDAP, ...)             8) Backups\n'
         printf '   9) Paths              D) Addresses                E) Edit one setting   V) View all\n'
         printf '   A) Save and apply     W) Save only                0) Back (discard unsaved)\n'
         local ch k; read -rp "  Choice: " ch || return 0
@@ -2578,14 +2709,15 @@ menu_updates() {
 }
 
 menu_logs() {
-    printf '\n   1) Mealie   2) Tandoor   3) Tandoor database   4) Proxy   5) Follow one (Ctrl-C stops)\n   6) Installer log of the previous run   0) Back\n'
+    printf '\n   1) Mealie   2) Tandoor   3) Tandoor database   4) Proxy   5) Follow one (Ctrl-C stops)\n   6) Installer log of the previous run   7) Importer   0) Back\n'
     local ch w f; read -rp "  Choice: " ch || return 0
     case "$ch" in
         1) menu_action show_logs mealie 100 ;;
         2) menu_action show_logs tandoor 100 ;;
         3) menu_action show_logs tandoor-db 100 ;;
         4) menu_action show_logs proxy 100 ;;
-        5) ask w "mealie, tandoor, mealie-db, tandoor-db or proxy" mealie; menu_action show_logs "$w" 50 follow ;;
+        7) menu_action show_logs importer 100 ;;
+        5) ask w "mealie, tandoor, importer, mealie-db, tandoor-db or proxy" mealie; menu_action show_logs "$w" 50 follow ;;
         6) f=$(find "$MT_LOG_DIR" -name 'installer-*.log' 2>/dev/null | sort -r | sed -n 2p)
            if [[ -n "$f" ]]; then printf '\n  %s%s%s\n' "$B" "$f" "$NC"; tail -n 60 "$f" | sed 's/^/  /'; else log_info "No earlier run."; fi ;;
     esac
@@ -2610,7 +2742,7 @@ show_banner() {
     if ! command -v docker >/dev/null 2>&1; then line="docker not installed (1 installs it)"
     elif ! docker_up; then line="docker not running"
     else
-        for a in $ALL_APPS; do
+        for a in $ALL_SERVICES; do
             if app_on "$a"; then st=$(container_state "$(app_cfg "$a" CONTAINER)"); else st="off"; fi
             line+="${line:+   }${APP_TITLE[$a]}: $st"
         done
@@ -2642,6 +2774,7 @@ main_menu() {
         printf '   3) Apply (settings -> containers)  4) Updates...\n'
         printf '   5) Start   6) Stop   7) Restart    8) Status   9) Logs\n'
         printf '   A) Addresses (IP, port, names)     P) New admin password\n'
+        printf '   I) Import a recipe from Instagram\n'
         printf '  %sMaintenance%s\n' "$B" "$NC"
         printf '   B) Backup   R) Restore...   K) Disk use and cleanup   U) Uninstall...\n'
         printf '   F) Pull images again               T) Toggle dry-run   S) Self-test   0) Quit\n\n'
@@ -2658,6 +2791,7 @@ main_menu() {
             9) menu_logs ;;
             a) menu_addresses ;;
             p) menu_action set_admin_password ;;
+            i) menu_action import_recipe ;;
             b) ask f "Backup type: 1 = this host only, 2 = portable (passphrase, any host)" "$([[ ${CFG[BACKUP_FORMAT]} == portable ]] && echo 2 || echo 1)"
                if [[ "$f" == 2 ]]; then BACKUP_FORMAT_OPT=portable; else BACKUP_FORMAT_OPT=host; fi
                menu_action do_backup; BACKUP_FORMAT_OPT="" ;;
@@ -2677,6 +2811,1104 @@ main_menu() {
 }
 start_installed()   { require_installed; stack_up; }
 restart_installed() { require_installed; stack_restart; }
+
+# -----------------------------------------------------------------------------
+# RECIPE IMPORTER (the embedded app; written to <INSTALL_DIR>/importer/importer.py)
+# -----------------------------------------------------------------------------
+emit_importer() {
+    cat <<'IMPORTER_PY'
+#!/usr/bin/env python3
+"""Recipe importer: turns an Instagram link or a pasted caption into a recipe in Mealie and/or Tandoor.
+
+No AI: it reads the usual caption layouts, shows the result for correction, and only then saves.
+Part of mealie-tandoor-installer. Author: netgeek1 & Claude (Anthropic). License: MIT.
+Standard library only. People sign in with their own Mealie or Tandoor account; nothing is stored on disk.
+"""
+import base64
+import html
+import http.cookies
+import http.server
+import json
+import os
+import re
+import secrets
+import sys
+import threading
+import time
+import unicodedata
+import urllib.error
+import urllib.parse
+import urllib.request
+
+VERSION = os.environ.get("MT_VERSION", "dev")
+APPS = {k: v for k, v in (("mealie", os.environ.get("MT_MEALIE_API", "")), ("tandoor", os.environ.get("MT_TANDOOR_API", ""))) if v}
+PUBLIC = {"mealie": os.environ.get("MT_MEALIE_URL", ""), "tandoor": os.environ.get("MT_TANDOOR_URL", "")}
+TITLE = {"mealie": "Mealie", "tandoor": "Tandoor"}
+NOTICE = os.environ.get("MT_NOTICE", "/app/notice.txt")
+TRUST_XFF = os.environ.get("MT_TRUST_XFF") == "1"
+UA = "Mozilla/5.0 (X11; Linux x86_64; rv:140.0) Gecko/20100101 Firefox/140.0"
+MAX_BODY = 14 * 1024 * 1024
+MAX_IMAGE = 8 * 1024 * 1024
+MAX_TEXT = 60000
+
+
+class Problem(Exception):
+    """An error whose text is meant for the person using the page."""
+
+
+# ---------------------------------------------------------------------------
+# CAPTION PARSER
+# ---------------------------------------------------------------------------
+BULLET = re.compile(r"^\s*(?:(?:[*•▪▫◦●○▢☐☑✅✔🔸🔹▶►➡→·‣⁃]|[-–—](?=\s))\ufe0f?\s*)+")
+KEYCAP = re.compile(r"^\s*([0-9])\ufe0f?\u20e3\s*")
+NUMBER = re.compile(r"^\s*(?:step\s*(\d{1,2})\s*[.):\-–]?\s*|(\d{1,2})\s*[.)]\s*(?!\d))", re.I)
+FRAC = "¼½¾⅓⅔⅕⅖⅗⅘⅙⅚⅛⅜⅝⅞"
+QTY = re.compile(r"^(?:about |approx\.? |~ ?|c\.? ?)?(?:\d|[%s]|(?:an?|one|two|three|half an?|a few)\s+\w|(?:pinch|dash|handful|splash|drizzle|knob|juice|zest|salt|pepper|black pepper|sea salt|olive oil|cooking spray|oil spray)\b)" % FRAC, re.I)
+COOK = re.compile(r"\b(add|bake|beat|blend|boil|bring|brush|chill|chop|coat|combine|cook|cover|crimp|cut|dice|dip|divide|drain|drizzle|flip|fold|freeze|fry|garnish|grate|grill|heat|knead|layer|let|marinate|mash|melt|mix|peel|place|pour|preheat|press|put|refrigerate|remove|rest|roast|roll|season|serve|shape|shred|simmer|slice|spoon|spread|sprinkle|steam|stir|toast|top|toss|transfer|whisk|wrap|air ?fry)\b", re.I)
+SOCIAL = re.compile(r"(link in (?:my )?bio|follow (?:me|us|@|for)|\bcomment\b.{0,40}\b(?:below|and|for|to|recipe)\b|save (?:this|it|for later)|share (?:this|it|with)|tag (?:a|someone|your)|\bdm me\b|double tap|turn on notifications|full recipe (?:on|in|at)|what should i make)", re.I)
+H_METHOD = re.compile(r"^(?:the )?(?:method|directions?|instructions?|steps?|how to(?: make(?: it| them| this)?)?|preparation|prep|procedure|to make|here'?s how|cooking)\b.{0,24}$", re.I)
+H_INGR = re.compile(r"^(?:the |all )?(?:ingredients?|(?:what )?you(?:'|’)?(?: wi)?ll need|what you need|shopping list)\b.{0,40}$", re.I)
+H_NUTR = re.compile(r"^(?:approx\.? |estimated |the )?(?:macros?|nutrition\w*|calories|per (?:serving|portion|slice|piece))\b.{0,40}$", re.I)
+H_NOTE = re.compile(r"^(?:notes?|tips?|top tips?|pro tips?|storage|substitutions?|swaps?|optional)\b.{0,24}$", re.I)
+INLINE = re.compile(r"^(ingredients?|method|directions?|instructions?|steps?|macros?|nutrition|notes?|tips?)\s*(?:\([^)]{0,40}\))?\s*:\s*(\S.*)$", re.I)
+NUTR_WORD = r"(?:k?cal(?:ories)?s?|protein|carb(?:ohydrate)?s?|fats?)"
+
+
+def strip_wrapper(text):
+    """Instagram's page preview wraps the caption: '4,987 likes, 560 comments - user on December 14, 2026: "..."'."""
+    author = ""
+    m = re.match(r'^\s*(?:[^\n"“]{0,120}? - )?([\w.]{1,40}) on [A-Z][a-z]+ \d{1,2}, \d{4}\s*: ["“]', text)
+    if m:
+        author = m.group(1)
+    else:
+        m = re.match(r'^\s*[^\n"“]{1,120} on Instagram\s*: ["“]', text)
+    if m:
+        text = re.sub(r'["”]\s*\.?\s*$', "", text[m.end():])
+    return text, author
+
+
+def tidy(text):
+    text = html.unescape(text).replace("\r\n", "\n").replace("\r", "\n")
+    text = re.sub("[\u200b-\u200f\u2028-\u202e\u2060\ufeff]", "", text).replace("\u00a0", " ")
+    return re.sub(r"[ \t]+", " ", text).strip()
+
+
+def plain(s):
+    """A line without emoji and markdown decoration."""
+    s = "".join(c for c in s if c in "°℃℉" or unicodedata.category(c) not in ("So", "Sk", "Cs", "Co", "Cn") and c not in "\ufe0f\u20e3\u200d")
+    return re.sub(r"\s+", " ", s.replace("**", "").replace("__", "")).strip(" *_~|")
+
+
+def unflatten(text):
+    """Put the line breaks back into a caption that arrived as one long line."""
+    if text.count("\n") >= 4 or len(text) < 120:
+        return text
+    text = re.sub(r"\b(MACROS|NUTRITION|METHOD|INGREDIENTS)(?=[A-Z][a-z])", r"\n\1\n", text)
+    text = re.sub(r"(?:(?<=\s)|^)((?:[A-Z][A-Z&/'’ -]{2,32}|(?:Ingredients|Method|Directions|Instructions|Steps|Macros|Nutrition|Notes))(?: \([^)]{1,30}\))?:)\s*", r"\n\1\n", text)
+    text = re.sub(r"\s+(?=[*•▪▫◦●▢☐✅🔸🔹►➡·‣]\ufe0f?\s)", "\n", text)
+    if len(re.findall(r"\s[-–] (?=[\d%s])" % FRAC, text)) >= 3:
+        text = re.sub(r"\s+(?=[-–] [\d%s])" % FRAC, "\n", text)
+    pos, n = 0, 1
+    while n < 60:                                        # only a real 1. 2. 3. sequence, so "bake at 180. 20 min" survives
+        m = re.compile(r"(?:(?<=\s)|^)%d[.)]\s+(?=\S)" % n).search(text, pos)
+        if not m or (n == 1 and not re.compile(r"\s2[.)]\s").search(text, m.end())):
+            break
+        text = text[:m.start()].rstrip(" ") + "\n" + text[m.start():]
+        pos, n = m.end() + 1, n + 1
+    return text
+
+
+def split_list(s):
+    """Split 'a, b (c, d), e' at the commas outside brackets."""
+    out, depth, cur = [], 0, ""
+    for i, c in enumerate(s):
+        depth += (c == "(") - (c == ")")
+        if c in ",;" and depth <= 0 and not (c == "," and s[i - 1:i].isdigit() and s[i + 1:i + 2].isdigit()):
+            out.append(cur)
+            cur = ""
+        else:
+            cur += c
+    return [x.strip(" .") for x in out + [cur] if x.strip(" .")]
+
+
+def nutrition(text):
+    label = re.findall(NUTR_WORD + r"\s*[:\-–=]?\s*\d", text, re.I)
+    number = re.findall(r"\d\s*g?\s*(?:of )?" + NUTR_WORD, text, re.I)
+    out = {}
+    for key, word in (("calories", r"k?cal(?:ories)?s?"), ("protein", "protein"), ("carbs", r"carb(?:ohydrate)?s?"), ("fat", r"fats?")):
+        if len(label) >= len(number):
+            m = re.search(r"\b" + word + r"\s*[:\-–=]?\s*(\d[\d,]*(?:\.\d+)?)", text, re.I)
+        else:
+            m = re.search(r"(\d[\d,]*(?:\.\d+)?)\s*g?\s*(?:of )?" + word + r"\b", text, re.I)
+        if m:
+            out[key] = m.group(1).replace(",", "")
+    return out
+
+
+def minutes(text, what):
+    m = re.search(r"\b" + what + r"(?:ing)?(?: time)?\s*[:\-–]\s*(?:(\d+)\s*h(?:ou)?rs?)?\s*(?:(\d+)\s*m(?:in(?:ute)?s?)?)?", text, re.I)
+    return int(m.group(1) or 0) * 60 + int(m.group(2) or 0) if m else 0
+
+
+def parse_caption(text):
+    """-> dict with name, description, servings, ingredients, steps (heading lines end with ':'), nutrition, tags, leftover"""
+    text, author = strip_wrapper(tidy(text[:MAX_TEXT]))
+    caption = text.strip()
+    tags = list(dict.fromkeys(t.lower() for t in re.findall(r"(?<!\w)#(\w{2,40})", text)))
+    text = re.sub(r"(?<!\w)#\w+", "", text)
+    text = unflatten(text)
+    lines = [ln.strip() for ln in text.split("\n")]
+    lines = [ln for ln in lines if plain(ln) or KEYCAP.match(ln)]
+
+    def shape(ln):
+        """-> (bulleted, numbered, text)"""
+        m = KEYCAP.match(ln)
+        if m:
+            return False, True, plain(ln[m.end():])
+        bul = BULLET.match(ln)
+        if bul and ln.startswith("**"):
+            bul = None
+        body = ln[bul.end():] if bul else ln
+        m = NUMBER.match(plain(body)) if not bul else None
+        if m:
+            return False, True, plain(body)[m.end():].strip()
+        return bool(bul), False, plain(body)
+
+    intro, ingr, steps, notes, left, nutr_text = [], [], [], [], [], ""
+    mode = None
+    for i, ln in enumerate(lines):
+        bul, num, t = shape(ln)
+        if not t:
+            continue
+        key = t.rstrip(":").strip()
+        head = t.endswith(":") or (len(key) > 2 and key.upper() == key and key.lower() != key and not re.search(r"\d", key))
+        nxt = next((shape(x) for x in lines[i + 1:] if shape(x)[2]), (False, False, ""))
+        # --- headings
+        if not num and len(key) <= 60:
+            if H_INGR.match(key) and not QTY.match(key):
+                m = INLINE.match(t)
+                mode = "ingr"
+                if m:
+                    ingr += split_list(m.group(2))
+                continue
+            m = INLINE.match(t)
+            if H_METHOD.match(key) and (head or len(key) <= 24) and not bul and not m:
+                mode = "steps"
+                continue
+            if H_NUTR.match(key) and (head or len(key) <= 24) and not re.search(r"\d", key):
+                mode = "nutr"
+                continue
+            if H_NOTE.match(key) and head:
+                mode = "notes"
+                continue
+            if head and len(key) <= 40 and not bul:
+                title = (key.capitalize() if key.upper() == key else key) + ":"
+                if QTY.match(nxt[2]) and not nxt[1] or (nxt[0] and mode != "steps"):
+                    mode = "ingr"
+                    ingr.append(title)
+                    continue
+                if mode == "steps" or nxt[1]:
+                    mode = "steps"
+                    steps.append(title)
+                    continue
+        m = INLINE.match(t) if not (bul or num) else None
+        if m:
+            word, rest = m.group(1).lower(), m.group(2)
+            if word.startswith("ingr"):
+                mode = "ingr"
+                ingr += split_list(rest)
+                continue
+            if word.startswith(("macro", "nutr")):
+                mode, nutr_text = "nutr", nutr_text + " " + rest
+                continue
+            if word.startswith(("note", "tip")):
+                notes.append(rest)
+                continue
+            mode = "steps"
+            steps += [s.strip() for s in re.split(r"(?<=[.!])\s+(?=[A-Z])", rest) if s.strip()]
+            continue
+        # --- content
+        if len(re.findall(r"\d[^\w]*\s*g?\s*(?:of )?" + NUTR_WORD + "|" + NUTR_WORD + r"\s*[:\-–=]?\s*\d", t, re.I)) >= 3:
+            nutr_text += " " + t
+            continue
+        soc = None if num else SOCIAL.search(t)
+        if soc:
+            if not (intro or ingr or steps) and len(t[:soc.start()].strip()) >= 8 and not t.lower().startswith("wait"):
+                intro.append(t[:soc.start()].strip(" -–|,"))        # "Tuscan chicken - comment RECIPE for ..."
+                t = t[soc.start():]
+            left.append(t)
+            continue
+        if mode == "nutr":
+            if re.search(r"\d", t):
+                nutr_text += " " + t
+            else:
+                left.append(t)
+            continue
+        if mode == "notes":
+            notes.append(t)
+            continue
+        if mode == "ingr":
+            if num and not (QTY.match(t) and len(t) <= 80):
+                mode = "steps"
+                steps.append(t)
+            elif not bul and not QTY.match(t) and COOK.match(t) and len(t) > 45:
+                mode = "steps"
+                steps.append(t)
+            elif not bul and len(t) > 160:
+                left.append(t)
+            else:
+                ingr.append(t)
+            continue
+        if mode == "steps":
+            steps.append(t)
+            continue
+        if num:
+            mode = "ingr" if QTY.match(t) and len(t) <= 60 and not COOK.match(t) else "steps"
+            (ingr if mode == "ingr" else steps).append(t)
+        elif QTY.match(t) and len(t) <= 100 and (bul or intro or ingr) and not COOK.search(t.split(",")[0][20:]):
+            ingr.append(t)
+        elif bul:
+            (steps if len(t) > 90 or (ingr and COOK.match(t)) else ingr).append(t)
+        elif ingr and COOK.search(t):
+            steps.append(t)
+        elif ingr or steps:
+            left.append(t)
+        else:
+            intro.append(t)
+
+    if len(ingr) == 1 and len(split_list(ingr[0])) >= 3:             # everything on one line
+        ingr = split_list(ingr[0])
+    if len(steps) == 1 and len(ingr) > 1:
+        steps = [x for x in re.split(r"(?<=[.!])\s+(?=[A-Z])", steps[0]) if x]
+    intro = [x for x in intro if not re.match(r"^(?:serves|makes|servings?:?|yields?:?) ?:?\s*\d+(?:\s*[-–]\s*\d+)?(?: \w+)?\.?$", x, re.I)]
+    # name: the first sentence of the introduction
+    name, desc = "", " ".join(intro)
+    if intro:
+        first = intro[0]
+        m = re.match(r"^(.{4,90}?)(?:[.!?](?=\s|$)|\s[-–|]\s|$)", first)
+        name = m.group(1) if m else first[:90].rsplit(" ", 1)[0]
+        desc = " ".join([first[len(m.group(0)) if m else 0:].strip(" -–|")] + intro[1:]).strip()
+    m = re.search(r"\b(?:serves|serving size|servings?|yields?|makes)\s*:?\s*(?:about )?(\d+(?:\s*[-–]\s*\d+)?)(?: ((?!servings?\b)[a-z]{3,15}))?", text, re.I)
+    servings = ""
+    if m:
+        servings = m.group(1) + (" " + m.group(2) if m.group(2) and re.match("(?:yield|make)", m.group(0), re.I) else " servings")
+    else:
+        m = re.search(r"\b(\d+) (?:servings|portions)\b", text, re.I)
+        servings = m.group(0) if m else ""
+    if notes:
+        desc = (desc + "\n\n" if desc else "") + "Notes: " + " ".join(notes)
+    return {"name": name.strip(" .,:;!"), "description": desc, "servings": servings, "ingredients": ingr, "steps": steps,
+            "nutrition": nutrition(nutr_text), "prep": minutes(text, "prep"), "cook": minutes(text, "cook"),
+            "tags": tags, "leftover": left, "author": author, "caption": caption, "source": "", "image": ""}
+
+
+def is_heading(line):
+    return line.endswith(":") and len(line) <= 60
+
+
+def problems(r):
+    out = []
+    if not (r.get("name") or "").strip():
+        out.append("No name found.")
+    if not any(not is_heading(x) for x in r.get("ingredients") or []):
+        out.append("No ingredients found.")
+    if not any(not is_heading(x) for x in r.get("steps") or []):
+        out.append("No steps found.")
+    return out
+
+
+# ---------------------------------------------------------------------------
+# HTTP CLIENT
+# ---------------------------------------------------------------------------
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *a, **k):
+        return None
+
+
+INTERNET = urllib.request.build_opener(NoRedirect)                                       # honours a proxy in the environment
+LOCAL = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect)
+
+
+def call(opener, method, url, body=None, headers=None, timeout=30, limit=MAX_BODY):
+    req = urllib.request.Request(url, data=body, method=method, headers=headers or {})
+    try:
+        with opener.open(req, timeout=timeout) as r:
+            data = r.read(limit + 1)
+            if len(data) > limit:
+                raise Problem("The answer from %s is too large." % urllib.parse.urlsplit(url).hostname)
+            return r.status, r.headers, data
+    except urllib.error.HTTPError as e:
+        return e.code, e.headers, e.read(200000)
+    except (urllib.error.URLError, OSError, ValueError) as e:
+        raise Problem("Could not reach %s (%s)." % (urllib.parse.urlsplit(url).hostname, getattr(e, "reason", e)))
+
+
+# ---------------------------------------------------------------------------
+# INSTAGRAM  (only its own hosts are ever contacted, so the page cannot be used to reach anything else)
+# ---------------------------------------------------------------------------
+LINK = re.compile(r"https?://(?:www\.|m\.)?(?:instagram\.com|instagr\.am)/[^\s\"'<>]+", re.I)
+
+
+def host_ok(url, *suffixes):
+    u = urllib.parse.urlsplit(url)
+    h = (u.hostname or "").lower()
+    try:
+        port = u.port
+    except ValueError:
+        return False
+    return u.scheme == "https" and port in (None, 443) and not u.username and any(h == s or h.endswith("." + s) for s in suffixes)
+
+
+def post_url(link):
+    """The plain address of a post, without tracking parameters; None for a share link that has to be followed first"""
+    path = urllib.parse.urlsplit(link).path
+    m = re.search(r"/(reels?|p|tv)/([\w-]{5,40})", path)
+    if m and "/share/" not in path:
+        return "https://www.instagram.com/%s/%s/" % ("reel" if m.group(1).startswith("reel") else m.group(1), m.group(2))
+    if re.match(r"/share/", path):
+        return None
+    raise Problem("That is not a link to an Instagram post or reel.")
+
+
+def meta(page, prop):
+    for tag in re.findall(r"<meta\b[^>]*>", page, re.I):
+        attrs = {k.lower(): (a or b) for k, a, b in re.findall(r"([\w:-]+)\s*=\s*(?:\"([^\"]*)\"|'([^']*)')", tag)}
+        if (attrs.get("property") or attrs.get("name") or "").lower() == prop:
+            return html.unescape(attrs.get("content", ""))
+    return ""
+
+
+def fetch_post(link):
+    """-> (post address, caption or '', photo address or '')"""
+    url = post_url(link) or "https://www.instagram.com" + urllib.parse.urlsplit(link).path
+    for _ in range(5):
+        if not host_ok(url, "instagram.com", "instagr.am"):
+            break
+        code, headers, body = call(INTERNET, "GET", url, headers={"User-Agent": UA, "Accept": "text/html", "Accept-Language": "en"}, timeout=15)
+        if code in (301, 302, 303, 307, 308) and headers.get("Location"):
+            url = urllib.parse.urljoin(url, headers["Location"])
+            if "/accounts/login" in url:
+                break
+            continue
+        if code != 200:
+            break
+        page = body.decode("utf-8", "replace")
+        caption = max(meta(page, "og:description"), meta(page, "og:title"), meta(page, "description"), key=len)
+        found = meta(page, "og:url") or url
+        try:
+            clean = post_url(found) or post_url(url)
+        except Problem:
+            clean = None
+        return clean or link, caption if "on Instagram" in caption or strip_wrapper(caption)[1] else "", meta(page, "og:image")
+    try:
+        return post_url(url) or link, "", ""
+    except Problem:
+        return post_url(link) or link, "", ""
+
+
+def sniff(data):
+    for magic, kind in ((b"\xff\xd8\xff", "jpeg"), (b"\x89PNG", "png"), (b"GIF8", "gif")):
+        if data.startswith(magic):
+            return kind
+    return "webp" if data[:4] == b"RIFF" and data[8:12] == b"WEBP" else ""
+
+
+def fetch_photo(url):
+    if not url or not host_ok(url, "cdninstagram.com", "fbcdn.net"):
+        return b""
+    try:
+        code, _, data = call(INTERNET, "GET", url, headers={"User-Agent": UA}, timeout=20, limit=MAX_IMAGE)
+    except Problem:
+        return b""
+    return data if code == 200 and sniff(data) else b""
+
+
+# ---------------------------------------------------------------------------
+# MEALIE AND TANDOOR
+# ---------------------------------------------------------------------------
+class Expired(Problem):
+    def __init__(self, app):
+        super().__init__("Your %s sign-in has expired. Sign in again; your text stays here." % TITLE[app])
+        self.app = app
+
+
+def api(app, token, method, path, data=None, raw=None, ctype="application/json", ok=(200, 201, 204), timeout=60):
+    headers = {"Accept": "application/json"}
+    if token:
+        headers["Authorization" if app == "mealie" else "X-Session-Token"] = "Bearer " + token if app == "mealie" else token
+    body = raw if raw is not None else (json.dumps(data).encode() if data is not None else None)
+    if body is not None:
+        headers["Content-Type"] = ctype
+    code, _, out = call(LOCAL, method, APPS[app] + path, body, headers, timeout)
+    if code == 401 and token:
+        raise Expired(app)
+    if ok and code not in ok:
+        try:
+            d = json.loads(out)
+            d = d.get("detail", d) if isinstance(d, dict) else d
+            text = d.get("message") or d.get("msg") or json.dumps(d) if isinstance(d, dict) else str(d)
+        except ValueError:
+            text = "error %d" % code
+        if code == 403:
+            text = "your account may not do this there"
+        raise Problem("%s: %s" % (TITLE[app], text[:300]))
+    try:
+        return code, json.loads(out) if out else None
+    except ValueError:
+        return code, None
+
+
+def sign_in(app, user, password):
+    """-> token, or '' when the app does not accept them"""
+    if app == "mealie":
+        form = urllib.parse.urlencode({"username": user, "password": password, "remember_me": "true"}).encode()
+        code, d = api(app, "", "POST", "/api/auth/token", raw=form, ctype="application/x-www-form-urlencoded", ok=None)
+        if code == 423:
+            raise Problem("Mealie has locked this account after too many wrong passwords.")
+        return (d or {}).get("access_token", "") if code == 200 else ""
+    code, d = api(app, "", "POST", "/_allauth/app/v1/auth/login",
+                  {"email" if "@" in user else "username": user, "password": password}, ok=None)
+    if code == 429:
+        raise Problem("Tandoor is refusing sign-ins for a while after too many attempts.")
+    if code == 401 and any(f.get("id") == "mfa_authenticate" for f in ((d or {}).get("data") or {}).get("flows", [])):
+        raise Problem("This Tandoor account uses two-factor sign-in, which the importer does not support.")
+    return ((d or {}).get("meta") or {}).get("session_token", "") if code == 200 else ""
+
+
+def multipart(fields, name, data):
+    b = "----mt" + secrets.token_hex(12)
+    out = b""
+    for k, v in fields.items():
+        out += ('--%s\r\nContent-Disposition: form-data; name="%s"\r\n\r\n%s\r\n' % (b, k, v)).encode()
+    kind = sniff(data)
+    out += ('--%s\r\nContent-Disposition: form-data; name="%s"; filename="photo.%s"\r\nContent-Type: image/%s\r\n\r\n'
+            % (b, name, "jpg" if kind == "jpeg" else kind, kind)).encode() + data + ("\r\n--%s--\r\n" % b).encode()
+    return out, "multipart/form-data; boundary=" + b
+
+
+def schema_org(r):
+    n = r.get("nutrition") or {}
+    d = {"@context": "https://schema.org", "@type": "Recipe", "name": r["name"], "description": r.get("description", ""),
+         "recipeIngredient": [x for x in r["ingredients"] if not is_heading(x)],
+         "recipeInstructions": [{"@type": "HowToStep", "text": x} for x in r["steps"] if not is_heading(x)]}
+    if r.get("source"):
+        d["url"] = r["source"]
+    if r.get("servings"):
+        d["recipeYield"] = r["servings"]
+    if r.get("tags"):
+        d["keywords"] = ", ".join(r["tags"])
+    for key, field in (("prep", "prepTime"), ("cook", "cookTime")):
+        if r.get(key):
+            d[field] = "PT%dM" % r[key]
+    if n:
+        d["nutrition"] = {"@type": "NutritionInformation"}
+        for key, field, unit in (("calories", "calories", "kcal"), ("protein", "proteinContent", "g"), ("carbs", "carbohydrateContent", "g"), ("fat", "fatContent", "g")):
+            if n.get(key):
+                d["nutrition"][field] = "%s %s" % (n[key], unit)
+    return d
+
+
+def headings(lines):
+    """{index among the real lines: heading in front of it}"""
+    out, i, cur = {}, 0, ""
+    for x in lines:
+        if is_heading(x):
+            cur = x[:-1].strip()
+        else:
+            if cur:
+                out[i] = cur
+            cur, i = "", i + 1
+    return out
+
+
+def save_mealie(token, r, photo):
+    _, slug = api("mealie", token, "POST", "/api/recipes/create/html-or-json", {"data": json.dumps(schema_org(r)), "includeTags": bool(r.get("tags"))})
+    path = "/api/recipes/" + urllib.parse.quote(slug)
+    warn = []
+    hi, hs = headings(r["ingredients"]), headings(r["steps"])
+    if hi or hs:
+        _, d = api("mealie", token, "GET", path)
+        patch = {}
+        if hi:
+            for i, t in hi.items():
+                if i < len(d["recipeIngredient"]):
+                    d["recipeIngredient"][i]["title"] = t
+            patch["recipeIngredient"] = d["recipeIngredient"]
+        if hs:
+            for i, t in hs.items():
+                if i < len(d["recipeInstructions"]):
+                    d["recipeInstructions"][i]["title"] = t
+            patch["recipeInstructions"] = d["recipeInstructions"]
+        try:
+            api("mealie", token, "PATCH", path, patch)
+        except Expired:
+            raise
+        except Problem as e:
+            warn.append("section headings were not kept (%s)" % e)
+    if photo:
+        body, ctype = multipart({"extension": "jpg" if sniff(photo) == "jpeg" else sniff(photo)}, "image", photo)
+        try:
+            api("mealie", token, "PUT", path + "/image", raw=body, ctype=ctype)
+        except Problem as e:
+            warn.append("the photo was not saved (%s)" % e)
+    _, me = api("mealie", token, "GET", "/api/users/self", ok=None)
+    group = (me or {}).get("groupSlug") or "home"
+    return "%s/g/%s/r/%s" % (PUBLIC["mealie"], group, slug), warn
+
+
+def save_tandoor(token, r, photo):
+    src = dict(schema_org(r))
+    n = r.get("nutrition") or {}
+    _, out = api("tandoor", token, "POST", "/api/recipe-from-source/", {"data": json.dumps(src)})
+    d = (out or {}).get("recipe")
+    if not d:
+        raise Problem("Tandoor: %s" % ((out or {}).get("msg") or "it did not understand the recipe"))
+    facts = ", ".join("%s %s" % (n[k], u) for k, u in (("calories", "kcal"), ("protein", "g protein"), ("carbs", "g carbs"), ("fat", "g fat")) if n.get(k))
+    desc = r.get("description", "")
+    d["description"] = ((desc[:510 - len(facts) - 2].rstrip() + "\n" if desc else "") + facts if facts else desc)[:512]
+    d["name"] = r["name"][:128]
+    d["servings"], d["servings_text"] = d.get("servings") or 1, (d.get("servings_text") or "")[:32]
+    for k in ("working_time", "waiting_time"):
+        d[k] = d.get(k) or 0
+    d["keywords"] = [{"name": t, "label": t} for t in r.get("tags") or []]
+    d["source_url"] = r.get("source", "")
+    hi, hs = headings(r["ingredients"]), headings(r["steps"])
+    count = 0
+    for si, step in enumerate(d.get("steps", [])):
+        if si in hs:
+            step["name"] = hs[si][:128]
+        ing = []
+        for x in step.get("ingredients", []):
+            if count in hi:
+                ing.append({"food": None, "unit": None, "amount": 0, "note": hi[count][:256], "is_header": True, "no_amount": True, "original_text": ""})
+            unit = (x.get("unit") or {}).get("name", "") if isinstance(x.get("unit"), dict) else ""
+            if unit.lower() in ("egg", "eggs") and x.get("food"):                # "1 egg white" is not an egg of white
+                x["food"]["name"], x["unit"] = "egg " + x["food"]["name"], None
+            ing.append(x)
+            count += 1
+        for i, x in enumerate(ing):
+            x["order"] = i
+        step["ingredients"] = ing
+    _, made = api("tandoor", token, "POST", "/api/recipe/", d)
+    warn = []
+    if photo:
+        body, ctype = multipart({}, "image", photo)
+        try:
+            api("tandoor", token, "PUT", "/api/recipe/%d/image/" % made["id"], raw=body, ctype=ctype)
+        except Problem as e:
+            warn.append("the photo was not saved (%s)" % e)
+    return "%s/recipe/%d" % (PUBLIC["tandoor"], made["id"]), warn
+
+
+def duplicates(tokens, source):
+    """Names of recipes that already have this source address"""
+    out = []
+    if not source:
+        return out
+    for app, token in tokens.items():
+        try:
+            if app == "mealie":
+                q = urllib.parse.urlencode({"queryFilter": 'orgURL = "%s"' % source.replace('"', ""), "perPage": 3})
+                _, d = api(app, token, "GET", "/api/recipes?" + q)
+                out += ["%s (Mealie)" % x["name"] for x in (d or {}).get("items", [])]
+            else:
+                _, d = api(app, token, "POST", "/api/recipe-from-source/", {"url": source, "data": json.dumps({"name": "x"})})
+                out += ["%s (Tandoor)" % x["name"] for x in (d or {}).get("duplicates") or []]
+        except Expired:
+            raise
+        except Problem:
+            pass
+    return out
+
+
+def via_mealie(token, link):
+    """Mealie fetches pages the way a browser does, which gets through where a plain request is turned away.
+    It can only do that by creating a recipe, so that one is read and removed again. -> (caption, recipe or None, photo)"""
+    _, slug = api("mealie", token, "POST", "/api/recipes/create/url", {"url": link, "includeTags": False}, timeout=120)
+    path = "/api/recipes/" + urllib.parse.quote(slug)
+    photo = b""
+    try:
+        _, d = api("mealie", token, "GET", path)
+        if d.get("image"):
+            code, _, data = call(LOCAL, "GET", APPS["mealie"] + "/api/media/recipes/%s/images/original.webp" % d["id"], timeout=20, limit=MAX_IMAGE)
+            photo = data if code == 200 and sniff(data) else b""
+    finally:
+        api("mealie", token, "DELETE", path, ok=None)
+    ingr = [x.get("display") or x.get("note") or "" for x in d.get("recipeIngredient") or []]
+    steps = [x.get("text", "") for x in d.get("recipeInstructions") or []]
+    caption = d.get("description") or ""
+    if len(ingr) > 1 and steps:                          # an AI provider is set up in Mealie and has done the work already
+        return caption, {"name": d.get("name", ""), "description": caption, "servings": str(d.get("recipeYield") or ""),
+                         "ingredients": ingr, "steps": steps}, photo
+    return caption, None, photo
+
+
+def read_input(text, tokens):
+    """Whatever was pasted (a link, a caption, or both) -> recipe for the editor, photo bytes"""
+    text = (text or "").strip()
+    if not text:
+        raise Problem("Paste a link or a caption first.")
+    m = LINK.search(text)
+    rest = (text[:m.start()] + text[m.end():]).strip() if m else text
+    source, photo, note, ready, photo_url = "", b"", "", None, ""
+    if m:
+        try:
+            source, caption, photo_url = fetch_post(m.group(0))
+        except Problem as e:
+            if not rest and not LINK.fullmatch(text):
+                raise
+            source, caption = "", ""
+            note = str(e)
+            source = post_url(m.group(0)) or m.group(0)
+        photo = fetch_photo(photo_url)
+        if len(rest) < 80 and not caption and tokens.get("mealie"):
+            try:
+                caption, ready, photo = via_mealie(tokens["mealie"], source)
+            except Expired:
+                raise
+            except Problem as e:
+                note = str(e)
+        if len(rest) < 80:
+            rest = caption
+        if not rest and not ready:
+            raise Problem("Instagram did not give out the caption for this link%s. Open the post, copy the caption, and paste it here below the link." % (" (%s)" % note.rstrip(".") if note else ""))
+    r = parse_caption(rest)
+    if ready:
+        r.update(ready, leftover=[])
+    r["source"], r["image"] = source, photo_url if photo else ""
+    if r["author"] and "@" + r["author"] not in r["description"]:
+        r["description"] = (r["description"] + "\n" if r["description"] else "") + "By @%s on Instagram." % r["author"]
+    return r, photo
+
+
+def check_recipe(r):
+    """What the page or the editor sent back, reduced to what is expected"""
+    def text(k, n):
+        return tidy(str(r.get(k) or ""))[:n]
+
+    def rows(k):
+        v = r.get(k) or []
+        v = v.split("\n") if isinstance(v, str) else v
+        return [x for x in (tidy(str(i)).replace("\n", " ") for i in v[:400]) if x]
+    out = {"name": text("name", 250), "description": text("description", 5000), "servings": text("servings", 100), "source": text("source", 500),
+           "ingredients": rows("ingredients"), "steps": rows("steps"), "tags": [t[:60] for t in rows("tags")][:30],
+           "nutrition": {}, "prep": 0, "cook": 0}
+    if out["source"] and not re.match(r"https?://\S+$", out["source"]):
+        out["source"] = ""
+    for k in ("calories", "protein", "carbs", "fat"):
+        m = re.search(r"\d+(?:\.\d+)?", str((r.get("nutrition") or {}).get(k) or "").replace(",", ""))
+        if m:
+            out["nutrition"][k] = m.group(0)
+    for k in ("prep", "cook"):
+        m = re.search(r"\d{1,4}", str(r.get(k) or ""))
+        out[k] = int(m.group(0)) if m else 0
+    bad = problems(out)
+    if bad:
+        raise Problem(" ".join(bad).replace("found", "entered"))
+    return out
+
+
+SAVE = {"mealie": save_mealie, "tandoor": save_tandoor}
+
+
+def save_all(tokens, targets, r, photo):
+    """One app failing does not stop the other. -> list of results"""
+    out = []
+    for app in targets:
+        res = {"app": app, "title": TITLE[app]}
+        try:
+            if app not in tokens:
+                raise Problem("Not signed in to %s." % TITLE[app])
+            res["url"], res["warnings"] = SAVE[app](tokens[app], r, photo)
+        except Expired as e:
+            res.update(error=str(e), expired=True)
+        except Problem as e:
+            res["error"] = str(e)
+        out.append(res)
+    return out
+
+
+# ---------------------------------------------------------------------------
+# TERMINAL MODE  (the installer's menu runs this inside the container)
+# stdin: user, password, target apps (one per line), then the text
+# ---------------------------------------------------------------------------
+def to_doc(r, photo_url):
+    bad = problems(r)
+    n = r["nutrition"]
+    out = ["# Check the recipe, correct what is wrong, save and close the editor. Lines starting with # are ignored.",
+           "# One ingredient or step per line. A line ending with : is a heading, such as  Crust:"]
+    out += ["# !! " + b for b in bad]
+    out += ["Name: " + r["name"], "Servings: " + r["servings"], "Source: " + r["source"], "Photo: " + photo_url,
+            "Prep minutes: %s" % (r["prep"] or ""), "Cook minutes: %s" % (r["cook"] or ""),
+            "Calories: " + n.get("calories", ""), "Protein: " + n.get("protein", ""), "Carbs: " + n.get("carbs", ""), "Fat: " + n.get("fat", ""), "Tags:"]
+    if r["tags"]:
+        out.append("# hashtags found: " + ", ".join(r["tags"]))
+    out += ["", "[Description]", r["description"], "", "[Ingredients]"] + r["ingredients"] + ["", "[Steps]"] + r["steps"]
+    if r["leftover"] or bad:
+        out += ["", "[Not used]"] + (r["leftover"] if not bad else r["caption"].split("\n"))
+    return "\n".join(out) + "\n"
+
+
+def from_doc(text):
+    r, sec, photo = {"nutrition": {}, "ingredients": [], "steps": [], "tags": []}, "", ""
+    desc = []
+    for ln in text.split("\n"):
+        ln = ln.strip()
+        if ln.startswith("#"):
+            continue
+        m = re.match(r"^\[(description|ingredients|steps|not used)\]$", ln, re.I)
+        if m:
+            sec = m.group(1).lower()
+        elif sec == "":
+            k, _, v = ln.partition(":")
+            k, v = k.strip().lower(), v.strip()
+            if k in ("name", "servings", "source"):
+                r[k] = v
+            elif k == "photo":
+                photo = v
+            elif k in ("prep minutes", "cook minutes"):
+                r[k.split()[0]] = v
+            elif k in ("calories", "protein", "carbs", "fat"):
+                r["nutrition"][k] = v
+            elif k == "tags":
+                r["tags"] = [t.strip(" #") for t in v.split(",") if t.strip(" #")]
+        elif sec == "description":
+            desc.append(ln)
+        elif sec in ("ingredients", "steps") and ln:
+            r[sec].append(ln)
+    r["description"] = "\n".join(desc).strip()
+    return r, photo
+
+
+def terminal(action):
+    user, password, targets = (sys.stdin.readline().rstrip("\n") for _ in range(3))
+    text = sys.stdin.read()
+    targets = [t for t in targets.split() if t in APPS]
+    tokens = {}
+    for app in targets:
+        tok = sign_in(app, user, password)
+        if tok:
+            tokens[app] = tok
+        else:
+            print("%s did not accept that user name and password." % TITLE[app], file=sys.stderr)
+            return 4
+    if action == "read":
+        r, _ = read_input(text, tokens)
+        for d in duplicates(tokens, r["source"]):
+            print("Already saved: " + d, file=sys.stderr)
+        sys.stdout.write(to_doc(r, r["image"]))
+        return 3 if problems(r) else 0
+    r, photo_url = from_doc(text)
+    results = save_all(tokens, targets, check_recipe(r), fetch_photo(photo_url))
+    for x in results:
+        if x.get("error"):
+            print(x["error"], file=sys.stderr)
+        else:
+            print("%s: %s" % (x["title"], x["url"]))
+            for w in x["warnings"]:
+                print("%s: %s" % (x["title"], w), file=sys.stderr)
+    return 1 if any(x.get("error") for x in results) else 0
+
+
+# ---------------------------------------------------------------------------
+# WEB SERVER
+# ---------------------------------------------------------------------------
+SESSIONS, FAILS, LOCK = {}, {}, threading.Lock()
+SESSION_DAYS = 14
+
+
+def throttle(ip, failed=False):
+    now = time.time()
+    with LOCK:
+        for k in [k for k, v in FAILS.items() if v[-1] < now - 600]:
+            del FAILS[k]
+        if failed:
+            FAILS.setdefault(ip, []).append(now)
+        return len([t for t in FAILS.get(ip, []) if t > now - 600]) >= 10
+
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    server_version, sys_version, protocol_version = "recipe-importer", "", "HTTP/1.1"
+    timeout = 60
+
+    def log_message(self, fmt, *args):
+        print("%s %s" % (self.client_ip(), re.sub(r"\?\S*", "", fmt % args)), flush=True)
+
+    def client_ip(self):
+        xff = self.headers.get("X-Forwarded-For", "") if getattr(self, "headers", None) else ""
+        return xff.split(",")[-1].strip() if TRUST_XFF and xff else self.client_address[0]
+
+    def send(self, code, body, ctype="application/json", extra=()):
+        if not isinstance(body, bytes):
+            body = json.dumps(body).encode() if ctype == "application/json" else body.encode()
+        self.send_response(code)
+        for k, v in (("Content-Type", ctype + "; charset=utf-8"), ("Content-Length", str(len(body))), ("Cache-Control", "no-store"),
+                     ("X-Content-Type-Options", "nosniff"), ("Referrer-Policy", "no-referrer"),
+                     ("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; manifest-src 'self'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'"), *extra):
+            self.send_header(k, v)
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(body)
+
+    def session(self):
+        c = http.cookies.SimpleCookie()
+        try:
+            c.load(self.headers.get("Cookie", ""))
+        except http.cookies.CookieError:
+            pass
+        sid = c["mt_import"].value if "mt_import" in c else ""
+        with LOCK:
+            for k in [k for k, v in SESSIONS.items() if v["until"] < time.time()]:
+                del SESSIONS[k]
+            return sid, SESSIONS.get(sid)
+
+    def state(self, s):
+        try:
+            with open(NOTICE, encoding="utf-8") as f:
+                notice = f.read(1000).strip()
+        except OSError:
+            notice = ""
+        return {"version": VERSION, "user": s["user"] if s else "", "notice": notice if s else "",
+                "apps": [{"id": a, "title": TITLE[a], "on": bool(s and a in s["tokens"])} for a in APPS]}
+
+    def do_HEAD(self):
+        self.do_GET()
+
+    def do_GET(self):
+        path = urllib.parse.urlsplit(self.path).path
+        if path == "/api/state":
+            self.send(200, self.state(self.session()[1]))
+        elif path == "/health":
+            self.send(200, {"ok": True})
+        elif path in FILES:
+            self.send(200, FILES[path][1], FILES[path][0])
+        else:
+            self.send(404, {"error": "Not found"})
+
+    def do_POST(self):
+        try:
+            size = int(self.headers.get("Content-Length", "0"))
+        except ValueError:
+            size = -1
+        # The custom header cannot be sent from another website without permission, which is never given
+        if size < 0 or size > MAX_BODY or self.headers.get("X-Requested-With") != "recipe-importer":
+            self.close_connection = True
+            return self.send(413 if size > MAX_BODY else 400, {"error": "Request refused."})
+        try:
+            data = json.loads(self.rfile.read(size) or b"{}")
+            if not isinstance(data, dict):
+                raise ValueError
+        except ValueError:
+            return self.send(400, {"error": "Request not understood."})
+        sid, s = self.session()
+        path = urllib.parse.urlsplit(self.path).path
+        try:
+            if path == "/api/login":
+                return self.login(sid, s, data)
+            if not s:
+                return self.send(401, {"error": "Please sign in."})
+            if path == "/api/logout":
+                with LOCK:
+                    SESSIONS.pop(sid, None)
+                return self.send(200, self.state(None))
+            if path == "/api/read":
+                r, photo = read_input(str(data.get("text") or ""), s["tokens"])
+                r["photo"] = "data:image/%s;base64,%s" % (sniff(photo), base64.b64encode(photo).decode()) if photo else ""
+                r["problems"], r["duplicates"] = problems(r), duplicates(s["tokens"], r["source"])
+                return self.send(200, r)
+            if path == "/api/save":
+                targets = [a for a in APPS if a in (data.get("targets") or [])]
+                if not targets:
+                    raise Problem("Choose at least one app to save to.")
+                photo = b""
+                if data.get("photo"):
+                    m = re.match(r"data:image/[\w+.-]+;base64,(.+)$", str(data["photo"]), re.S)
+                    try:
+                        photo = base64.b64decode(m.group(1), validate=True) if m else b""
+                    except ValueError:
+                        photo = b""
+                    if not sniff(photo) or len(photo) > MAX_IMAGE:
+                        raise Problem("The photo must be a JPEG, PNG, GIF or WebP file of at most 8 MB.")
+                results = save_all(s["tokens"], targets, check_recipe(data.get("recipe") or {}), photo)
+                for x in results:
+                    if x.get("expired"):
+                        s["tokens"].pop(x["app"], None)
+                return self.send(200, {"results": results, "state": self.state(s)})
+            return self.send(404, {"error": "Not found"})
+        except Expired as e:
+            if s:
+                s["tokens"].pop(e.app, None)
+            self.send(409, {"error": str(e), "state": self.state(s)})
+        except Problem as e:
+            self.send(422, {"error": str(e)})
+        except (KeyError, TypeError, ValueError, AttributeError, IndexError) as e:
+            print("unexpected: %s: %s" % (type(e).__name__, e), flush=True)
+            self.send(500, {"error": "Something in the answer was not as expected. The importer's log has the details."})
+
+    def login(self, sid, s, data):
+        ip = self.client_ip()
+        if throttle(ip):
+            return self.send(429, {"error": "Too many attempts. Wait ten minutes."})
+        user, password = str(data.get("user") or "").strip(), str(data.get("password") or "")
+        want = [a for a in APPS if data.get("app") in (None, "", a)]
+        if not user or not password:
+            raise Problem("Enter your user name and password.")
+        tokens, errors = {}, []
+        for a in want:
+            try:
+                tok = sign_in(a, user, password)
+                if tok:
+                    tokens[a] = tok
+            except Problem as e:
+                errors.append(str(e))
+        if not tokens:
+            throttle(ip, failed=True)
+            return self.send(403, {"error": " ".join(errors) or "%s did not accept that user name and password." % " and ".join(TITLE[a] for a in want)})
+        with LOCK:
+            old = SESSIONS.pop(sid, None) if s else None
+            sid = secrets.token_urlsafe(32)
+            s = SESSIONS[sid] = {"user": old["user"] if old else user, "tokens": {**(old["tokens"] if old else {}), **tokens}, "until": time.time() + SESSION_DAYS * 86400}
+        secure = "; Secure" if self.headers.get("X-Forwarded-Proto", "").split(",")[0].strip() == "https" else ""
+        self.send(200, self.state(s), extra=[("Set-Cookie", "mt_import=%s; Path=/; HttpOnly; SameSite=Lax; Max-Age=%d%s" % (sid, SESSION_DAYS * 86400, secure))])
+
+
+PAGE = """<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Recipe importer</title><link rel="stylesheet" href="/app.css"><link rel="icon" href="/icon.svg"><link rel="manifest" href="/manifest.webmanifest">
+<meta name="theme-color" content="#1f5c4d"></head><body>
+<header><h1>Recipe importer</h1><nav id="who" hidden><span id="apps"></span><button id="logout" class="link" type="button">Sign out</button></nav></header>
+<main>
+<p id="notice" class="bar warn" role="status" hidden></p>
+<p id="error" class="bar bad" role="alert" hidden></p>
+<section id="login" hidden><h2 id="loginTitle">Sign in</h2><p id="loginHelp"></p>
+<form id="loginForm"><label>User name or email<input id="user" autocomplete="username" autocapitalize="none" required></label>
+<label>Password<input id="password" type="password" autocomplete="current-password" required></label>
+<div class="row"><button>Sign in</button><button id="loginCancel" class="quiet" type="button" hidden>Cancel</button></div></form></section>
+<section id="paste" hidden><h2>Instagram link or caption</h2>
+<form id="readForm"><textarea id="text" rows="5" aria-label="Instagram link or caption" placeholder="https://www.instagram.com/reel/..."></textarea>
+<div class="row"><button>Read recipe</button><span class="hint">If the link alone does not work, paste the caption below it.</span></div></form></section>
+<section id="done" hidden><h2>Result</h2><ul id="results"></ul><div class="row"><button id="again" type="button">Import another</button></div></section>
+<form id="edit" hidden>
+<p id="problems" class="bar warn" hidden></p><p id="dups" class="bar warn" hidden></p>
+<div class="cols"><div>
+<label>Name<input id="name" maxlength="250"></label>
+<div class="grid"><label>Servings<input id="servings"></label><label>Prep, minutes<input id="prep" inputmode="numeric"></label><label>Cook, minutes<input id="cook" inputmode="numeric"></label></div>
+<label>Ingredients <small>one per line; a line ending with : is a heading</small><textarea id="ingredients" rows="12"></textarea></label>
+<label>Steps <small>one per line</small><textarea id="steps" rows="12"></textarea></label>
+<label>Description<textarea id="description" rows="3"></textarea></label>
+<div class="grid"><label>Calories<input id="calories" inputmode="decimal"></label><label>Protein, g<input id="protein" inputmode="decimal"></label><label>Carbs, g<input id="carbs" inputmode="decimal"></label><label>Fat, g<input id="fat" inputmode="decimal"></label></div>
+<label>Tags <small>separated by commas</small><input id="tags"></label><button id="useTags" class="link" type="button" hidden></button>
+<label>Source<input id="source"></label>
+</div><aside>
+<div id="photoBox"><img id="photo" alt="Recipe photo" hidden><div class="row"><label class="file">Choose photo<input id="file" type="file" accept="image/jpeg,image/png,image/webp,image/gif"></label><button id="noPhoto" class="link" type="button" hidden>Remove photo</button></div></div>
+<h3>Not used</h3><p id="leftover" class="orig"></p>
+<h3>Original caption</h3><p id="caption" class="orig"></p>
+</aside></div>
+<div class="save"><fieldset id="targets"><legend>Save to</legend></fieldset><button id="saveBtn">Save recipe</button><button id="cancel" class="quiet" type="button">Start over</button></div>
+</form>
+</main><footer id="foot"></footer><script src="/app.js"></script></body></html>"""
+
+CSS = """:root{--bg:#f4f6f4;--card:#fff;--ink:#1c2522;--dim:#5b6863;--line:#cfd8d3;--main:#1f5c4d;--on:#fff;--warn:#fff1cc;--wi:#5c4300;--bad:#fbdedb;--bi:#7c1c13}
+@media(prefers-color-scheme:dark){:root{--bg:#141a18;--card:#1d2523;--ink:#e6ece9;--dim:#9fada7;--line:#3a4642;--main:#7cc9b3;--on:#10201b;--warn:#4a3a0c;--wi:#ffe6a3;--bad:#51201b;--bi:#ffc9c3}}
+*{box-sizing:border-box}[hidden]{display:none!important}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,sans-serif}
+header{display:flex;flex-wrap:wrap;gap:.25rem 1rem;align-items:center;justify-content:space-between;padding:.75rem 1rem;background:var(--card);border-bottom:1px solid var(--line)}
+h1{font-size:1.15rem;margin:0}h2{font-size:1.1rem;margin:0 0 .5rem}h3{font-size:.95rem;margin:1.25rem 0 .25rem}
+#apps{display:flex;flex-wrap:wrap;gap:.25rem 1rem}nav{display:flex;flex-wrap:wrap;gap:.75rem;align-items:center;font-size:.9rem;color:var(--dim)}
+main{max-width:70rem;margin:0 auto;padding:1rem}section{max-width:44rem;background:var(--card);border:1px solid var(--line);border-radius:8px;padding:1rem;margin-bottom:1rem}
+label{display:block;margin:0 0 .85rem;font-weight:600;font-size:.92rem}small{font-weight:400;color:var(--dim)}
+input,textarea{display:block;width:100%;margin-top:.25rem;padding:.55rem .65rem;font:inherit;font-weight:400;color:var(--ink);background:var(--card);border:1px solid var(--line);border-radius:6px}
+textarea{resize:vertical;line-height:1.55}
+:focus-visible{outline:2px solid var(--main);outline-offset:1px}
+button,.file{font:inherit;font-weight:600;min-height:2.75rem;padding:.5rem 1rem;border-radius:6px;border:1px solid var(--main);background:var(--main);color:var(--on);cursor:pointer}
+button:disabled{opacity:.6;cursor:wait}.quiet,.file{background:transparent;color:var(--main)}.link{background:none;border:0;color:var(--main);padding:.25rem;text-decoration:underline;font-weight:400}
+.file{display:inline-flex;align-items:center;margin:0;position:relative}.file input{position:absolute;inset:0;opacity:0;cursor:pointer;margin:0}.file:focus-within{outline:2px solid var(--main);outline-offset:1px}
+.row{display:flex;flex-wrap:wrap;gap:.5rem .75rem;align-items:center;margin-top:.6rem}.hint{color:var(--dim);font-size:.9rem}
+.bar{padding:.65rem .85rem;border-radius:6px;margin:0 0 1rem}.warn{background:var(--warn);color:var(--wi)}.bad{background:var(--bad);color:var(--bi)}
+.cols{display:grid;grid-template-columns:minmax(0,3fr) minmax(0,2fr);gap:1.5rem}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(7rem,1fr));gap:0 .75rem;align-items:end}
+#photo{display:block;max-width:100%;max-height:20rem;border-radius:6px}.orig{white-space:pre-wrap;overflow-wrap:anywhere;font-size:.9rem;color:var(--dim);margin:0;user-select:text}
+.save{position:sticky;bottom:0;display:flex;flex-wrap:wrap;gap:.5rem 1rem;align-items:center;background:var(--bg);border-top:1px solid var(--line);padding:.75rem 0}
+fieldset{border:0;margin:0;padding:0;display:flex;flex-wrap:wrap;gap:0 1rem;align-items:center}legend{float:left;font-weight:600;margin-right:1rem}
+fieldset label{display:flex;gap:.4rem;align-items:center;margin:0;min-height:2.75rem;font-weight:400}fieldset input{width:1.15rem;height:1.15rem;margin:0}
+a{color:var(--main)}footer{text-align:center;color:var(--dim);font-size:.85rem;padding:1rem}
+@media(max-width:48rem){.cols{grid-template-columns:minmax(0,1fr)}}"""
+
+JS = r"""'use strict';
+const $=id=>document.getElementById(id);let st={apps:[]},photo='',loginApp='',busy=false;
+const show=(id,on)=>{$(id).hidden=!on};
+function msg(id,t){$(id).textContent=t||'';show(id,!!t)}
+async function post(path,data){let r;try{r=await fetch(path,{method:'POST',headers:{'Content-Type':'application/json','X-Requested-With':'recipe-importer'},body:JSON.stringify(data||{})})}
+ catch(e){throw new Error('The importer does not answer. Check your connection and try again.')}
+ let d={};try{d=await r.json()}catch(e){}
+ if(d.state)state(d.state);if(r.status===401){st.user='';view()}
+ if(!r.ok)throw new Error(d.error||'Error '+r.status);return d}
+async function work(btn,label,fn){if(busy)return;busy=true;const old=btn.textContent;btn.textContent=label;btn.disabled=true;msg('error','');
+ try{await fn()}catch(e){msg('error',e.message);window.scrollTo(0,0)}finally{busy=false;btn.textContent=old;btn.disabled=false}}
+function state(s){st=s;view()}
+function view(){const on=!!st.user;show('who',on);show('login',!on||!!loginApp);show('paste',on);if(!on){show('done',false)}
+ msg('notice',st.notice);$('foot').textContent='Recipe importer '+st.version;
+ const names=st.apps.map(a=>a.title);const la=st.apps.find(a=>a.id===loginApp);
+ $('loginTitle').textContent=la?'Sign in to '+la.title:'Sign in';
+ $('loginHelp').textContent=la?'':'Use your '+names.join(' or ')+' account.';show('loginCancel',!!la);
+ const box=$('apps');box.textContent='';st.apps.forEach(a=>{if(a.on){const s=document.createElement('span');s.textContent=a.title+' connected';box.append(s)}
+  else{const b=document.createElement('button');b.type='button';b.className='link';b.textContent='Sign in to '+a.title;b.onclick=()=>{loginApp=a.id;view();$('user').focus()};box.append(b)}});
+ const t=$('targets');const was=Object.fromEntries([...t.querySelectorAll('input:enabled')].map(i=>[i.value,i.checked]));t.querySelectorAll('label').forEach(x=>x.remove());
+ let saved={};try{saved=JSON.parse(localStorage.getItem('targets')||'{}')}catch(e){}
+ st.apps.forEach(a=>{const l=document.createElement('label'),i=document.createElement('input');i.type='checkbox';i.value=a.id;i.disabled=!a.on;i.checked=a.on&&(was[a.id]??saved[a.id]??true);l.append(i,a.title+(a.on?'':' (not signed in)'));t.append(l)})}
+$('loginForm').onsubmit=e=>{e.preventDefault();work(e.submitter||e.target.querySelector('button'),'Signing in...',async()=>{const s=await post('/api/login',{user:$('user').value,password:$('password').value,app:loginApp});$('password').value='';loginApp='';state(s);setTimeout(shared)})};
+$('loginCancel').onclick=()=>{loginApp='';msg('error','');view()};
+$('logout').onclick=()=>work($('logout'),'Signing out...',async()=>{state(await post('/api/logout'));reset()});
+function tick(){let saved={};try{saved=JSON.parse(localStorage.getItem('targets')||'{}')}catch(e){}$('targets').querySelectorAll('input:enabled').forEach(i=>i.checked=saved[i.value]??true)}
+function reset(){tick();show('edit',false);show('done',false);$('text').value='';msg('error','');setPhoto('')}
+function setPhoto(p){photo=p;show('photo',!!p);show('noPhoto',!!p);if(p)$('photo').src=p;else $('photo').removeAttribute('src');$('file').value=''}
+const F=['name','servings','description','source'];
+$('readForm').onsubmit=e=>{e.preventDefault();work(e.submitter||e.target.querySelector('button'),'Reading...',async()=>{const r=await post('/api/read',{text:$('text').value});
+ F.forEach(k=>$(k).value=r[k]||'');['prep','cook'].forEach(k=>$(k).value=r[k]||'');['calories','protein','carbs','fat'].forEach(k=>$(k).value=(r.nutrition||{})[k]||'');
+ $('ingredients').value=r.ingredients.join('\n');$('steps').value=r.steps.join('\n');$('tags').value='';
+ const u=$('useTags');show('useTags',r.tags.length>0);u.textContent='Use the hashtags: '+r.tags.join(', ');u.onclick=()=>{$('tags').value=r.tags.join(', ');show('useTags',false)};
+ $('leftover').textContent=r.leftover.join('\n')||'Everything was placed.';$('caption').textContent=r.caption;setPhoto(r.photo);
+ msg('problems',r.problems.length?r.problems.join(' ')+' Copy the right lines from the original caption into the boxes below.':'');
+ msg('dups',r.duplicates.length?'Already saved from this link: '+r.duplicates.join(', ')+'. Saving makes another copy.':'');
+ show('done',false);show('edit',true);$('edit').scrollIntoView({block:'start'})})};
+$('file').onchange=()=>{const f=$('file').files[0];if(!f)return;if(f.size>8*1024*1024){msg('error','The photo must be at most 8 MB.');return}const r=new FileReader();r.onload=()=>setPhoto(r.result);r.readAsDataURL(f)};
+$('noPhoto').onclick=()=>setPhoto('');
+$('cancel').onclick=()=>{reset();window.scrollTo(0,0)};$('again').onclick=()=>{reset();$('text').focus()};
+$('edit').onsubmit=e=>{e.preventDefault();const targets=[...$('targets').querySelectorAll('input:checked')].map(i=>i.value);
+ work($('saveBtn'),'Saving...',async()=>{const v=k=>$(k).value;const recipe={nutrition:{}};[...F,'prep','cook','ingredients','steps'].forEach(k=>recipe[k]=v(k));['calories','protein','carbs','fat'].forEach(k=>recipe.nutrition[k]=v(k));recipe.tags=v('tags').split(',').map(s=>s.trim()).filter(Boolean);
+ const d=await post('/api/save',{recipe,targets,photo});try{localStorage.setItem('targets',JSON.stringify(Object.fromEntries(st.apps.filter(a=>a.on).map(a=>[a.id,targets.includes(a.id)]))))}catch(e){}
+ const ul=$('results');ul.textContent='';let bad=0;d.results.forEach(x=>{const li=document.createElement('li');if(x.error){bad++;li.textContent=x.error}else{const a=document.createElement('a');a.href=x.url;a.target='_blank';a.rel='noopener';a.textContent='Open in '+x.title;li.append('Saved. ',a);x.warnings.forEach(w=>li.append(' Note: '+w+'.'))}ul.append(li);
+  if(!x.error){const i=$('targets').querySelector('input[value='+x.app+']');if(i)i.checked=false}});
+ show('done',true);if(!bad){show('edit',false)}window.scrollTo(0,0)})};
+function shared(){const q=new URLSearchParams(location.search);const t=[q.get('title'),q.get('text'),q.get('url')].filter(Boolean).join('\n');if(!t||!st.user)return;history.replaceState(null,'','/');$('text').value=t;$('readForm').requestSubmit()}
+fetch('/api/state').then(r=>r.json()).then(s=>{state(s);shared()}).catch(()=>msg('error','The importer does not answer.'));
+"""
+
+ICON = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="14" fill="#1f5c4d"/><path d="M32 13v22m-9-8 9 9 9-9" fill="none" stroke="#fff" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/><path d="M13 39h38c0 8-6 13-13 13H26c-7 0-13-5-13-13z" fill="#fff"/></svg>"""
+
+MANIFEST = json.dumps({"name": "Recipe importer", "short_name": "Importer", "start_url": "/", "display": "standalone", "background_color": "#f4f6f4", "theme_color": "#1f5c4d",
+                       "icons": [{"src": "/icon.svg", "sizes": "any", "type": "image/svg+xml"}],
+                       "share_target": {"action": "/", "method": "GET", "params": {"title": "title", "text": "text", "url": "url"}}})
+FILES = {"/": ("text/html", PAGE), "/app.css": ("text/css", CSS), "/app.js": ("text/javascript", JS), "/icon.svg": ("image/svg+xml", ICON),
+         "/manifest.webmanifest": ("application/manifest+json", MANIFEST)}
+
+
+def main():
+    if len(sys.argv) > 1:
+        try:
+            sys.exit(terminal(sys.argv[1]))
+        except Problem as e:
+            print(e, file=sys.stderr)
+            sys.exit(1)
+    http.server.ThreadingHTTPServer.daemon_threads = True
+    srv = http.server.ThreadingHTTPServer(("0.0.0.0", int(os.environ.get("MT_PORT", "8000"))), Handler)
+    print("recipe importer %s listening" % VERSION, flush=True)
+    srv.serve_forever()
+
+
+if __name__ == "__main__":
+    main()
+IMPORTER_PY
+}
 
 # -----------------------------------------------------------------------------
 # SELF-TEST (no root, no Docker needed)
@@ -2706,7 +3938,7 @@ self_test() {
     st "Tandoor accepts name, IP and extras" 'CFG[TANDOOR_URL]=https://t.example.com; CFG[TANDOOR_HOSTS]=nas.lan; a=",$(tandoor_allowed),"; for h in t.example.com 10.9.9.9 nas.lan localhost tandoor; do [[ "$a" == *",$h,"* ]] || exit 1; done; [[ "$a" != *"*"* ]]'
     st "Tandoor form origins"               'CFG[TANDOOR_URL]=https://t.example.com; CFG[TANDOOR_HOSTS]=nas.lan; o=",$(tandoor_origins),"; [[ "$o" == *,https://t.example.com,* && "$o" == *,http://10.9.9.9:9926,* && "$o" == *,https://nas.lan,* ]]'
     st "refused names are read from the log" 'docker() { echo "Invalid HTTP_HOST header: '"'10.9.9.9:9926'"'. You may"; echo "Invalid HTTP_HOST header: '"'Nas.lan:9926'"'. You may"; echo "Invalid HTTP_HOST header: '"'x\$(id)'"'."; }; [[ "$(tandoor_rejected)" == nas.lan ]]'
-    st "same port for both is refused"      'CFG[MEALIE_PORT]=9926; ! check_config_consistency'
+    st "same port twice is refused"         'CFG[MEALIE_PORT]=9926; ! check_config_consistency && CFG[MEALIE_PORT]=9927 && ! check_config_consistency && CFG[IMPORTER_ENABLED]=no && check_config_consistency'
     st "both apps off is refused"           'CFG[MEALIE_ENABLED]=no; CFG[TANDOOR_ENABLED]=no; ! check_config_consistency'
     st "container name clash is refused"    'CFG[MEALIE_CONTAINER]=tandoor-db; ! check_config_consistency'
     st "mail needs a sender"                'CFG[SMTP_HOST]=mail.lan; ! check_config_consistency && CFG[SMTP_FROM]=a@b.lan && check_config_consistency'
@@ -2714,16 +3946,16 @@ self_test() {
     st "version compare"                    'version_newer 2.7.11 2.7.9 && ! version_newer 2.7.9 2.7.11 && ! version_newer 3.33.0 3.33.0'
     st "compose: direct ports, no proxy"    'c=$(render_compose); grep -qF "0.0.0.0:9925:9000" <<<"$c" && grep -qF "0.0.0.0:9926:8080" <<<"$c" && ! grep -q "^  proxy:" <<<"$c"'
     st "compose: proxy owns the ports"      'CFG[TLS_MODE]=files; c=$(render_compose); grep -qF "0.0.0.0:9925:9001" <<<"$c" && grep -qF "0.0.0.0:9926:9002" <<<"$c" && ! grep -qF ":9925:9000" <<<"$c"'
-    st "compose: one app only"              'CFG[TANDOOR_ENABLED]=no; c=$(render_compose); grep -q "^  mealie:" <<<"$c" && ! grep -qi "tandoor-db\|^  tandoor:\|postgres" <<<"$c"'
+    st "compose: one app only"              'CFG[TANDOOR_ENABLED]=no; c=$(render_compose); grep -q "^  mealie:" <<<"$c" && ! grep -qi "tandoor-db\|^  tandoor:\|postgres\|MT_TANDOOR_API" <<<"$c"'
     st "compose: Mealie on PostgreSQL"      'CFG[MEALIE_DB]=postgres; c=$(render_compose); grep -q "^  mealie-db:" <<<"$c" && grep -qF "POSTGRES_SERVER: \"mealie-db\"" <<<"$c"'
-    st "compose: databases are not published" 'CFG[MEALIE_DB]=postgres; c=$(render_compose); [[ $(grep -c "ports:" <<<"$c") -eq 2 && $(grep -c "networks: \[data\]" <<<"$c") -eq 2 ]] && grep -q "internal: true" <<<"$c"'
+    st "compose: databases are not published" 'CFG[MEALIE_DB]=postgres; c=$(render_compose); [[ $(grep -c "ports:" <<<"$c") -eq 3 && $(grep -c "networks: \[data\]" <<<"$c") -eq 2 ]] && grep -q "internal: true" <<<"$c"'
     st "compose: no secrets inside"         'SECRETS_LOADED=1; for k in "${SECRET_KEYS[@]}"; do SECRETS[$k]=TOPSECRET; done; CFG[MEALIE_DB]=postgres; CFG[SMTP_HOST]=m.lan; CFG[SMTP_USER]=u; CFG[TLS_MODE]=internal; c=$(render_compose; render_caddyfile); ! grep -q TOPSECRET <<<"$c"'
-    st "compose: hardened"                  'CFG[TLS_MODE]=files; c=$(render_compose); [[ $(grep -c "no-new-privileges" <<<"$c") -eq 4 && $(grep -c "cap_drop" <<<"$c") -eq 4 && $(grep -c "^    user: " <<<"$c") -eq 4 && $(grep -c "read_only: true" <<<"$c") -eq 3 ]]'
+    st "compose: hardened"                  'CFG[TLS_MODE]=files; c=$(render_compose); [[ $(grep -c "no-new-privileges" <<<"$c") -eq 5 && $(grep -c "cap_drop" <<<"$c") -eq 5 && $(grep -c "^    user: " <<<"$c") -eq 5 && $(grep -c "read_only: true" <<<"$c") -eq 4 ]]'
     st "compose: sign-up stays closed"      'c=$(render_compose); grep -qF "ALLOW_SIGNUP: \"false\"" <<<"$c" && grep -qF "ENABLE_SIGNUP: \"0\"" <<<"$c"'
     st "compose: mail in both dialects"     'CFG[SMTP_HOST]=m.lan; CFG[SMTP_FROM]=a@b.lan; CFG[SMTP_SECURITY]=ssl; c=$(render_compose); grep -qF "SMTP_AUTH_STRATEGY: \"SSL\"" <<<"$c" && grep -qF "EMAIL_USE_SSL: \"1\"" <<<"$c" && grep -qF "EMAIL_USE_TLS: \"0\"" <<<"$c" && ! grep -q "SMTP_USER\|EMAIL_HOST_USER" <<<"$c"'
     st "compose: IPv4-only host"            '! grep -q nginx.template <<<"$(render_compose)" && IPV6_PROC=/nonexistent && grep -qF "mealie-tandoor/tandoor-nginx.template:/opt/recipes/http.d/Recipes.conf.template:ro" <<<"$(render_compose)"'
     st "compose: extra options file"        "MT_CONF_DIR=$t; echo A=1 >$t/mealie.env; c=\$(render_compose); grep -qF '$t/mealie.env' <<<\"\$c\" && ! grep -qF tandoor.env <<<\"\$c\""
-    st "proxy: your certificate"            'CFG[TLS_MODE]=files; c=$(render_caddyfile); [[ $(grep -c "tls /tls/cert.pem /tls/key.pem" <<<"$c") -eq 2 ]] && grep -q http_redirect <<<"$c"'
+    st "proxy: your certificate"            'CFG[TLS_MODE]=files; c=$(render_caddyfile); [[ $(grep -c "tls /tls/cert.pem /tls/key.pem" <<<"$c") -eq 3 ]] && grep -q http_redirect <<<"$c"'
     st "proxy: internal CA names"           'CFG[TLS_MODE]=internal; CFG[MEALIE_URL]=https://mealie.lan; grep -q "^https://mealie.lan:9001, " <<<"$(render_caddyfile)"'
     st "database of another version stops"  "CFG[DATA_DIR]=$t/dd; mkdir -p $t/dd/tandoor/db; echo 16 >$t/dd/tandoor/db/PG_VERSION; MT_STATE_DIR=$t/ns; ! ( db_check ) && CFG[POSTGRES_IMAGE]=postgres:16 && ( db_check )"
     st "Mealie database switch asks first"  "CFG[DATA_DIR]=$t/de; mkdir -p $t/de/mealie/files $t/st; echo sqlite >$t/st/mealie_db; MT_STATE_DIR=$t/st; ASSUME_YES=1; ( db_check ) && CFG[MEALIE_DB]=postgres && ! ( db_check )"
@@ -2734,8 +3966,15 @@ self_test() {
         st "certificate must match key"     "cd $t; openssl req -x509 -newkey rsa:2048 -nodes -keyout a.key -out a.crt -days 30 -subj /CN=x -addext subjectAltName=DNS:*.example.com && openssl genrsa -out b.key 2048; CFG[TLS_CERT_FILE]=$t/a.crt; CFG[TLS_KEY_FILE]=$t/a.key; check_cert_pair && CFG[TLS_KEY_FILE]=$t/b.key && ! check_cert_pair"
     fi
     st "disk: 10% rule"                     '[[ -n "$(DISK_WARN_PCT=100 disk_low_list)" && -z "$(DISK_WARN_PCT=-1 disk_low_list)" ]]'
-    st "cron: backup time and disk check"   "CRON_FILE=$t/cron; CFG[BACKUP_SCHEDULE]=03:07; write_file() { cat >\"\$1\"; }; cron_apply; grep -q '^7 3 \* \* \* root .* --backup' $t/cron && grep -q -- --disk-notice $t/cron && CFG[BACKUP_SCHEDULE]=off && CFG[TANDOOR_ENABLED]=no && cron_apply && [[ ! -e $t/cron ]]"
+    st "cron: backup time and disk check"   "CRON_FILE=$t/cron; CFG[BACKUP_SCHEDULE]=03:07; write_file() { cat >\"\$1\"; }; cron_apply; grep -q '^7 3 \* \* \* root .* --backup' $t/cron && grep -q -- --disk-notice $t/cron && CFG[BACKUP_SCHEDULE]=off && CFG[TANDOOR_ENABLED]=no && CFG[IMPORTER_ENABLED]=no && cron_apply && [[ ! -e $t/cron ]]"
     st "dashboard entries"                  'grep -qx "PORT=.9000." <<<"$(render_dd_conf mealie)" && grep -qx "SERVICE=.tandoor." <<<"$(render_dd_conf tandoor)"'
+    st "compose: importer"                  'c=$(render_compose); grep -qF "0.0.0.0:9927:8000" <<<"$c" && grep -qF "MT_MEALIE_API: \"http://mealie:9000\"" <<<"$c" && CFG[IMPORTER_ENABLED]=no && ! grep -qi importer <<<"$(render_compose)"'
+    st "compose: importer change restarts it" 'a=$(render_compose | grep MT_APP_SUM); emit_importer() { echo other; }; b=$(render_compose | grep MT_APP_SUM); [[ -n "$a" && "$a" != "$b" ]]'
+    if command -v python3 >/dev/null 2>&1; then
+        emit_importer >"$t/importer.py"
+        st "importer: reads a caption"      "cd $t && python3 -c 'import importer as m; r=m.parse_caption(\"Quick soup\\n\\nBase:\\n- 1 onion\\n- 2 cups stock\\n\\nMethod:\\n1. Fry the onion.\\n2. Simmer at 90°C.\"); assert r[\"name\"]==\"Quick soup\" and r[\"ingredients\"]==[\"Base:\",\"1 onion\",\"2 cups stock\"] and r[\"steps\"][1]==\"Simmer at 90°C.\"'"
+        st "importer: only Instagram hosts" "cd $t && python3 -c 'import importer as m; assert m.host_ok(\"https://www.instagram.com/reel/x\",\"instagram.com\") and not m.host_ok(\"https://instagram.com.evil.com/\",\"instagram.com\") and not m.host_ok(\"https://192.168.0.1/\",\"instagram.com\") and not m.LINK.search(\"http://127.0.0.1/reel/abcdef\")'"
+    fi
     st "pipes survive a match on line one"  'set -o pipefail; for _ in 1 2 3 4 5; do seq 200000 | has -x 1 || exit 1; done'
     rm -rf "$t"
     printf '\n  %s passed, %s failed\n' "$pass" "$fail"
@@ -2759,21 +3998,23 @@ Actions (default: interactive menu)
   --start | --stop | --restart
   --status                Settings, container state, addresses
   --addresses             Every address that works, and any name Tandoor refused
-  --logs WHAT [N]         Last N log lines of mealie, tandoor, mealie-db, tandoor-db or proxy (default 100)
+  --logs WHAT [N]         Last N log lines of mealie, tandoor, importer, mealie-db, tandoor-db or proxy (default 100)
+  --import [LINK|-]       Import a recipe from an Instagram link, or a caption on stdin (-). In a terminal you can
+                          correct it before it is saved; otherwise it is only saved when it is complete
   --check-updates         Compare with the newest releases
   --update [APP [VER]]    Update both apps or one, optionally to a given version. Makes a safety copy first and
                           rolls back by itself when the new version does not come up
   --db-upgrade IMAGE      Convert the databases to a newer PostgreSQL, e.g. postgres:18; goes back if that fails
   --show-config           Print all settings
   --set KEY VALUE         Change one setting (see --show-config), then --apply
-  --extra APP             Edit extra app options such as single sign-on or AI (<conf>/APP.env), then --apply
+  --extra APP             Edit extra app options such as single sign-on (<conf>/APP.env), then --apply
   --password              New password for ADMIN_USER in both apps (prompt, or one line on stdin)
   --smtp-password         Store the mail server password (prompt, or one line on stdin), then --apply
   --backup [--portable]   Back up data, settings and secrets. Portable: passphrase-encrypted, restores on any host
   --restore FILE          Restore a backup (keyword RESTORE); works on a host with nothing installed
   --cert-refresh          Pick up a renewed certificate (runs nightly with TLS_MODE=files)
   --disk                  Disk use       --cleanup   Disk use, then cleanup choices
-  --disk-notice           Show or clear the low disk space warning inside Tandoor (runs hourly)
+  --disk-notice           Show or clear the low disk space warning in Tandoor and the importer (runs hourly)
   --prune-images          Remove superseded images this installer brought in
   --dashboard             Write the docker-dashboard entries
   --rekey                 Re-encrypt the vault with the configured SECRETS_BACKEND
@@ -2783,6 +4024,7 @@ Actions (default: interactive menu)
 
 Options
   --dry-run               Show what would change; change nothing
+  --to APP                With --import: mealie, tandoor or both (default: every app that is on)
   --yes                   Accept defaults for all prompts
   --passphrase-file FILE  Portable backup passphrase (first line); or set MT_BACKUP_PASSPHRASE
   --confirm KEYWORD       Pre-answer a typed confirmation (UNINSTALL, RESTORE)
@@ -2822,6 +4064,8 @@ main() {
                                  if [[ -n "${2:-}" && "$2" != --* ]]; then arg2=${2#v}; shift; fi
                              fi ;;
             --db-upgrade)    action=db-upgrade; need "$1" "${2:-}"; arg1=$2; shift ;;
+            --import)        action=import; if [[ -n "${2:-}" && ( "$2" == - || "$2" != -* ) ]]; then arg1=$2; shift; fi ;;
+            --to)            need "$1" "${2:-}"; in_list "$2" mealie tandoor both || die "--to needs mealie, tandoor or both"; IMPORT_TO=$2; shift ;;
             --extra)         action=extra; need "$1" "${2:-}"; valid_app "$2" || die "Unknown app '$2' (mealie or tandoor)"; arg1=$2; shift ;;
             --set)           action="set"; (( $# >= 3 )) || die "--set needs KEY VALUE"; set_k=$2; set_v=$3; shift 2 ;;
             --restore)       action=restore; need "$1" "${2:-}"; arg1=$2; shift ;;
@@ -2870,6 +4114,7 @@ main() {
         check-updates) check_updates ;;
         update)        require_installed; if [[ -n "$arg1" ]]; then update_app "$arg1" "$arg2"; else update_all; fi ;;
         db-upgrade)    db_upgrade "$arg1" ;;
+        import)        import_recipe "$arg1" ;;
         extra)         edit_extra "$arg1" ;;
         set)           set_conf_value "$set_k" "$set_v"; save_config; log_info "Run --apply to put it into effect." ;;
         password)      set_admin_password ;;
