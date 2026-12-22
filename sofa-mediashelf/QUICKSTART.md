@@ -21,10 +21,11 @@ Later:
 |---|---|
 | Open the menu | `sudo sofa-mediashelf` |
 | See addresses and state | `sudo sofa-mediashelf --status` |
+| See or change addresses | `sudo sofa-mediashelf`, then **A** |
 | Update both, with automatic rollback | `sudo sofa-mediashelf --update` |
 | Back up | `sudo sofa-mediashelf --backup` |
 | Back up every night | `sudo sofa-mediashelf --set BACKUP_SCHEDULE 03:07`, then `--apply` |
 | Use your wildcard certificate | Menu 2 > 3, mode `files` |
 | Remove one app, keep its data | `sudo sofa-mediashelf --set SOFA_ENABLED no`, then `--apply` |
 
-Sofa sign-in fails? Open it at exactly the address `--status` shows, or change `SOFA_URL`.
+"Registration failed" or "Login failed" in Sofa? Open menu **A** (Addresses): it shows which addresses work and which one Sofa refused, and lets you accept it.
