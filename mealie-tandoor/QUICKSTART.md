@@ -12,9 +12,9 @@
 2. Answer the questions. Enter accepts the suggestion.
 3. Note the admin password shown on screen. It works in both apps, user `admin`.
 4. Open **Mealie** at `http://<host>:9925` and **Tandoor** at `http://<host>:9926`. Tandoor asks a few setup questions on first sign-in.
-5. To import from Instagram, open the **importer** at `http://<host>:9927`, sign in with the same account, and paste a link or caption.
+5. To import from Instagram, open the **importer** at `http://<host>:9927`, sign in with the same account, and paste one or more links, or a caption.
 
-Upgrading from 1.0.0: `sudo ./mealie-tandoor-installer.sh --apply`
+Upgrading from an earlier version: `sudo ./mealie-tandoor-installer.sh --apply`
 
 Later:
 
@@ -24,7 +24,8 @@ Later:
 | See addresses and state | `sudo mealie-tandoor --status` |
 | Set a new admin password in both apps | `sudo mealie-tandoor --password` |
 | Update both, with automatic rollback | `sudo mealie-tandoor --update` |
-| Import an Instagram recipe in the terminal | `sudo mealie-tandoor --import LINK` |
+| Import Instagram recipes in the terminal | `sudo mealie-tandoor --import LINK [LINK...]` |
+| Import a file with links | `sudo mealie-tandoor --import - < links.txt` |
 | Back up | `sudo mealie-tandoor --backup` |
 | Back up every night | `sudo mealie-tandoor --set BACKUP_SCHEDULE 03:07`, then `--apply` |
 | Use your wildcard certificate | Menu 2 > 3, mode `files` |
