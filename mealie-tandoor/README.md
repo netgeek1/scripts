@@ -1,7 +1,7 @@
 # Mealie + Tandoor installer
 
 **Author:** netgeek1 & Claude (Anthropic)
-**Version:** 1.1.0
+**Version:** 1.2.0
 **License:** MIT (this script)
 
 One self-contained menu script that installs and manages two self-hosted recipe managers on any Docker host (Ubuntu or Debian, amd64 or arm64). Install either one or both. It includes a page that imports recipes from Instagram into them.
@@ -29,7 +29,7 @@ sudo ./mealie-tandoor-installer.sh                     # menu, then 1
 sudo ./mealie-tandoor-installer.sh --install --yes     # unattended, all defaults
 ```
 
-**Upgrading from 1.0.0:** run the new script with `--apply`. It adds the importer and leaves your apps and data as they are.
+**Upgrading:** run the new script with `--apply`. It adds or updates the importer and leaves your apps and data as they are.
 
 Default ports are 9925 (Mealie), 9926 (Tandoor) and 9927 (recipe importer). If one is taken, the wizard says by what and suggests the next free one. Afterwards the script is available as `sudo mealie-tandoor`.
 
@@ -94,7 +94,19 @@ Instagram shows a recipe only as a caption, not as recipe data, so Mealie and Ta
 3. Check the result. Correct anything beside the original caption, and add a photo if there is none.
 4. Choose Mealie, Tandoor or both, and save.
 
-- **In a terminal:** menu I, or `sudo mealie-tandoor --import LINK`. It opens the recipe in your text editor before saving. `--import -` reads a caption from stdin, and `--to mealie` saves to one app only.
+**Several links at once:** paste up to 100, one per line or with spaces between, choose where to save, and press **Start**. The importer handles them one at a time, with a 3-second pause in between:
+
+- Complete recipes (name, ingredients and steps) are saved without asking.
+- It stops for a recipe that needs fixing. Correct and save it, or skip it, and the next link follows.
+- Recipes you already have from the same link are skipped. If only one app has it, it is saved to the other.
+- Links that fail are skipped and listed at the end, where you can try again or paste the caption.
+- Keep the page open until it is finished. If it is interrupted, paste the same list again: saved ones are skipped.
+- You can also paste a caption below any link in the list.
+- Hashtags are not added as tags in a list.
+
+More about the importer:
+
+- **In a terminal:** menu I, or `sudo mealie-tandoor --import LINK [LINK...]`. One link opens in your text editor before saving; several work as described above. `--import - < links.txt` reads links or a caption from stdin, and `--to mealie` saves to one app only. Without a terminal, recipes that need fixing are listed as not saved.
 - **When the link does not work:** Instagram sometimes answers only signed-in visitors. The importer then tries again through Mealie, if you are signed in there. If that fails too, copy the caption from the post and paste it below the link.
 - **Messy captions:** what cannot be sorted is shown under "Not used", so you can move the lines yourself. Nothing is saved without ingredients and steps.
 - **Headings:** a line that ends with a colon, such as `Crust:`, becomes a section heading in both apps.
@@ -139,7 +151,7 @@ Downloads stop below 4 GB. Menu K, or `--cleanup`, shows what uses the space and
 
 ## Commands
 
-`--install` `--apply` `--refresh` `--start` `--stop` `--restart` `--status` `--addresses` `--logs WHAT [N]` `--import [LINK|-]` `--check-updates` `--update [APP [VER]]` `--db-upgrade IMAGE` `--show-config` `--set KEY VALUE` `--extra APP` `--password` `--smtp-password` `--backup` `--restore FILE` `--cert-refresh` `--disk` `--disk-notice` `--cleanup` `--prune-images` `--dashboard` `--rekey` `--uninstall [--purge]` `--self-test`
+`--install` `--apply` `--refresh` `--start` `--stop` `--restart` `--status` `--addresses` `--logs WHAT [N]` `--import [LINK...|-]` `--check-updates` `--update [APP [VER]]` `--db-upgrade IMAGE` `--show-config` `--set KEY VALUE` `--extra APP` `--password` `--smtp-password` `--backup` `--restore FILE` `--cert-refresh` `--disk` `--disk-notice` `--cleanup` `--prune-images` `--dashboard` `--rekey` `--uninstall [--purge]` `--self-test`
 
 Options: `--dry-run` `--yes` `--to APP` `--portable` `--passphrase-file` `--confirm KEYWORD`. Full text: `--help`.
 
