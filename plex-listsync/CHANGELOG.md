@@ -7,6 +7,17 @@ All notable changes, newest first. Two components are versioned separately:
 
 Versions follow `MAJOR.MINOR.PATCH`.
 
+## installer v1.32.1 / app v1.32.1 — 2026-12-21 — the hover card's links can be clicked
+
+### App 1.32.1
+- **Fixed:** the hover card closed as soon as the pointer left the title, so its TMDb, IMDb and Trakt links couldn't
+  be reached. The card was still set to let the pointer pass through it (from when it only showed details), so it
+  never noticed the pointer arriving. It now stays open while the pointer is on it and closes when it leaves.
+  Checked in a headless browser with real pointer moves from the title to a link.
+
+### Installer 1.32.1
+- Carries app 1.32.1.
+
 ## installer v1.32.0 / app v1.32.0 — 2026-12-21 — Move / Copy between your own lists; TMDb, IMDb and Trakt links
 
 ### App 1.32.0
