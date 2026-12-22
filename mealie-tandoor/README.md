@@ -1,7 +1,7 @@
 # Mealie + Tandoor installer
 
 **Author:** netgeek1 & Claude (Anthropic)
-**Version:** 1.3.0
+**Version:** 1.4.1
 **License:** MIT (this script)
 
 One self-contained menu script that installs and manages two self-hosted recipe managers on any Docker host (Ubuntu or Debian, amd64 or arm64). Install either one or both. It includes a page that imports recipes from Instagram into them.
@@ -94,24 +94,24 @@ Instagram shows a recipe only as a caption, not as recipe data, so Mealie and Ta
 3. Check the result. Correct anything beside the original caption, and add a photo if there is none.
 4. Choose Mealie, Tandoor or both, and save.
 
-**Several links at once:** paste up to 100, one per line or with spaces between, choose where to save, and press **Start**. The importer handles them one at a time, with a 3-second pause in between:
+**Several links at once:** paste up to 100, one per line or with spaces between, choose where to save, and press **Start**. They come up one at a time, and nothing is saved until you have checked it:
 
-- Complete recipes (name, ingredients and steps) are saved without asking.
-- It stops for a recipe that needs fixing. Correct and save it, or skip it, and the next link follows.
+- Each recipe opens beside its original caption. Correct it if needed, then choose **Save recipe** or **Skip this one**, and the next one follows. **Stop** ends the list; **Continue** picks it up again.
+- The importer leaves at least 3 seconds between two requests to Instagram.
 - Recipes you already have from the same link are skipped, or replaced if you choose **Replace** before starting. If only one app has it, it is saved to the other.
 - Links that fail are skipped and listed at the end, where you can try again or paste the caption.
 - Keep the page open until it is finished. If it is interrupted, paste the same list again: saved ones are skipped.
 - You can also paste a caption below any link in the list.
-- Hashtags are not added as tags in a list.
 
 More about the importer:
 
-- **In a terminal:** menu I, or `sudo mealie-tandoor --import LINK [LINK...]`. One link opens in your text editor before saving; several work as described above. `--import - < links.txt` reads links or a caption from stdin, and `--to mealie` saves to one app only. Without a terminal, recipes that need fixing are listed as not saved.
+- **In a terminal:** menu I, or `sudo mealie-tandoor --import LINK [LINK...]`. One link opens in your text editor before saving. With several, each recipe is printed and you choose save, edit, skip or stop. `--import - < links.txt` reads links or a caption from a file, and `--to mealie` saves to one app only. `--yes` saves complete recipes without review; without a terminal it is required, and recipes that need fixing are then listed as not saved.
 - **When the link does not work:** Instagram sometimes answers only signed-in visitors. The importer then tries again through Mealie, if you are signed in there. If that fails too, copy the caption from the post and paste it below the link.
 - **Recipes that came over wrong before:** import the same links again and choose **Replace** (in a terminal: `--replace`). It overwrites the name, description, ingredients, steps, servings, times and nutrition, and the photo if there is a new one, including changes you made to them. Your tags, rating and favourites stay. Nothing is overwritten until the new version is complete.
 - **Description:** it keeps a short piece of the opening text and the credits. Episode titles, ratings, verdicts and "follow me" lines are left out; the page lists them under "Not used".
 - **Messy captions:** what cannot be sorted is shown under "Not used", so you can move the lines yourself. Nothing is saved without ingredients and steps.
-- **Series names:** when a caption only names a series, such as "Hype or Hoax, Episode 296", the importer stops and asks for the dish name, also in a list of links.
+- **No dish name:** some captions only open with facts, such as "330 calories. 50g protein.", and show the name in the video. The name is then left empty for you to fill in.
+- **Series names:** when a caption only names a series, such as "Hype or Hoax, Episode 296", the importer asks for the dish name.
 - **Amounts:** "Chicken broth — 960ml / 4 cups" is saved as "960ml Chicken broth (4 cups)", because both apps only recognise an amount in front.
 - **Headings:** a line that ends with a colon, such as `Crust:`, becomes a section heading in both apps.
 - **From an Android phone:** with HTTPS your browser trusts, install the page as an app and use Share > Importer in Instagram.
