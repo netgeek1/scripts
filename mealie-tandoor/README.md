@@ -1,7 +1,7 @@
 # Mealie + Tandoor installer
 
 **Author:** netgeek1 & Claude (Anthropic)
-**Version:** 1.2.0
+**Version:** 1.2.1
 **License:** MIT (this script)
 
 One self-contained menu script that installs and manages two self-hosted recipe managers on any Docker host (Ubuntu or Debian, amd64 or arm64). Install either one or both. It includes a page that imports recipes from Instagram into them.
@@ -109,6 +109,8 @@ More about the importer:
 - **In a terminal:** menu I, or `sudo mealie-tandoor --import LINK [LINK...]`. One link opens in your text editor before saving; several work as described above. `--import - < links.txt` reads links or a caption from stdin, and `--to mealie` saves to one app only. Without a terminal, recipes that need fixing are listed as not saved.
 - **When the link does not work:** Instagram sometimes answers only signed-in visitors. The importer then tries again through Mealie, if you are signed in there. If that fails too, copy the caption from the post and paste it below the link.
 - **Messy captions:** what cannot be sorted is shown under "Not used", so you can move the lines yourself. Nothing is saved without ingredients and steps.
+- **Series names:** when a caption only names a series, such as "Hype or Hoax, Episode 296", the importer stops and asks for the dish name, also in a list of links.
+- **Amounts:** "Chicken broth — 960ml / 4 cups" is saved as "960ml Chicken broth (4 cups)", because both apps only recognise an amount in front.
 - **Headings:** a line that ends with a colon, such as `Crust:`, becomes a section heading in both apps.
 - **From an Android phone:** with HTTPS your browser trusts, install the page as an app and use Share > Importer in Instagram.
 - **Other sites:** a pasted caption or recipe text from anywhere works. Links only work for Instagram.
