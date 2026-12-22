@@ -3,6 +3,19 @@
 All notable changes to mealie-tandoor-installer are documented here.
 Author: netgeek1 & Claude (Anthropic). Format follows Keep a Changelog; versions follow Semantic Versioning.
 
+## [1.1.0] - 2026-12-22
+
+### Added
+- Recipe importer: a page (port 9927) that turns an Instagram link or a pasted caption into a recipe in Mealie, Tandoor or both, without AI. It shows the result beside the original caption for correction before saving, and keeps section headings, nutrition, photo, hashtags (if wanted) and the source link.
+- `--import [LINK|-]`, `--to APP` and menu I do the same in a terminal, with your text editor.
+- People sign in to the importer with their own Mealie or Tandoor account; no passwords are stored.
+- The low disk space warning is also shown on the importer page.
+- HTTPS, docker-dashboard entry, port conflict check, logs and status for the importer.
+- Settings `IMPORTER_ENABLED`, `IMPORTER_PORT`, `IMPORTER_URL`, `IMPORTER_IMAGE`, `IMPORTER_CONTAINER`, `IMPORTER_MEM_LIMIT`, `IMPORTER_SUBDOMAIN`.
+
+### Fixed
+- The documentation and menu said AI options for Mealie go in `mealie.env`; they are set in Mealie's group settings.
+
 ## [1.0.0] - 2026-12-22
 
 First release.
