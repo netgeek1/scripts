@@ -7,6 +7,27 @@ All notable changes, newest first. Two components are versioned separately:
 
 Versions follow `MAJOR.MINOR.PATCH`.
 
+## installer v1.32.0 / app v1.32.0 — 2026-12-21 — Move / Copy between your own lists; TMDb, IMDb and Trakt links
+
+### App 1.32.0
+- **Move to... / Copy to...** (Full lists, on a title set or a Plex List for later): send the ticked titles to
+  another title set, any person's Plex List for later, or any person's watchlist. Move adds to the target first and
+  takes a title off this list only once it's there (added, or already there), so a title Plex can't find stays put.
+  Copy leaves the titles here too. One journal entry covers both halves ("Moved from title set 'A' to Plex List 'B'"),
+  and Undo puts titles back on the first list and takes them off the second. Titles moved to a watchlist show
+  "from <list>" under Added by.
+- Title set changes are now recorded in the journal when they come from Move or Copy, with Undo.
+- **Click a title to open its TMDb page** (new tab), wherever its TMDb id is known: Full lists, Watchlists, Plex
+  Lists for later, title sets, search results (Add titles, Fix match), removed titles, To remove on the service, Plan
+  and the change journal.
+- **The hover card has TMDb, IMDb and Trakt links**, and stays open while the pointer is on it. IMDb ids come from
+  TMDb's external ids (the card's TMDb details are read again once, then kept for a week as before).
+- "Add to a Plex List" and Move/Copy to a Plex List share one code path (same matching and journal).
+- 9 new tests (253 in all); Move/Copy, title clicks and card links checked in a headless browser.
+
+### Installer 1.32.0
+- Carries app 1.32.0.
+
 ## installer v1.31.1 / app v1.31.1 — 2026-12-21 — YouTube counts again in "is it on the service"
 
 ### App 1.31.1
