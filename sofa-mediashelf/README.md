@@ -1,7 +1,7 @@
 # Sofa + MediaShelf installer
 
 **Author:** netgeek1 & Claude (Anthropic)
-**Version:** 1.0.0
+**Version:** 1.1.0
 **License:** MIT (this script)
 
 One self-contained menu script that installs and manages two self-hosted media apps on any Docker host (Ubuntu or Debian, amd64 or arm64). Install either one or both.
@@ -51,7 +51,29 @@ If port 3000 or 8000 is taken, the wizard says by what and suggests the next fre
 
 ## Addresses and HTTPS
 
-Sofa only accepts sign-ins at the exact address it is configured with, so set `SOFA_URL` to what you type in the browser.
+Sofa only accepts sign-ins at addresses it knows. At any other it shows just "Registration failed" or "Login failed". The script therefore registers these by itself:
+
+- this host's IP addresses and short name, with Sofa's port. They are read again at every apply, so run `--apply` after the IP changes.
+- the name in `SOFA_URL`, if you set one, such as `https://sofa.example.com`
+
+`http://192.0.2.5` without a port becomes `http://192.0.2.5:3000` when that is this host's IP, and it follows later port changes.
+
+**Menu A (Addresses)**, also under Settings > D, shows every address that works and any that Sofa refused. There you can:
+
+1. use the host's IP and port for both apps
+2. set a name for Sofa or MediaShelf
+3. turn the extra IP and port sign-in on or off (`SOFA_LAN_ACCESS`)
+4. choose which IP to use on a host with several (`HOST_IP`)
+5. change ports
+6. accept an address Sofa refused
+
+`--addresses` prints the same list, and `--status` includes it.
+
+Notes:
+
+- With an `https://` name from your own reverse proxy and IP sign-in both on, Sofa's cookies are not marked HTTPS-only, because plain HTTP could not use them. Set `SOFA_LAN_ACCESS` to `no` if you only use the name.
+- Switching that setting, or the main address, can sign you out once.
+- With single sign-on, Sofa accepts only its main address.
 
 | `TLS_MODE` | Use it when |
 |---|---|
@@ -102,7 +124,7 @@ The warning is not shown inside Sofa or MediaShelf, because their web pages belo
 
 ## Commands
 
-`--install` `--apply` `--refresh` `--start` `--stop` `--restart` `--status` `--logs APP [N]` `--check-updates` `--update [APP [VER]]` `--show-config` `--set KEY VALUE` `--tmdb-token` `--password` `--oidc-secret` `--backup` `--restore FILE` `--cert-refresh` `--disk` `--cleanup` `--prune-images` `--dashboard` `--rekey` `--uninstall [--purge]` `--self-test`
+`--install` `--apply` `--refresh` `--start` `--stop` `--restart` `--status` `--addresses` `--logs APP [N]` `--check-updates` `--update [APP [VER]]` `--show-config` `--set KEY VALUE` `--tmdb-token` `--password` `--oidc-secret` `--backup` `--restore FILE` `--cert-refresh` `--disk` `--cleanup` `--prune-images` `--dashboard` `--rekey` `--uninstall [--purge]` `--self-test`
 
 Options: `--dry-run` `--yes` `--portable` `--tmdb-token-file` `--passphrase-file` `--confirm KEYWORD`. Full text: `--help`.
 
