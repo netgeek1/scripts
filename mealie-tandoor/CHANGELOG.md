@@ -3,6 +3,23 @@
 All notable changes to mealie-tandoor-installer are documented here.
 Author: netgeek1 & Claude (Anthropic). Format follows Keep a Changelog; versions follow Semantic Versioning.
 
+## [1.3.0] - 2026-12-22
+
+### Added
+- Importer: Replace. Recipes you already have from the same link can be overwritten with what is read now, one at a time or for a whole list, on the page and with `--import --replace`. Tags, ratings and favourites stay.
+- Importer: fiber as a nutrition value.
+
+### Changed
+- Importer: the description keeps a short opening text and the credits. Episode titles, ratings, verdicts and "follow me" lines are left out and listed under "Not used".
+- Importer: for a recipe you already have, the page asks for "Replace it" or "Save another copy" instead of saving a copy.
+
+### Fixed
+- Importer: macros under a heading such as "Macros & Fibre (Per Serving - 1 of 5)", and values written as "~30g", were saved as steps.
+- Importer: verdict and credit paragraphs after the method were saved as steps.
+- Importer: the heading "Full Recipe (Makes 5 Servings)" ended up in the description.
+- Importer: a line break inside a numbered step no longer makes a new step.
+- Importer: Tandoor copied a long description into the first step.
+
 ## [1.2.1] - 2026-12-22
 
 ### Fixed
