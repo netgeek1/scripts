@@ -497,6 +497,7 @@ actually want to watch.
 | **Plex Lists for later** | Each one is a full list too, named "… (for later, person)", read from Plex as it is now. **Move back to watchlist** and **Take off the list** (not back on the watchlist) for the ticked titles; both recorded and undoable. If a list uses it as its source, that list's full list has these tools instead |
 | **Add titles...** / **Remove from the list** | Only for a list whose source is a title set: opens the title set's editor (search TMDb and add), or takes the ticked titles out of the set. The full list changes at once |
 | **Add to a title set...** | Copies the ticked titles into a title set (pick one or name a new one). Also on **Watchlists** and in **Plex Lists for later** |
+| **Move to... / Copy to...** | On a title set or a Plex List for later (your own lists, not synced from a service). Sends the ticked titles to another title set, any person's Plex List for later, or any person's watchlist. **Move** takes them off this list, but only once each is on the other one (added, or already there); a title Plex can't find stays here. **Copy** leaves them here too. Both halves are one entry in the change journal, and **Undo** puts titles back where they were and takes them off the other list. Moving into a title set changes it now; its collections and Plex Lists follow on the next run |
 | **Matching** | The titles you matched by hand (each with **Back to automatic**), and the titles the service lists that matched nothing on TMDb, each with **Fix** |
 
 **Plex Lists page: Plex Lists for later.** Below the synced lists: every person's lists for later, with the number of
@@ -533,8 +534,14 @@ Checking where each title streams takes about a minute the first time for a 400-
 for a day.
 
 **Hover a title** (here and on Watchlists) for a card with the poster, year, type, TMDb rating, genres, runtime or
-number of seasons, the summary, and where it streams, with your services first. Details come from TMDb and are kept
-for a week. The poster loads straight from TMDb's image server (`image.tmdb.org`) into your browser.
+number of seasons, the summary, and where it streams, with your services first, and links to the title on **TMDb**,
+**IMDb** (when TMDb knows its IMDb id) and **Trakt**. The card stays open while the pointer is on it, so the links can
+be clicked. Details come from TMDb and are kept for a week. The poster loads straight from TMDb's image server
+(`image.tmdb.org`) into your browser.
+
+**Click a title** to open its TMDb page in a new tab. This works wherever a title's TMDb id is known: Full lists,
+Watchlists, Plex Lists for later, title sets, the Add titles and Fix match search results, Plex Lists' removed titles,
+"To remove on the service", Plan (Plan & changes) and the change journal.
 
 ### 5.7 Watchlists
 
