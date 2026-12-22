@@ -3,6 +3,16 @@
 All notable changes to mealie-tandoor-installer are documented here.
 Author: netgeek1 & Claude (Anthropic). Format follows Keep a Changelog; versions follow Semantic Versioning.
 
+## [1.2.1] - 2026-12-22
+
+### Fixed
+- Importer: a rating such as "Worth the Hype (9.31/10)" was saved as an ingredient. It now goes in the description.
+- Importer: a long ingredient, such as "Seasonings — salt and black pepper, to taste (plus optional ...)", was saved as the first step.
+- Importer: a series title was used as the recipe name. The dish name is now looked for on the lines after it; if there is none, the importer asks you instead of saving.
+
+### Changed
+- Importer: ingredients with the amount at the end are turned around, so Mealie and Tandoor recognise the amount.
+
 ## [1.2.0] - 2026-12-22
 
 ### Added
