@@ -24,7 +24,7 @@
 set -Eeuo pipefail
 umask 022
 
-readonly SCRIPT_VERSION="1.2.1"
+readonly SCRIPT_VERSION="1.3.0"
 readonly SCRIPT_NAME="mealie-tandoor-installer"
 SCRIPT_PATH="$(readlink -f "${BASH_SOURCE[0]}")"
 readonly SCRIPT_PATH
@@ -158,6 +158,7 @@ CONFIRM_KEYWORD=""
 BACKUP_FORMAT_OPT=""        # --portable / --host-bound override BACKUP_FORMAT
 PASSPHRASE_FILE_OPT=""      # --passphrase-file
 IMPORT_TO=""                # --to
+IMPORT_REPLACE=0            # --replace
 WORK_TMP=""
 STOPPED_FOR_BACKUP=""
 LOG_FILE=""
@@ -2507,11 +2508,12 @@ import_login() {
 }
 
 # import_one FILE TARGETS MODE  -- MODE: single (you check it), new (several links: saves complete ones by itself and
-# skips apps that have it), again (another copy). -> 0 saved, 1 failed, 2 you have it already, 3 not saved by choice, 4 sign-in expired
+# skips apps that have it), replace (the same, but overwrites the recipe in apps that have it). -> 0 saved, 1 failed, 2 you have it already, 3 not saved by choice, 4 sign-in expired
 import_one() {
-    local t=$1 to=$2 mode=$3 rc=0 gaps="" line name doc="$WORK_TMP/recipe.txt" err="$WORK_TMP/messages" act=read
+    local t=$1 to=$2 mode=$3 rc=0 gaps="" save=save line name doc="$WORK_TMP/recipe.txt" err="$WORK_TMP/messages" act=read
     IMPORT_NOTE=""
     [[ "$mode" == new ]] && act=readnew
+    [[ "$mode" == replace ]] && { act=readall; save=replace; }
     importer_run "$act" "$to" <"$t" >"$doc" 2>"$err" || rc=$?
     case $rc in
         0) ;;
@@ -2522,7 +2524,11 @@ import_one() {
     esac
     if [[ "$mode" == single && -s "$err" ]]; then
         log_warn "$(cat "$err")"
-        is_tty || (( ASSUME_YES )) || { IMPORT_NOTE="Add --yes to save another copy."; return 1; }
+        if (( IMPORT_REPLACE )); then save=replace
+        elif is_tty && (( ! ASSUME_YES )); then
+            line=""; while ! in_list "${line:-_}" replace copy; do read -rp "  Replace it (including any changes made to it), or save another copy? (replace|copy): " line || return 3; done
+            [[ "$line" == copy ]] || save=replace
+        else (( ASSUME_YES )) || { IMPORT_NOTE="Add --replace to overwrite it, or --yes to save another copy."; return 1; }; fi
     fi
     line=$(sed -n 's/^# save to: //p' "$doc"); [[ -z "$line" ]] || to=$line
     line=$(sed -n 's/^# lines not used: //p' "$doc")
@@ -2535,10 +2541,10 @@ import_one() {
     fi
     while :; do
         name=$(sed -n 's/^Name: *//p' "$doc" | head -n1)
-        if is_tty && [[ "$mode" == single || -n "$gaps" ]]; then confirm "Save '$name' to ${to% }?" y || { IMPORT_NOTE="skipped by you"; return 3; }; fi
+        if is_tty && [[ "$mode" == single || -n "$gaps" ]]; then confirm "$([[ $save == replace ]] && echo Replace || echo Save) '$name' in ${to% }?" y || { IMPORT_NOTE="skipped by you"; return 3; }; fi
         (( DRY_RUN )) && { log_info "[dry-run] would save '$name'"; return 0; }
-        rc=0; importer_run save "$to" <"$doc" >"$WORK_TMP/saved" 2>"$err" || rc=$?
-        while IFS= read -r line; do log_ok "Saved in $line"; done <"$WORK_TMP/saved"
+        rc=0; importer_run "$save" "$to" <"$doc" >"$WORK_TMP/saved" 2>"$err" || rc=$?
+        while IFS= read -r line; do log_ok "$line"; done <"$WORK_TMP/saved"
         (( rc == 0 )) && { [[ ! -s "$err" ]] || log_warn "$(cat "$err")"; return 0; }
         (( rc == 4 )) && return 4
         IMPORT_NOTE=$(cat "$err")
@@ -2596,14 +2602,19 @@ import_recipe() {   # import_recipe [LINKS|-]
 # import_many TARGETS  -- works through items[] one at a time; what fails is listed at the end, where it can be tried again
 import_many() {
     local to=$1 n=${#items[@]} i rc mode ch saved=0 known=0 left=0 asked="" f="$WORK_TMP/item"
-    local -a queue=() url=() why=() again=() state=()
-    for (( i = 0; i < n; i++ )); do url[i]=${items[i]#* }; queue+=("$i"); again[i]=new; state[i]="wait"; printf '%s' "${items[i]%% *}" | base64 -d >"$f.$i"; done
-    log_info "$n links. Complete recipes are saved by themselves; recipes you already have are skipped."
+    local -a queue=() url=() why=() state=()
+    for (( i = 0; i < n; i++ )); do url[i]=${items[i]#* }; queue+=("$i"); state[i]="wait"; printf '%s' "${items[i]%% *}" | base64 -d >"$f.$i"; done
+    mode=skip; (( IMPORT_REPLACE )) && mode=replace
+    if [[ "$mode" == skip ]] && is_tty && (( ! ASSUME_YES )); then
+        while :; do ask mode "Recipes you already have: skip them, or replace them with what is read now (skip|replace)" skip; in_list "$mode" skip replace && break; done
+    fi
+    log_info "$n links. Complete recipes are saved by themselves; recipes you already have are $([[ $mode == replace ]] && echo replaced || echo skipped)."
+    [[ "$mode" == replace ]] || mode=new
     while (( ${#queue[@]} )); do
         for i in "${queue[@]}"; do
             printf '\n  %s%s of %s%s  %s\n' "$B" "$((i + 1))" "$n" "$NC" "${url[i]}"
             [[ -z "$asked" ]] || sleep "${IMPORT_DELAY:-3}"
-            asked=1; mode=${again[i]}
+            asked=1
             rc=0; import_one "$f.$i" "$to" "$mode" || rc=$?
             if (( rc == 4 )); then
                 log_warn "The sign-in has expired."; import_login "$to" || die "Stopped. Run it again with the same links: saved ones are skipped."
@@ -2958,7 +2969,10 @@ H_INGR = re.compile(r"^(?:the |all )?(?:ingredients?|(?:what )?you(?:'|’)?(?: 
 H_NUTR = re.compile(r"^(?:approx\.? |estimated |the )?(?:macros?|nutrition\w*|calories|per (?:serving|portion|slice|piece))\b.{0,40}$", re.I)
 H_NOTE = re.compile(r"^(?:notes?|tips?|top tips?|pro tips?|storage|substitutions?|swaps?|optional)\b.{0,24}$", re.I)
 INLINE = re.compile(r"^(ingredients?|method|directions?|instructions?|steps?|macros?|nutrition|notes?|tips?)\s*(?:\([^)]{0,40}\))?\s*:\s*(\S.*)$", re.I)
-NUTR_WORD = r"(?:k?cal(?:ories)?s?|protein|carb(?:ohydrate)?s?|fats?)"
+H_RECIPE = re.compile(r"^(?:the |full |my )*recipe\s*(?:\([^)]{0,40}\))?$", re.I)
+H_VERDICT = re.compile(r"^(?:the |my |final |our |overall )*(?:verdict|thoughts|review|rating|score|taste test|conclusion)\b.{0,20}$", re.I)
+CREDIT = re.compile(r"\b(?:credits?|inspired by|inspiration|adapted from|original recipe|recipe (?:by|from|via)|shout ?-?out|idea from)\b", re.I)
+NUTR_WORD = r"(?:k?cal(?:ories)?s?|protein|carb(?:ohydrate)?s?|fats?|fib(?:re|er))"
 
 
 RATING = re.compile(r"(\b\d{1,2}(?:[.,]\d+)?\s*/\s*10\b(?!\s*(?:cup|tsp|tbsp|oz|lb|g|kg|ml|l)\b)|\b\d(?:\.\d)?\s*/\s*5 stars?\b|\b(?:not )?worth (?:the hype|it)\b|^(?:verdict|rating|score)\b)", re.I)
@@ -2979,7 +2993,7 @@ def amount_first(line):
 
 
 def pick_name(intro):
-    """-> (name, rest of the introduction, is it only the name of a series?)
+    """-> (name, rest of the introduction, series, is the name only that of a series?)
     'Hype or Hoax | Episode 296' names the series, so the dish is looked for on the lines after it."""
     lines, series = [], []
     for i, x in enumerate(intro):
@@ -2998,12 +3012,21 @@ def pick_name(intro):
     if doubt:
         lines, series = [EPISODE.sub("", series[0]).strip(" -–—|:.,()#") or series[0]], series[1:] if len(series) > 1 else series
     if not lines:
-        return "", "", False
+        return "", "", series, False
     first = lines[0]
     m = re.match(r"^(.{4,90}?)(?:[.!?](?=\s|$)|\s[-–—|]\s|$)", first)
     name = m.group(1) if m else first[:90].rsplit(" ", 1)[0]
-    rest = [first[len(m.group(0)) if m else 0:].strip(" -–—|")] + lines[1:] + [" ".join(series)]
-    return name, " ".join(x for x in rest if x), doubt
+    rest = [first[len(m.group(0)) if m else 0:].strip(" -–—|")] + lines[1:]
+    return name, " ".join(x for x in rest if x), series, doubt
+
+
+def shorten(text, limit=200):
+    """-> (the first sentences up to about the limit, the rest)"""
+    if len(text) <= limit:
+        return text, ""
+    ends = [m.end() for m in re.finditer(r"[.!?](?=\s)", text) if m.end() <= limit]
+    cut = ends[-1] if ends else text.rfind(" ", 0, limit)
+    return text[:cut].strip() + ("" if ends else " ..."), text[cut:].strip()
 
 
 def strip_wrapper(text):
@@ -3064,12 +3087,12 @@ def split_list(s):
 
 
 def nutrition(text):
-    label = re.findall(NUTR_WORD + r"\s*[:\-–=]?\s*\d", text, re.I)
+    label = re.findall(NUTR_WORD + r"\s*[:\-–—=]?\s*[~≈]?\s*\d", text, re.I)
     number = re.findall(r"\d\s*g?\s*(?:of )?" + NUTR_WORD, text, re.I)
     out = {}
-    for key, word in (("calories", r"k?cal(?:ories)?s?"), ("protein", "protein"), ("carbs", r"carb(?:ohydrate)?s?"), ("fat", r"fats?")):
+    for key, word in (("calories", r"k?cal(?:ories)?s?"), ("protein", "protein"), ("carbs", r"carb(?:ohydrate)?s?"), ("fat", r"fats?"), ("fiber", r"fib(?:re|er)")):
         if len(label) >= len(number):
-            m = re.search(r"\b" + word + r"\s*[:\-–=]?\s*(\d[\d,]*(?:\.\d+)?)", text, re.I)
+            m = re.search(r"\b" + word + r"\s*[:\-–—=]?\s*[~≈]?\s*(\d[\d,]*(?:\.\d+)?)", text, re.I)
         else:
             m = re.search(r"(\d[\d,]*(?:\.\d+)?)\s*g?\s*(?:of )?" + word + r"\b", text, re.I)
         if m:
@@ -3089,8 +3112,14 @@ def parse_caption(text):
     tags = list(dict.fromkeys(t.lower() for t in re.findall(r"(?<!\w)#(\w{2,40})", text)))
     text = re.sub(r"(?<!\w)#\w+", "", text)
     text = unflatten(text)
-    lines = [ln.strip() for ln in text.split("\n")]
-    lines = [ln for ln in lines if plain(ln) or KEYCAP.match(ln)]
+    lines, gap, blank = [], [], False                                  # gap: was there an empty line in front?
+    for ln in (x.strip() for x in text.split("\n")):
+        if plain(ln) or KEYCAP.match(ln):
+            lines.append(ln)
+            gap.append(blank)
+            blank = False
+        else:
+            blank = True
 
     def shape(ln):
         """-> (bulleted, numbered, text)"""
@@ -3106,14 +3135,18 @@ def parse_caption(text):
             return False, True, plain(body)[m.end():].strip()
         return bool(bul), False, plain(body)
 
-    intro, ingr, steps, notes, left, nutr_text, verdict = [], [], [], [], [], "", []
+    intro, ingr, steps, notes, left, nutr_text = [], [], [], [], [], ""
+    extra, credit, numbered = [], [], 0                                # extra: talk around the recipe, left out on purpose
     mode = None
     for i, ln in enumerate(lines):
         bul, num, t = shape(ln)
         if not t:
             continue
-        if RATING.search(t) and len(t) <= 70 and not num and mode != "steps":             # "Worth the hype (9.3/10)"
-            verdict.append(t)
+        if not num and (RATING.match(t) or RATING.search(t) and len(t) <= 70 and not COOK.search(t)) and not H_VERDICT.match(t):
+            extra.append(t)                                            # "Worth the hype (9.3/10)"
+            continue
+        if not num and CREDIT.search(t) and (re.search(r"@\w", t) or not bul and re.match(r"(?:recipe |full |all )?(?:credit|inspir|adapted|recipe by|recipe from)", t, re.I)):
+            credit.append(re.split(r"\s[—–-]\s|(?<=[.!])\s", t)[0].rstrip(" .!") + ".")
             continue
         key = t.rstrip(":").strip()
         head = t.endswith(":") or (len(key) > 2 and key.upper() == key and key.lower() != key and not re.search(r"\d", key))
@@ -3126,11 +3159,17 @@ def parse_caption(text):
                 if m:
                     ingr += split_list(m.group(2))
                 continue
+            if H_RECIPE.match(key) and not bul and (nxt[0] or QTY.match(nxt[2])):
+                mode = "ingr"
+                continue
+            if H_VERDICT.match(key) and not bul and (head or len(key) <= 24):
+                mode = "extra"
+                continue
             m = INLINE.match(t)
             if H_METHOD.match(key) and (head or len(key) <= 24) and not bul and not m:
                 mode = "steps"
                 continue
-            if H_NUTR.match(key) and (head or len(key) <= 24) and not re.search(r"\d", key):
+            if H_NUTR.match(key) and (head or len(re.sub(r"\([^)]*\)", "", key)) <= 24) and not re.search(r"\d", re.sub(r"\([^)]*\)", "", key)):
                 mode = "nutr"
                 continue
             if H_NOTE.match(key) and head:
@@ -3166,12 +3205,15 @@ def parse_caption(text):
         if len(re.findall(r"\d[^\w]*\s*g?\s*(?:of )?" + NUTR_WORD + "|" + NUTR_WORD + r"\s*[:\-–=]?\s*\d", t, re.I)) >= 3:
             nutr_text += " " + t
             continue
+        if mode == "extra":
+            extra.append(t)
+            continue
         soc = None if num else SOCIAL.search(t)
         if soc:
             if not (intro or ingr or steps) and len(t[:soc.start()].strip()) >= 8 and not t.lower().startswith("wait"):
                 intro.append(t[:soc.start()].strip(" -–|,"))        # "Tuscan chicken - comment RECIPE for ..."
                 t = t[soc.start():]
-            left.append(t)
+            extra.append(t)
             continue
         if mode == "nutr":
             if re.search(r"\d", t):
@@ -3195,11 +3237,20 @@ def parse_caption(text):
                 ingr.append(t)
             continue
         if mode == "steps":
+            numbered += num
+            if numbered and not num and not bul:                       # after 1. 2. 3. a loose line is not a new step
+                if not gap[i] and steps and not is_heading(steps[-1]):
+                    steps[-1] += " " + t
+                    continue
+                if not COOK.search(t[:40]):
+                    left.append(t)
+                    continue
             steps.append(t)
             continue
         if num:
             mode = "ingr" if QTY.match(t) and len(t) <= 60 and not COOK.match(t) else "steps"
             (ingr if mode == "ingr" else steps).append(t)
+            numbered += mode == "steps"
         elif QTY.match(t) and len(t) <= 100 and (bul or intro or ingr) and not COOK.search(t.split(",")[0][20:]):
             ingr.append(t)
         elif bul:
@@ -3216,8 +3267,10 @@ def parse_caption(text):
     if len(steps) == 1 and len(ingr) > 1:
         steps = [x for x in re.split(r"(?<=[.!])\s+(?=[A-Z])", steps[0]) if x]
     intro = [x for x in intro if not re.match(r"^(?:serves|makes|servings?:?|yields?:?) ?:?\s*\d+(?:\s*[-–]\s*\d+)?(?: \w+)?\.?$", x, re.I)]
-    name, desc, doubt = pick_name(intro)
-    desc = " ".join(x for x in [desc] + verdict if x)
+    name, desc, series, doubt = pick_name(intro)
+    desc, more = shorten(desc)
+    extra = series + ([more] if more else []) + extra
+    desc = "\n".join(x for x in [desc] + credit if x)
     heads = [x for x in ingr if is_heading(x)]
     if (doubt or not name) and ingr and heads == ingr[:1] and len(plain(re.sub(r"\([^)]*\)", "", heads[0])).split()) >= 3 and not re.match(r"for ", heads[0], re.I):
         name, doubt = re.sub(r"\s*\([^)]*\)", "", ingr.pop(0)).strip(" :"), False          # the dish, written as the only heading
@@ -3234,7 +3287,7 @@ def parse_caption(text):
     return {"name": name.strip(" .,:;!"), "description": desc, "servings": servings, "ingredients": ingr, "steps": steps,
             "nutrition": nutrition(nutr_text), "prep": minutes(text, "prep"), "cook": minutes(text, "cook"),
             "doubts": ["The name looks like the title of a series, not of a dish."] if doubt else [],
-            "tags": tags, "leftover": left, "author": author, "caption": caption, "source": "", "image": ""}
+            "tags": tags, "leftover": left, "extra": extra, "author": author, "caption": caption, "source": "", "image": ""}
 
 
 def is_heading(line):
@@ -3442,7 +3495,7 @@ def schema_org(r):
             d[field] = "PT%dM" % r[key]
     if n:
         d["nutrition"] = {"@type": "NutritionInformation"}
-        for key, field, unit in (("calories", "calories", "kcal"), ("protein", "proteinContent", "g"), ("carbs", "carbohydrateContent", "g"), ("fat", "fatContent", "g")):
+        for key, field, unit in (("calories", "calories", "kcal"), ("protein", "proteinContent", "g"), ("carbs", "carbohydrateContent", "g"), ("fat", "fatContent", "g"), ("fiber", "fiberContent", "g")):
             if n.get(key):
                 d["nutrition"][field] = "%s %s" % (n[key], unit)
     return d
@@ -3461,10 +3514,46 @@ def headings(lines):
     return out
 
 
-def save_mealie(token, r, photo):
-    _, slug = api("mealie", token, "POST", "/api/recipes/create/html-or-json", {"data": json.dumps(schema_org(r)), "includeTags": bool(r.get("tags"))})
-    path = "/api/recipes/" + urllib.parse.quote(slug)
+def mealie_replace(token, r, old):
+    """Overwrite a recipe but keep what belongs to it: tags, categories, rating, last made, comments, meal plans.
+    Mealie reads the new text into a temporary recipe first; the old one is only touched once that has worked. -> slug, warnings"""
+    data = dict(schema_org(r), name="importer " + secrets.token_hex(6))
+    _, tmp = api("mealie", token, "POST", "/api/recipes/create/html-or-json", {"data": json.dumps(data), "includeTags": False})
+    path = "/api/recipes/" + urllib.parse.quote(tmp)
+    try:
+        _, new = api("mealie", token, "GET", path)
+    finally:
+        api("mealie", token, "DELETE", path, ok=None)
+    keep = ("description", "recipeIngredient", "recipeInstructions", "nutrition", "recipeServings", "recipeYield", "recipeYieldQuantity",
+            "prepTime", "performTime", "cookTime", "totalTime", "orgURL")
+    patch = {k: new[k] for k in keep if k in new}
+    for x in patch.get("recipeInstructions") or []:
+        x.pop("id", None)
+    for x in patch.get("recipeIngredient") or []:
+        x.pop("referenceId", None)
+    path = "/api/recipes/" + urllib.parse.quote(old["id"])
+    if re.sub(r" \(\d+\)$", "", old["name"]) != r["name"]:       # "Soup (1)" is Mealie's own name for a second "Soup"
+        try:
+            _, d = api("mealie", token, "PATCH", path, dict(patch, name=r["name"]))
+            return (d or {}).get("slug") or old["id"], []
+        except Expired:
+            raise
+        except Problem as e:
+            if "exist" not in str(e).lower():
+                raise
+            api("mealie", token, "PATCH", path, patch)
+            return old["id"], ["it keeps the name '%s', because another recipe is called '%s'" % (old["name"], r["name"])]
+    api("mealie", token, "PATCH", path, patch)
+    return old["id"], []
+
+
+def save_mealie(token, r, photo, old=None):
     warn = []
+    if old:
+        slug, warn = mealie_replace(token, r, old)
+    else:
+        _, slug = api("mealie", token, "POST", "/api/recipes/create/html-or-json", {"data": json.dumps(schema_org(r)), "includeTags": bool(r.get("tags"))})
+    path = "/api/recipes/" + urllib.parse.quote(slug)
     hi, hs = headings(r["ingredients"]), headings(r["steps"])
     if hi or hs:
         _, d = api("mealie", token, "GET", path)
@@ -3496,14 +3585,14 @@ def save_mealie(token, r, photo):
     return "%s/g/%s/r/%s" % (PUBLIC["mealie"], group, slug), warn
 
 
-def save_tandoor(token, r, photo):
-    src = dict(schema_org(r))
+def save_tandoor(token, r, photo, old=None):
+    src = dict(schema_org(r), description="")            # Tandoor would copy a long description into the first step
     n = r.get("nutrition") or {}
     _, out = api("tandoor", token, "POST", "/api/recipe-from-source/", {"data": json.dumps(src)})
     d = (out or {}).get("recipe")
     if not d:
         raise Problem("Tandoor: %s" % ((out or {}).get("msg") or "it did not understand the recipe"))
-    facts = ", ".join("%s %s" % (n[k], u) for k, u in (("calories", "kcal"), ("protein", "g protein"), ("carbs", "g carbs"), ("fat", "g fat")) if n.get(k))
+    facts = ", ".join("%s %s" % (n[k], u) for k, u in (("calories", "kcal"), ("protein", "g protein"), ("carbs", "g carbs"), ("fat", "g fat"), ("fiber", "g fiber")) if n.get(k))
     desc = r.get("description", "")
     d["description"] = ((desc[:510 - len(facts) - 2].rstrip() + "\n" if desc else "") + facts if facts else desc)[:512]
     d["name"] = r["name"][:128]
@@ -3529,7 +3618,11 @@ def save_tandoor(token, r, photo):
         for i, x in enumerate(ing):
             x["order"] = i
         step["ingredients"] = ing
-    _, made = api("tandoor", token, "POST", "/api/recipe/", d)
+    if old:                                              # everything not mentioned here stays: keywords, rating, books, meal plans
+        fields = ("name", "description", "steps", "servings", "servings_text", "working_time", "waiting_time", "source_url") + (("keywords",) if d["keywords"] else ())
+        _, made = api("tandoor", token, "PATCH", "/api/recipe/%d/" % old["id"], {k: d[k] for k in fields})
+    else:
+        _, made = api("tandoor", token, "POST", "/api/recipe/", d)
     warn = []
     if photo:
         body, ctype = multipart({}, "image", photo)
@@ -3550,11 +3643,11 @@ def saved_copies(tokens, source):
             if app == "mealie":
                 q = urllib.parse.urlencode({"queryFilter": 'orgURL = "%s"' % source.replace('"', ""), "perPage": 3})
                 _, d = api(app, token, "GET", "/api/recipes?" + q)
-                found = (d or {}).get("items", [])
+                found = [{"name": x["name"], "id": x["slug"]} for x in (d or {}).get("items", [])]
             else:
                 _, d = api(app, token, "POST", "/api/recipe-from-source/", {"url": source, "data": json.dumps({"name": "x"})})
                 found = (d or {}).get("duplicates") or []
-            out += [{"app": app, "name": x["name"]} for x in found]
+            out += [{"app": app, "name": x["name"], "id": x["id"]} for x in found]
         except Expired:
             raise
         except Problem:
@@ -3650,7 +3743,7 @@ def read_input(text, tokens):
             raise Problem("Instagram did not give out the caption for this link%s. Copy the caption from the post and paste it below the link." % (" (%s)" % note.rstrip(".") if note else ""))
     r = parse_caption(rest)
     if ready:
-        r.update(ready, leftover=[], doubts=[])
+        r.update(ready, leftover=[], extra=[], doubts=[])
     r["source"], r["image"] = source, photo_url if photo else ""
     if r["author"] and "@" + r["author"] not in r["description"]:
         r["description"] = (r["description"] + "\n" if r["description"] else "") + "By @%s on Instagram." % r["author"]
@@ -3671,7 +3764,7 @@ def check_recipe(r):
            "nutrition": {}, "prep": 0, "cook": 0}
     if out["source"] and not re.match(r"https?://\S+$", out["source"]):
         out["source"] = ""
-    for k in ("calories", "protein", "carbs", "fat"):
+    for k in ("calories", "protein", "carbs", "fat", "fiber"):
         m = re.search(r"\d+(?:\.\d+)?", str((r.get("nutrition") or {}).get(k) or "").replace(",", ""))
         if m:
             out["nutrition"][k] = m.group(0)
@@ -3687,15 +3780,19 @@ def check_recipe(r):
 SAVE = {"mealie": save_mealie, "tandoor": save_tandoor}
 
 
-def save_all(tokens, targets, r, photo):
-    """One app failing does not stop the other. -> list of results"""
+def save_all(tokens, targets, r, photo, replace=False):
+    """One app failing does not stop the other. replace: overwrite the recipe that has the same source. -> list of results"""
     out = []
     for app in targets:
         res = {"app": app, "title": TITLE[app]}
         try:
             if app not in tokens:
                 raise Problem("Not signed in to %s." % TITLE[app])
-            res["url"], res["warnings"] = SAVE[app](tokens[app], r, photo)
+            old = saved_copies({app: tokens[app]}, r["source"]) if replace else []
+            res["url"], res["warnings"] = SAVE[app](tokens[app], r, photo, old[0] if old else None)
+            res["replaced"] = bool(old)
+            if len(old) > 1:
+                res["warnings"].append("there are %d copies from this link; only '%s' was replaced" % (len(old), old[0]["name"]))
         except Expired as e:
             res.update(error=str(e), expired=True)
         except Problem as e:
@@ -3716,7 +3813,7 @@ def to_doc(r, photo_url):
     out += ["# !! " + b for b in bad]
     out += ["Name: " + r["name"], "Servings: " + r["servings"], "Source: " + r["source"], "Photo: " + photo_url,
             "Prep minutes: %s" % (r["prep"] or ""), "Cook minutes: %s" % (r["cook"] or ""),
-            "Calories: " + n.get("calories", ""), "Protein: " + n.get("protein", ""), "Carbs: " + n.get("carbs", ""), "Fat: " + n.get("fat", ""), "Tags:"]
+            "Calories: " + n.get("calories", ""), "Protein: " + n.get("protein", ""), "Carbs: " + n.get("carbs", ""), "Fat: " + n.get("fat", ""), "Fiber: " + n.get("fiber", ""), "Tags:"]
     if r["tags"]:
         out.append("# hashtags found: " + ", ".join(r["tags"]))
     out += ["", "[Description]", r["description"], "", "[Ingredients]"] + r["ingredients"] + ["", "[Steps]"] + r["steps"]
@@ -3744,7 +3841,7 @@ def from_doc(text):
                 photo = v
             elif k in ("prep minutes", "cook minutes"):
                 r[k.split()[0]] = v
-            elif k in ("calories", "protein", "carbs", "fat"):
+            elif k in ("calories", "protein", "carbs", "fat", "fiber"):
                 r["nutrition"][k] = v
             elif k == "tags":
                 r["tags"] = [t.strip(" #") for t in v.split(",") if t.strip(" #")]
@@ -3778,7 +3875,7 @@ def terminal(action):
     if action == "login":
         print(base64.b64encode(json.dumps(tokens).encode()).decode())
         return 0
-    if action in ("read", "readnew"):                    # readnew: only for the target apps that do not have it yet
+    if action in ("read", "readnew", "readall"):         # readnew: only for the target apps that do not have it yet; readall: do not mention them
         wanted = {t: tokens[t] for t in targets}
         m = LINK.search(text)
         if action == "readnew" and m:
@@ -3795,19 +3892,19 @@ def terminal(action):
         if action == "read":
             for d in describe(copies):
                 print("Already saved: " + d, file=sys.stderr)
-        else:
+        elif action == "readnew":
             print("# save to: " + " ".join(t for t in targets if t not in have))
         if r["leftover"]:
             print("# lines not used: %d" % len(r["leftover"]))
         sys.stdout.write(to_doc(r, r["image"]))
         return 3 if to_check(r) else 0
     r, photo_url = from_doc(text)
-    results = save_all(tokens, targets, check_recipe(r), fetch_photo(photo_url))
+    results = save_all(tokens, targets, check_recipe(r), fetch_photo(photo_url), replace=action == "replace")
     for x in results:
         if x.get("error"):
             print(x["error"], file=sys.stderr)
         else:
-            print("%s: %s" % (x["title"], x["url"]))
+            print("%s in %s: %s" % ("Replaced" if x["replaced"] else "Saved", x["title"], x["url"]))
             for w in x["warnings"]:
                 print("%s: %s" % (x["title"], w), file=sys.stderr)
     return 4 if any(x.get("expired") for x in results) else 1 if any(x.get("error") for x in results) else 0
@@ -3923,7 +4020,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 m = LINK.search(text)
                 if data.get("batch") and not wanted:
                     raise Problem("Choose at least one app you are signed in to.")
-                if wanted and m and not data.get("again"):
+                mode = data.get("mode") or "skip"
+                if wanted and m and mode == "skip":
                     copies = saved_copies(wanted, post_url(m.group(0)))
                     if {c["app"] for c in copies} >= set(wanted):
                         return self.send(200, {"known": describe(copies)})
@@ -3931,7 +4029,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 r["photo"] = "data:image/%s;base64,%s" % (sniff(photo), base64.b64encode(photo).decode()) if photo else ""
                 copies = saved_copies(s["tokens"], r["source"])
                 r["problems"], r["duplicates"] = to_check(r), describe(copies)
-                if wanted and not data.get("again"):
+                r["targets"] = list(wanted)
+                if wanted and mode == "skip":
                     r["targets"] = [a for a in wanted if a not in {c["app"] for c in copies}]
                     if not r["targets"]:
                         return self.send(200, {"known": describe([c for c in copies if c["app"] in wanted])})
@@ -3949,7 +4048,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                         photo = b""
                     if not sniff(photo) or len(photo) > MAX_IMAGE:
                         raise Problem("The photo must be a JPEG, PNG, GIF or WebP file of at most 8 MB.")
-                results = save_all(s["tokens"], targets, check_recipe(data.get("recipe") or {}), photo)
+                results = save_all(s["tokens"], targets, check_recipe(data.get("recipe") or {}), photo, replace=data.get("replace") is True)
                 for x in results:
                     if x.get("expired"):
                         s["tokens"].pop(x["app"], None)
@@ -4008,19 +4107,19 @@ PAGE = """<!doctype html>
 <form id="readForm"><textarea id="text" rows="5" aria-label="Instagram links or a caption" placeholder="https://www.instagram.com/reel/..."></textarea>
 <div class="row"><button>Read recipe</button><span class="hint">Several links: one per line. If a link alone does not work, paste its caption below it.</span></div></form></section>
 <section id="batch" hidden><h2 id="batchTitle" role="status"></h2><progress id="bar" value="0" max="1" aria-label="Links done"></progress>
-<fieldset id="batchTargets"><legend>Save to</legend></fieldset><p id="batchHelp" class="hint"></p>
+<fieldset id="batchTargets"><legend>Save to</legend></fieldset><fieldset id="batchMode"><legend>Recipes I already have</legend><label><input type="radio" name="mode" value="skip" checked> Skip</label><label><input type="radio" name="mode" value="replace"> Replace</label></fieldset><p id="batchHelp" class="hint"></p>
 <div class="row"><button id="start" type="button">Start</button><button id="retry" class="quiet" type="button" hidden>Retry failed links</button><button id="stop" class="quiet" type="button" hidden>Stop</button><button id="batchEnd" class="quiet" type="button">Start over</button></div>
 <ol id="items"></ol></section>
 <section id="done" hidden><h2>Result</h2><ul id="results"></ul><div class="row"><button id="again" type="button">Import another</button></div></section>
 <form id="edit" hidden>
-<h2 id="fixTitle" hidden></h2><p id="problems" class="bar warn" hidden></p><p id="dups" class="bar warn" hidden></p>
+<h2 id="fixTitle" hidden></h2><p id="problems" class="bar warn" hidden></p><div id="dupBox" class="bar warn" hidden><p id="dups"></p><label><input type="radio" name="dup" value="replace"> Replace it, including any changes made to it</label><label><input type="radio" name="dup" value="copy"> Save another copy</label></div>
 <div class="cols"><div>
 <label>Name<input id="name" maxlength="250"></label>
 <div class="grid"><label>Servings<input id="servings"></label><label>Prep, minutes<input id="prep" inputmode="numeric"></label><label>Cook, minutes<input id="cook" inputmode="numeric"></label></div>
 <label>Ingredients <small>one per line; a line ending with : is a heading</small><textarea id="ingredients" rows="12"></textarea></label>
 <label>Steps <small>one per line</small><textarea id="steps" rows="12"></textarea></label>
 <label>Description<textarea id="description" rows="3"></textarea></label>
-<div class="grid"><label>Calories<input id="calories" inputmode="decimal"></label><label>Protein, g<input id="protein" inputmode="decimal"></label><label>Carbs, g<input id="carbs" inputmode="decimal"></label><label>Fat, g<input id="fat" inputmode="decimal"></label></div>
+<div class="grid"><label>Calories<input id="calories" inputmode="decimal"></label><label>Protein, g<input id="protein" inputmode="decimal"></label><label>Carbs, g<input id="carbs" inputmode="decimal"></label><label>Fat, g<input id="fat" inputmode="decimal"></label><label>Fiber, g<input id="fiber" inputmode="decimal"></label></div>
 <label>Tags <small>separated by commas</small><input id="tags"></label><button id="useTags" class="link" type="button" hidden></button>
 <label>Source<input id="source"></label>
 </div><aside>
@@ -4056,6 +4155,7 @@ fieldset{border:0;margin:0;padding:0;display:flex;flex-wrap:wrap;gap:0 1rem;alig
 fieldset label{display:flex;gap:.4rem;align-items:center;margin:0;min-height:2.75rem;font-weight:400}fieldset input{width:1.15rem;height:1.15rem;margin:0}
 progress{display:block;width:100%;height:.6rem;accent-color:var(--main);margin:.25rem 0 .75rem}
 #items{margin:1rem 0 0;padding:0;list-style:none}#items li{border-top:1px solid var(--line);padding:.6rem 0;overflow-wrap:anywhere}#items .st{display:block;font-size:.9rem;color:var(--dim)}#items li.bad{background:none}#items li.bad .st{color:var(--bi);background:var(--bad);border-radius:6px;padding:.3rem .55rem;margin-top:.25rem}#items .now{font-weight:600;color:var(--main)}#items button{min-height:2.5rem;font-size:.92rem}
+#dups{margin:0 0 .35rem}#dupBox label{display:flex;gap:.5rem;align-items:center;margin:0;min-height:2.5rem;font-weight:400}#dupBox input{width:1.15rem;height:1.15rem;margin:0;flex:none}
 a{color:var(--main)}footer{text-align:center;color:var(--dim);font-size:.85rem;padding:1rem}
 @media(max-width:48rem){.cols{grid-template-columns:minmax(0,1fr)}}"""
 
@@ -4093,62 +4193,62 @@ const F=['name','servings','description','source'];
 $('readForm').onsubmit=e=>{e.preventDefault();work(e.submitter||e.target.querySelector('button'),'Reading...',async()=>{const text=$('text').value,s=await post('/api/split',{text});
  if(s.items.length>1){openBatch(s.items);return}
  fill(await post('/api/read',{text}))})};
-function fill(r){F.forEach(k=>$(k).value=r[k]||'');['prep','cook'].forEach(k=>$(k).value=r[k]||'');['calories','protein','carbs','fat'].forEach(k=>$(k).value=(r.nutrition||{})[k]||'');
+function fill(r){F.forEach(k=>$(k).value=r[k]||'');['prep','cook'].forEach(k=>$(k).value=r[k]||'');['calories','protein','carbs','fat','fiber'].forEach(k=>$(k).value=(r.nutrition||{})[k]||'');
  $('ingredients').value=r.ingredients.join('\n');$('steps').value=r.steps.join('\n');$('tags').value='';
  const u=$('useTags');show('useTags',r.tags.length>0);u.textContent='Use the hashtags: '+r.tags.join(', ');u.onclick=()=>{$('tags').value=r.tags.join(', ');show('useTags',false)};
- $('leftover').textContent=r.leftover.join('\n')||'Everything was placed.';$('caption').textContent=r.caption;setPhoto(r.photo);
+ $('leftover').textContent=[...r.leftover,...(r.extra.length?[(r.leftover.length?'\n':'')+'Left out on purpose:',...r.extra]:[])].join('\n')||'Everything was placed.';$('caption').textContent=r.caption;setPhoto(r.photo);
  msg('problems',r.problems.length?r.problems.join(' ')+' Correct it below; the original caption is beside or under the form.':'');
- msg('dups',r.duplicates.length?'Already saved from this link: '+r.duplicates.join(', ')+'. Saving makes another copy.':'');
+ $('dups').textContent='Already saved from this link: '+r.duplicates.join(', ');show('dupBox',r.duplicates.length>0);document.querySelectorAll('input[name=dup]').forEach(i=>i.checked=false);
  show('done',false);show('edit',true);$('edit').scrollIntoView({block:'start'})}
 $('file').onchange=()=>{const f=$('file').files[0];if(!f)return;if(f.size>8*1024*1024){msg('error','The photo must be at most 8 MB.');return}const r=new FileReader();r.onload=()=>setPhoto(r.result);r.readAsDataURL(f)};
 $('noPhoto').onclick=()=>setPhoto('');
 $('cancel').onclick=()=>{if(fixing){fixing('skip');return}reset();window.scrollTo(0,0)};$('again').onclick=()=>{reset();$('text').focus()};
-$('edit').onsubmit=e=>{e.preventDefault();const targets=chosen('targets');
- work($('saveBtn'),'Saving...',async()=>{const v=k=>$(k).value;const recipe={nutrition:{}};[...F,'prep','cook','ingredients','steps'].forEach(k=>recipe[k]=v(k));['calories','protein','carbs','fat'].forEach(k=>recipe.nutrition[k]=v(k));recipe.tags=v('tags').split(',').map(s=>s.trim()).filter(Boolean);
- const d=await post('/api/save',{recipe,targets,photo});
+$('edit').onsubmit=e=>{e.preventDefault();const targets=chosen('targets'),dup=document.querySelector('input[name=dup]:checked');if(!fixing&&!$('dupBox').hidden&&!dup){msg('error','You already have this recipe. Choose Replace or Save another copy.');window.scrollTo(0,0);return}const replace=fixing?batch.mode==='replace':!!dup&&dup.value==='replace';
+ work($('saveBtn'),'Saving...',async()=>{const v=k=>$(k).value;const recipe={nutrition:{}};[...F,'prep','cook','ingredients','steps'].forEach(k=>recipe[k]=v(k));['calories','protein','carbs','fat','fiber'].forEach(k=>recipe.nutrition[k]=v(k));recipe.tags=v('tags').split(',').map(s=>s.trim()).filter(Boolean);
+ const d=await post('/api/save',{recipe,targets,photo,replace});
  if(fixing){const it=batch.now;note(it,d.results);d.results.forEach(x=>{if(!x.error){const i=$('targets').querySelector('input[value='+x.app+']');if(i)i.checked=false}});
   const bad=d.results.filter(x=>x.error);if(bad.some(x=>x.expired)){fixing('signin');return}if(bad.length)throw new Error(bad.map(x=>x.error).join(' '));fixing('saved');return}
  keep(targets);
- const ul=$('results');ul.textContent='';let bad=0;d.results.forEach(x=>{const li=document.createElement('li');if(x.error){bad++;li.textContent=x.error}else{const a=document.createElement('a');a.href=x.url;a.target='_blank';a.rel='noopener';a.textContent='Open in '+x.title;li.append('Saved. ',a);x.warnings.forEach(w=>li.append(' Note: '+w+'.'))}ul.append(li);
+ const ul=$('results');ul.textContent='';let bad=0;d.results.forEach(x=>{const li=document.createElement('li');if(x.error){bad++;li.textContent=x.error}else{const a=document.createElement('a');a.href=x.url;a.target='_blank';a.rel='noopener';a.textContent='Open in '+x.title;li.append(x.replaced?'Replaced. ':'Saved. ',a);x.warnings.forEach(w=>li.append(' Note: '+w+'.'))}ul.append(li);
   if(!x.error){const i=$('targets').querySelector('input[value='+x.app+']');if(i)i.checked=false}});
  show('done',true);if(!bad){show('edit',false)}window.scrollTo(0,0)})};
 // ---- several links: one after the other; stops only for a recipe that needs fixing
 const sleep=ms=>new Promise(r=>setTimeout(r,ms)),title=id=>(st.apps.find(a=>a.id===id)||{}).title||id;
 const STATUS={wait:'Waiting',read:'Reading...',save:'Saving...',fix:'Needs fixing: correct it below, then save'};
-function openBatch(items){batch={items:items.map(x=>({text:x.text,url:x.source,name:'',status:'wait',msg:'',links:[],caption:''})),running:false,stop:false,now:null};show('done',false);show('edit',false);view();tick();draw();window.scrollTo(0,0)}
+function openBatch(items){document.querySelector('input[name=mode][value=skip]').checked=true;batch={items:items.map(x=>({text:x.text,url:x.source,name:'',status:'wait',msg:'',links:[],caption:''})),running:false,stop:false,now:null};show('done',false);show('edit',false);view();tick();draw();window.scrollTo(0,0)}
 function note(it,results){results.forEach(x=>{if(!x.error){it.links.push(x);it.notes=(it.notes||[]).concat(x.warnings)}})}
 function el(tag,text,cls){const e=document.createElement(tag);if(text)e.textContent=text;if(cls)e.className=cls;return e}
 function draw(){if(!batch)return;const I=batch.items,n=s=>I.filter(i=>i.status===s).length,done=I.length-I.filter(i=>STATUS[i.status]).length,bad=n('error'),run=batch.running;
  $('batchTitle').textContent=run?'Importing '+Math.min(done+1,I.length)+' of '+I.length:done===I.length?'Finished: '+n('saved')+' of '+I.length+' saved'+(I.length>n('saved')?', '+(I.length-n('saved'))+' not':''):done?'Stopped after '+done+' of '+I.length:I.length+' links found';
- $('bar').max=I.length;$('bar').value=done;show('start',!run&&n('wait')>0);$('start').textContent=done?'Continue':'Start';show('retry',!run&&bad>1);show('stop',run);show('batchEnd',!run);$('batchTargets').disabled=run;
- $('batchHelp').textContent=run?'Keep this page open until it is finished.':done===I.length?'':'Complete recipes are saved by themselves. It stops only for one that needs fixing. Recipes you already have are skipped.';
+ $('bar').max=I.length;$('bar').value=done;show('start',!run&&n('wait')>0);$('start').textContent=done?'Continue':'Start';show('retry',!run&&bad>1);show('stop',run);show('batchEnd',!run);$('batchTargets').disabled=$('batchMode').disabled=run;
+ $('batchHelp').textContent=run?'Keep this page open until it is finished.':done===I.length?'':'Complete recipes are saved by themselves. It stops only for one that needs fixing.';
  const ol=$('items');ol.textContent='';I.forEach((it,k)=>{const li=el('li','',it.status==='error'?'bad':'');const a=el('a',it.name||it.url.replace(/^https:\/\/www\./,''));a.href=it.url;a.target='_blank';a.rel='noopener noreferrer';li.append((k+1)+'. ',a);
   const s=el('span','','st'+(STATUS[it.status]&&it.status!=='wait'?' now':''));
-  if(it.status==='saved'){s.append('Saved. ')}else s.append(STATUS[it.status]||it.msg,' ');
+  if(it.status==='saved'){s.append(it.links.length&&it.links.every(x=>x.replaced)?'Replaced. ':'Saved. ')}else s.append(STATUS[it.status]||it.msg,' ');
   it.links.forEach(x=>{const o=el('a','Open in '+x.title);o.href=x.url;o.target='_blank';o.rel='noopener';s.append(o,' ')});
   if(it.links.length&&(it.notes||[]).length)s.append('Note: '+it.notes.join('; ')+'.');li.append(s);
   if(!run&&['error','known','skip'].includes(it.status)){const row=el('div','','row'),b=(t,f)=>{const x=el('button',t,'quiet');x.type='button';x.onclick=f;row.append(x)};
-   if(it.status==='known')b('Save another copy',()=>go([it],true));else b(it.status==='skip'?'Open again':'Try again',()=>go([it]));
+   if(it.status==='known'){b('Replace it',()=>go([it],'replace'));b('Save another copy',()=>go([it],'copy'))}else b(it.status==='skip'?'Open again':'Try again',()=>go([it]));
    if(it.status==='error'){b('Paste caption',()=>{row.hidden=true;const t=el('textarea');t.rows=6;t.setAttribute('aria-label','Caption of link '+(k+1));const r2=el('div','','row'),ok=el('button','Read caption');ok.type='button';ok.onclick=()=>{if(!t.value.trim())return;it.caption=t.value;go([it])};r2.append(ok);li.append(t,r2);t.focus()})}
    li.append(row)}ol.append(li)})}
-async function one(it,to,again){it.status='read';it.msg='';it.links=again?[]:it.links;draw();
- const text=it.caption?it.url+'\n'+it.caption:it.text,r=await post('/api/read',{text,batch:to,again:!!again});
+async function one(it,to,mode){it.status='read';it.msg='';if(mode!=='skip')it.links=[];batch.mode=mode;draw();
+ const text=it.caption?it.url+'\n'+it.caption:it.text,r=await post('/api/read',{text,batch:to,mode});
  if(r.known){it.status=it.links.length?'saved':'known';it.msg='Skipped, you already have it: '+r.known.join(', ')+'.';return false}
- const targets=again?to:r.targets;it.name=r.name;it.notes=r.leftover.length?[r.leftover.length+(r.leftover.length>1?' lines':' line')+' of the caption not used']:[];
- if(!r.problems.length){it.status='save';draw();const d=await post('/api/save',{recipe:{...r,tags:[]},targets,photo:r.photo});note(it,d.results);const bad=d.results.filter(x=>x.error);
+ const targets=r.targets;it.name=r.name;it.notes=r.leftover.length?[r.leftover.length+(r.leftover.length>1?' lines':' line')+' of the caption not used']:[];
+ if(!r.problems.length){it.status='save';draw();const d=await post('/api/save',{recipe:{...r,tags:[]},targets,photo:r.photo,replace:mode==='replace'});note(it,d.results);const bad=d.results.filter(x=>x.error);
   if(bad.some(x=>x.expired)){const e=new Error(bad.map(x=>x.error).join(' '));e.signin=true;throw e}
   if(bad.length)throw new Error(bad.map(x=>x.error).join(' '));it.status='saved';return true}
- it.status='fix';batch.now=it;draw();fill(r);msg('dups','');$('targets').querySelectorAll('input[data-on]').forEach(i=>i.checked=targets.includes(i.value));
+ it.status='fix';batch.now=it;draw();fill(r);show('dupBox',false);$('targets').querySelectorAll('input[data-on]').forEach(i=>i.checked=targets.includes(i.value));
  $('fixTitle').textContent='Link '+(batch.items.indexOf(it)+1)+' of '+batch.items.length+' needs fixing';show('fixTitle',true);$('cancel').textContent='Skip this one';
  const how=await new Promise(res=>{fixing=res});fixing=null;show('fixTitle',false);$('cancel').textContent='Start over';
  if(how!=='signin'){show('edit',false);setPhoto('')}
  if(how==='saved'){it.name=$('name').value||it.name;it.status='saved'}else if(how==='skip'){it.status='skip';it.msg='Skipped by you.'}else if(how==='signin'){show('edit',false);const e=new Error('Your sign-in has expired.');e.signin=true;throw e}else it.status='wait';
  msg('error','');window.scrollTo(0,0);return true}
-async function go(list,again){if(batch.running)return;const to=chosen('batchTargets');if(!to.length){msg('error','Choose at least one app to save to.');window.scrollTo(0,0);return}
- keep(to);msg('error','');const me=batch;me.running=true;me.stop=false;let lock=null;try{lock=await navigator.wakeLock.request('screen')}catch(e){}
+async function go(list,how){if(batch.running)return;const to=chosen('batchTargets');if(!to.length){msg('error','Choose at least one app to save to.');window.scrollTo(0,0);return}
+ keep(to);msg('error','');const me=batch,mode=how||document.querySelector('input[name=mode]:checked').value;me.running=true;me.stop=false;let lock=null;try{lock=await navigator.wakeLock.request('screen')}catch(e){}
  let asked=false;list.forEach(i=>i.status='wait');
  for(const it of list){if(me.stop)break;if(asked){draw();for(let t=0;t<st.delay*10&&!me.stop;t++)await sleep(100);if(me.stop)break}
-  try{asked=await one(it,to,again)}catch(e){asked=true;if(e.signin){it.status='wait';msg('error',e.message.replace(/ Sign in again.*/,'')+' Sign in again at the top, then choose Continue.');window.scrollTo(0,0);break}it.status='error';it.msg=e.message}
+  try{asked=await one(it,to,mode)}catch(e){asked=true;if(e.signin){it.status='wait';msg('error',e.message.replace(/ Sign in again.*/,'')+' Sign in again at the top, then choose Continue.');window.scrollTo(0,0);break}it.status='error';it.msg=e.message}
   draw()}
  me.running=false;me.now=null;if(lock)lock.release().catch(()=>{});draw()}
 $('start').onclick=()=>go(batch.items.filter(i=>i.status==='wait'));$('retry').onclick=()=>go(batch.items.filter(i=>i.status==='error'));
@@ -4252,6 +4352,7 @@ self_test() {
         emit_importer >"$t/importer.py"
         st "importer: reads a caption"      "cd $t && python3 -c 'import importer as m; r=m.parse_caption(\"Quick soup\\n\\nBase:\\n- 1 onion\\n- 2 cups stock\\n\\nMethod:\\n1. Fry the onion.\\n2. Simmer at 90°C.\"); assert r[\"name\"]==\"Quick soup\" and r[\"ingredients\"]==[\"Base:\",\"1 onion\",\"2 cups stock\"] and r[\"steps\"][1]==\"Simmer at 90°C.\"'"
         st "importer: rating, series, amounts" "cd $t && python3 -c 'import importer as m; r=m.parse_caption(\"Hype or Hoax | Episode 296\\n✅ Worth the Hype (9.31/10)\\n• Broth — 960ml / 4 cups\\n• Beans — 1 tin (16 oz)\\n1. Pour the broth.\\n2. Add the beans.\"); assert r[\"ingredients\"]==[\"960ml Broth (4 cups)\",\"1 tin Beans (16 oz)\"] and len(r[\"steps\"])==2 and r[\"doubts\"]'"
+        st "importer: macros, verdict, credit" "cd $t && python3 -c 'import importer as m; r=m.parse_caption(\"Bean Soup — So good.\\n\\nFull Recipe (Makes 5 Servings)\\n* Broth — 1 cup\\n\\nMethod:\\n1. Pour it.\\n2. Heat it.\\n\\nMacros & Fibre (Per Serving — 1 of 5)\\n* Calories: ~178 cals\\n* Fibre: ~7g\\n\\nVerdict\\n9/10 — Thick.\\n\\nFull credit to @someone for the idea — go.\"); assert r[\"steps\"]==[\"Pour it.\",\"Heat it.\"] and r[\"nutrition\"]=={\"calories\":\"178\",\"fiber\":\"7\"} and r[\"name\"]==\"Bean Soup\" and r[\"description\"].endswith(\"@someone for the idea.\") and not r[\"leftover\"]'"
         st "importer: several links"        "cd $t && python3 -c 'import importer as m; a,b=[\"https://www.instagram.com/reel/\"+x*6+\"/\" for x in \"AB\"]; f=lambda t:[i[\"source\"] for i in m.split_input(t)]; assert f(a+\"?x=1 \"+b+\"\\n\"+a)==[a,b] and f(a+\"\\n\"+\"word \"*40+b)==[a] and f(\"just text\")==[\"\"]'"
         st "importer: only Instagram hosts" "cd $t && python3 -c 'import importer as m; assert m.host_ok(\"https://www.instagram.com/reel/x\",\"instagram.com\") and not m.host_ok(\"https://instagram.com.evil.com/\",\"instagram.com\") and not m.host_ok(\"https://192.168.0.1/\",\"instagram.com\") and not m.LINK.search(\"http://127.0.0.1/reel/abcdef\")'"
     fi
@@ -4306,6 +4407,7 @@ Actions (default: interactive menu)
 Options
   --dry-run               Show what would change; change nothing
   --to APP                With --import: mealie, tandoor or both (default: every app that is on)
+  --replace               With --import: overwrite recipes you already have from the same link, including your changes
   --yes                   Accept defaults for all prompts
   --passphrase-file FILE  Portable backup passphrase (first line); or set MT_BACKUP_PASSPHRASE
   --confirm KEYWORD       Pre-answer a typed confirmation (UNINSTALL, RESTORE)
@@ -4347,6 +4449,7 @@ main() {
             --db-upgrade)    action=db-upgrade; need "$1" "${2:-}"; arg1=$2; shift ;;
             --import)        action=import; while [[ -n "${2:-}" && ( "$2" == - || "$2" != -* ) ]]; do arg1+="${arg1:+$'\n'}$2"; shift; done ;;
             --to)            need "$1" "${2:-}"; in_list "$2" mealie tandoor both || die "--to needs mealie, tandoor or both"; IMPORT_TO=$2; shift ;;
+            --replace)       IMPORT_REPLACE=1 ;;
             --extra)         action=extra; need "$1" "${2:-}"; valid_app "$2" || die "Unknown app '$2' (mealie or tandoor)"; arg1=$2; shift ;;
             --set)           action="set"; (( $# >= 3 )) || die "--set needs KEY VALUE"; set_k=$2; set_v=$3; shift 2 ;;
             --restore)       action=restore; need "$1" "${2:-}"; arg1=$2; shift ;;
