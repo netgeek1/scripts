@@ -12,7 +12,7 @@
 2. Answer the questions. Enter accepts the suggestion.
 3. Note the admin password shown on screen. It works in both apps, user `admin`.
 4. Open **Mealie** at `http://<host>:9925` and **Tandoor** at `http://<host>:9926`. Tandoor asks a few setup questions on first sign-in.
-5. To import from Instagram, open the **importer** at `http://<host>:9927`, sign in with the same account, and paste one or more links, or a caption.
+5. To import from Instagram, open the **importer** at `http://<host>:9927`, sign in with the same account, and paste one or more links, or a caption. You check each recipe before it is saved.
 
 Upgrading from an earlier version: `sudo ./mealie-tandoor-installer.sh --apply`
 
