@@ -24,7 +24,7 @@
 set -Eeuo pipefail
 umask 022
 
-readonly SCRIPT_VERSION="1.3.0"
+readonly SCRIPT_VERSION="1.4.0"
 readonly SCRIPT_NAME="mealie-tandoor-installer"
 SCRIPT_PATH="$(readlink -f "${BASH_SOURCE[0]}")"
 readonly SCRIPT_PATH
@@ -2507,8 +2507,8 @@ import_login() {
     done
 }
 
-# import_one FILE TARGETS MODE  -- MODE: single (you check it), new (several links: saves complete ones by itself and
-# skips apps that have it), replace (the same, but overwrites the recipe in apps that have it). -> 0 saved, 1 failed, 2 you have it already, 3 not saved by choice, 4 sign-in expired
+# import_one FILE TARGETS MODE  -- MODE: single (you check it), new (several links: shows each recipe before saving and
+# skips apps that have it), replace (the same, but overwrites the recipe in apps that have it). -> 0 saved, 1 failed, 2 you have it already, 3 not saved by choice, 4 sign-in expired, 6 stop the list
 import_one() {
     local t=$1 to=$2 mode=$3 rc=0 gaps="" save=save line name doc="$WORK_TMP/recipe.txt" err="$WORK_TMP/messages" act=read
     IMPORT_NOTE=""
@@ -2541,7 +2541,20 @@ import_one() {
     fi
     while :; do
         name=$(sed -n 's/^Name: *//p' "$doc" | head -n1)
-        if is_tty && [[ "$mode" == single || -n "$gaps" ]]; then confirm "$([[ $save == replace ]] && echo Replace || echo Save) '$name' in ${to% }?" y || { IMPORT_NOTE="skipped by you"; return 3; }; fi
+        if [[ "$mode" != single ]] && is_tty && (( ! ASSUME_YES )); then
+            while :; do
+                printf '\n'; sed '/^\[Not used\]$/,$d; /^#/d; /^[A-Z][a-z ]*: *$/d; s/^/    /' "$doc"
+                [[ "$save" != replace ]] || log_warn "If you have this recipe, saving replaces it, including any changes made to it."
+                read -rp "  s = save in ${to% }, e = edit, k = skip, q = stop here: " line || line=q
+                case "${line,,}" in
+                    s) break ;;
+                    e) open_editor "$doc" || true ;;
+                    k) IMPORT_NOTE="skipped by you"; return 3 ;;
+                    q) return 6 ;;
+                esac
+            done
+            name=$(sed -n 's/^Name: *//p' "$doc" | head -n1)
+        elif is_tty && [[ "$mode" == single || -n "$gaps" ]]; then confirm "$([[ $save == replace ]] && echo Replace || echo Save) '$name' in ${to% }?" y || { IMPORT_NOTE="skipped by you"; return 3; }; fi
         (( DRY_RUN )) && { log_info "[dry-run] would save '$name'"; return 0; }
         rc=0; importer_run "$save" "$to" <"$doc" >"$WORK_TMP/saved" 2>"$err" || rc=$?
         while IFS= read -r line; do log_ok "$line"; done <"$WORK_TMP/saved"
@@ -2549,7 +2562,7 @@ import_one() {
         (( rc == 4 )) && return 4
         IMPORT_NOTE=$(cat "$err")
         # one app has it now: only the other is left, and "new" finds that out by itself
-        is_tty && [[ ! -s "$WORK_TMP/saved" && ( "$mode" == single || -n "$gaps" ) ]] && (( ! ASSUME_YES )) || return 1
+        is_tty && [[ ! -s "$WORK_TMP/saved" ]] && (( ! ASSUME_YES )) || return 1
         log_warn "$IMPORT_NOTE"
         confirm "Correct the recipe and try again?" y || return 1
         open_editor "$doc" || return 1
@@ -2564,7 +2577,10 @@ import_recipe() {   # import_recipe [LINKS|-]
     log_step "Import recipes"
     trap cleanup_tmp EXIT
     WORK_TMP=$(mktemp -d); chmod 700 "$WORK_TMP"; t="$WORK_TMP/input"
-    if [[ "$in" == - ]]; then cat >"$t"
+    if [[ "$in" == - ]]; then
+        cat >"$t"
+        # the links came from a file: the review still needs the keyboard
+        if (( ! ASSUME_YES )) && { : </dev/tty; } 2>/dev/null && [[ -t 1 ]]; then exec </dev/tty; fi
     elif [[ -n "$in" ]]; then printf '%s\n' "$in" >"$t"
     else
         is_tty || die "Give one or more links, or - to read links or a caption from stdin."
@@ -2572,6 +2588,7 @@ import_recipe() {   # import_recipe [LINKS|-]
         if [[ -n "$link" ]]; then printf '%s\n' "$link" >"$t"; else : >"$t"; open_editor "$t" || return 1; fi
     fi
     [[ -n "$(tr -d '[:space:]' <"$t")" ]] || { log_info "Nothing to import."; return 0; }
+    is_tty || (( ASSUME_YES || DRY_RUN )) || die "Recipes are shown for review before they are saved, and that needs a terminal. Add --yes to save without review."
     # split needs no sign-in, so a wrong list is noticed first
     local -a items=()
     { printf '\n\n\n'; cat "$t"; } | docker exec -i "${CFG[IMPORTER_CONTAINER]}" python3 /app/importer.py split >"$WORK_TMP/items" 2>"$WORK_TMP/messages" || die "$(cat "$WORK_TMP/messages")"
@@ -2601,20 +2618,20 @@ import_recipe() {   # import_recipe [LINKS|-]
 
 # import_many TARGETS  -- works through items[] one at a time; what fails is listed at the end, where it can be tried again
 import_many() {
-    local to=$1 n=${#items[@]} i rc mode ch saved=0 known=0 left=0 asked="" f="$WORK_TMP/item"
+    local to=$1 n=${#items[@]} i rc mode ch saved=0 known=0 skipped=0 left=0 stopped=0 asked="" f="$WORK_TMP/item"
     local -a queue=() url=() why=() state=()
     for (( i = 0; i < n; i++ )); do url[i]=${items[i]#* }; queue+=("$i"); state[i]="wait"; printf '%s' "${items[i]%% *}" | base64 -d >"$f.$i"; done
     mode=skip; (( IMPORT_REPLACE )) && mode=replace
     if [[ "$mode" == skip ]] && is_tty && (( ! ASSUME_YES )); then
         while :; do ask mode "Recipes you already have: skip them, or replace them with what is read now (skip|replace)" skip; in_list "$mode" skip replace && break; done
     fi
-    log_info "$n links. Complete recipes are saved by themselves; recipes you already have are $([[ $mode == replace ]] && echo replaced || echo skipped)."
+    log_info "$n links. $( (( ASSUME_YES )) && echo "Saved without review (--yes)" || echo "Nothing is saved until you have checked it"); recipes you already have are $([[ $mode == replace ]] && echo replaced || echo skipped)."
     [[ "$mode" == replace ]] || mode=new
     while (( ${#queue[@]} )); do
         for i in "${queue[@]}"; do
             printf '\n  %s%s of %s%s  %s\n' "$B" "$((i + 1))" "$n" "$NC" "${url[i]}"
-            [[ -z "$asked" ]] || sleep "${IMPORT_DELAY:-3}"
-            asked=1
+            [[ -z "$asked" ]] || while (( SECONDS - asked < ${IMPORT_DELAY:-3} )); do sleep 0.5; done
+            asked=$SECONDS
             rc=0; import_one "$f.$i" "$to" "$mode" || rc=$?
             if (( rc == 4 )); then
                 log_warn "The sign-in has expired."; import_login "$to" || die "Stopped. Run it again with the same links: saved ones are skipped."
@@ -2624,19 +2641,20 @@ import_many() {
             case $rc in
                 0) state[i]=saved ;;
                 2) state[i]=known; asked=""; log_info "Skipped, you already have it: $IMPORT_NOTE" ;;
+                6) log_info "Stopped. To go on, run it again with $([[ $mode == replace ]] && echo "the links that are left." || echo "the same links: saved ones are skipped.")"; stopped=1; break ;;
                 3) state[i]=skip; log_info "Skipped" ;;
                 *) state[i]=failed; log_warn "Not saved: ${IMPORT_NOTE:-sign-in refused}" ;;
             esac
         done
-        saved=0; known=0; left=0; queue=()
-        for (( i = 0; i < n; i++ )); do case ${state[i]} in saved) saved=$((saved + 1)) ;; known) known=$((known + 1)) ;; *) left=$((left + 1)) ;; esac; done
-        log_step "Result: $saved saved, $known already there, $left not saved"
-        (( left )) || break
-        for (( i = 0; i < n; i++ )); do [[ ! "${state[i]}" =~ ^(failed|skip)$ ]] || printf '    %s) %s\n       %s\n' "$((i + 1))" "${url[i]}" "${why[i]}"; done
+        saved=0; known=0; skipped=0; left=0; queue=()
+        for (( i = 0; i < n; i++ )); do case ${state[i]} in saved) saved=$((saved + 1)) ;; known) known=$((known + 1)) ;; skip) skipped=$((skipped + 1)) ;; *) left=$((left + 1)) ;; esac; done
+        log_step "Result: $saved saved, $known already there, $skipped skipped, $left $( (( stopped )) && echo "not done" || echo "not saved")"
+        (( left && ! stopped )) || break
+        for (( i = 0; i < n; i++ )); do [[ "${state[i]}" != failed ]] || printf '    %s) %s\n       %s\n' "$((i + 1))" "${url[i]}" "${why[i]}"; done
         is_tty && (( ! ASSUME_YES )) || break
         printf '\n'
         for (( i = 0; i < n; i++ )); do
-            [[ "${state[i]}" =~ ^(failed|skip)$ ]] || continue
+            [[ "${state[i]}" == failed ]] || continue
             read -rp "  Link $((i + 1)): r = try again, p = paste its caption, Enter = leave it: " ch || ch=""
             case "${ch,,}" in
                 r) queue+=("$i") ;;
@@ -2645,7 +2663,7 @@ import_many() {
         done
         asked=""
     done
-    (( left == 0 )) || exit 1          # listed above already, so no error line on top
+    (( left == 0 || stopped )) || exit 1          # listed above already, so no error line on top
 }
 
 choose_host_ip() {
@@ -4127,7 +4145,7 @@ PAGE = """<!doctype html>
 <h3>Not used</h3><p id="leftover" class="orig"></p>
 <h3>Original caption</h3><p id="caption" class="orig"></p>
 </aside></div>
-<div class="save"><fieldset id="targets"><legend>Save to</legend></fieldset><button id="saveBtn">Save recipe</button><button id="cancel" class="quiet" type="button">Start over</button></div>
+<div class="save"><fieldset id="targets"><legend>Save to</legend></fieldset><button id="saveBtn">Save recipe</button><button id="cancel" class="quiet" type="button">Start over</button><button id="halt" class="link" type="button" hidden>Stop</button></div>
 </form>
 </main><footer id="foot"></footer><script src="/app.js"></script></body></html>"""
 
@@ -4198,7 +4216,7 @@ function fill(r){F.forEach(k=>$(k).value=r[k]||'');['prep','cook'].forEach(k=>$(
  const u=$('useTags');show('useTags',r.tags.length>0);u.textContent='Use the hashtags: '+r.tags.join(', ');u.onclick=()=>{$('tags').value=r.tags.join(', ');show('useTags',false)};
  $('leftover').textContent=[...r.leftover,...(r.extra.length?[(r.leftover.length?'\n':'')+'Left out on purpose:',...r.extra]:[])].join('\n')||'Everything was placed.';$('caption').textContent=r.caption;setPhoto(r.photo);
  msg('problems',r.problems.length?r.problems.join(' ')+' Correct it below; the original caption is beside or under the form.':'');
- $('dups').textContent='Already saved from this link: '+r.duplicates.join(', ');show('dupBox',r.duplicates.length>0);document.querySelectorAll('input[name=dup]').forEach(i=>i.checked=false);
+ $('dups').textContent='Already saved from this link: '+r.duplicates.join(', ');show('dupBox',r.duplicates.length>0);document.querySelectorAll('#dupBox label').forEach(l=>l.hidden=false);document.querySelectorAll('input[name=dup]').forEach(i=>i.checked=false);
  show('done',false);show('edit',true);$('edit').scrollIntoView({block:'start'})}
 $('file').onchange=()=>{const f=$('file').files[0];if(!f)return;if(f.size>8*1024*1024){msg('error','The photo must be at most 8 MB.');return}const r=new FileReader();r.onload=()=>setPhoto(r.result);r.readAsDataURL(f)};
 $('noPhoto').onclick=()=>setPhoto('');
@@ -4212,16 +4230,16 @@ $('edit').onsubmit=e=>{e.preventDefault();const targets=chosen('targets'),dup=do
  const ul=$('results');ul.textContent='';let bad=0;d.results.forEach(x=>{const li=document.createElement('li');if(x.error){bad++;li.textContent=x.error}else{const a=document.createElement('a');a.href=x.url;a.target='_blank';a.rel='noopener';a.textContent='Open in '+x.title;li.append(x.replaced?'Replaced. ':'Saved. ',a);x.warnings.forEach(w=>li.append(' Note: '+w+'.'))}ul.append(li);
   if(!x.error){const i=$('targets').querySelector('input[value='+x.app+']');if(i)i.checked=false}});
  show('done',true);if(!bad){show('edit',false)}window.scrollTo(0,0)})};
-// ---- several links: one after the other; stops only for a recipe that needs fixing
+// ---- several links: one after the other; every recipe is shown for review, nothing is saved before that
 const sleep=ms=>new Promise(r=>setTimeout(r,ms)),title=id=>(st.apps.find(a=>a.id===id)||{}).title||id;
-const STATUS={wait:'Waiting',read:'Reading...',save:'Saving...',fix:'Needs fixing: correct it below, then save'};
+const STATUS={wait:'Waiting',read:'Reading...',fix:'Check it below, then save or skip it'};
 function openBatch(items){document.querySelector('input[name=mode][value=skip]').checked=true;batch={items:items.map(x=>({text:x.text,url:x.source,name:'',status:'wait',msg:'',links:[],caption:''})),running:false,stop:false,now:null};show('done',false);show('edit',false);view();tick();draw();window.scrollTo(0,0)}
 function note(it,results){results.forEach(x=>{if(!x.error){it.links.push(x);it.notes=(it.notes||[]).concat(x.warnings)}})}
 function el(tag,text,cls){const e=document.createElement(tag);if(text)e.textContent=text;if(cls)e.className=cls;return e}
 function draw(){if(!batch)return;const I=batch.items,n=s=>I.filter(i=>i.status===s).length,done=I.length-I.filter(i=>STATUS[i.status]).length,bad=n('error'),run=batch.running;
- $('batchTitle').textContent=run?'Importing '+Math.min(done+1,I.length)+' of '+I.length:done===I.length?'Finished: '+n('saved')+' of '+I.length+' saved'+(I.length>n('saved')?', '+(I.length-n('saved'))+' not':''):done?'Stopped after '+done+' of '+I.length:I.length+' links found';
+ $('batchTitle').textContent=run?'Reviewing '+Math.min(done+1,I.length)+' of '+I.length:done===I.length?'Finished: '+n('saved')+' of '+I.length+' saved'+(I.length>n('saved')?', '+(I.length-n('saved'))+' not':''):done?'Stopped after '+done+' of '+I.length:I.length+' links found';
  $('bar').max=I.length;$('bar').value=done;show('start',!run&&n('wait')>0);$('start').textContent=done?'Continue':'Start';show('retry',!run&&bad>1);show('stop',run);show('batchEnd',!run);$('batchTargets').disabled=$('batchMode').disabled=run;
- $('batchHelp').textContent=run?'Keep this page open until it is finished.':done===I.length?'':'Complete recipes are saved by themselves. It stops only for one that needs fixing.';
+ $('batchHelp').textContent=run?'Keep this page open until it is finished.':done===I.length?'':'Each recipe is shown for you to check. Nothing is saved until you choose Save recipe.';
  const ol=$('items');ol.textContent='';I.forEach((it,k)=>{const li=el('li','',it.status==='error'?'bad':'');const a=el('a',it.name||it.url.replace(/^https:\/\/www\./,''));a.href=it.url;a.target='_blank';a.rel='noopener noreferrer';li.append((k+1)+'. ',a);
   const s=el('span','','st'+(STATUS[it.status]&&it.status!=='wait'?' now':''));
   if(it.status==='saved'){s.append(it.links.length&&it.links.every(x=>x.replaced)?'Replaced. ':'Saved. ')}else s.append(STATUS[it.status]||it.msg,' ');
@@ -4234,25 +4252,22 @@ function draw(){if(!batch)return;const I=batch.items,n=s=>I.filter(i=>i.status==
 async function one(it,to,mode){it.status='read';it.msg='';if(mode!=='skip')it.links=[];batch.mode=mode;draw();
  const text=it.caption?it.url+'\n'+it.caption:it.text,r=await post('/api/read',{text,batch:to,mode});
  if(r.known){it.status=it.links.length?'saved':'known';it.msg='Skipped, you already have it: '+r.known.join(', ')+'.';return false}
- const targets=r.targets;it.name=r.name;it.notes=r.leftover.length?[r.leftover.length+(r.leftover.length>1?' lines':' line')+' of the caption not used']:[];
- if(!r.problems.length){it.status='save';draw();const d=await post('/api/save',{recipe:{...r,tags:[]},targets,photo:r.photo,replace:mode==='replace'});note(it,d.results);const bad=d.results.filter(x=>x.error);
-  if(bad.some(x=>x.expired)){const e=new Error(bad.map(x=>x.error).join(' '));e.signin=true;throw e}
-  if(bad.length)throw new Error(bad.map(x=>x.error).join(' '));it.status='saved';return true}
- it.status='fix';batch.now=it;draw();fill(r);show('dupBox',false);$('targets').querySelectorAll('input[data-on]').forEach(i=>i.checked=targets.includes(i.value));
- $('fixTitle').textContent='Link '+(batch.items.indexOf(it)+1)+' of '+batch.items.length+' needs fixing';show('fixTitle',true);$('cancel').textContent='Skip this one';
- const how=await new Promise(res=>{fixing=res});fixing=null;show('fixTitle',false);$('cancel').textContent='Start over';
+ const targets=r.targets;it.name=r.name;it.notes=[];
+ it.status='fix';batch.now=it;draw();fill(r);document.querySelectorAll('#dupBox label').forEach(l=>l.hidden=true);if(mode==='replace'&&r.duplicates.length)$('dups').textContent+='. Saving replaces it, including any changes made to it.';$('targets').querySelectorAll('input[data-on]').forEach(i=>i.checked=targets.includes(i.value));
+ $('fixTitle').textContent='Recipe '+(batch.items.indexOf(it)+1)+' of '+batch.items.length;show('fixTitle',true);$('cancel').textContent='Skip this one';show('halt',true);$('edit').scrollIntoView({block:'start'});
+ const how=await new Promise(res=>{fixing=res});fixing=null;show('fixTitle',false);show('halt',false);$('cancel').textContent='Start over';
  if(how!=='signin'){show('edit',false);setPhoto('')}
  if(how==='saved'){it.name=$('name').value||it.name;it.status='saved'}else if(how==='skip'){it.status='skip';it.msg='Skipped by you.'}else if(how==='signin'){show('edit',false);const e=new Error('Your sign-in has expired.');e.signin=true;throw e}else it.status='wait';
  msg('error','');window.scrollTo(0,0);return true}
 async function go(list,how){if(batch.running)return;const to=chosen('batchTargets');if(!to.length){msg('error','Choose at least one app to save to.');window.scrollTo(0,0);return}
  keep(to);msg('error','');const me=batch,mode=how||document.querySelector('input[name=mode]:checked').value;me.running=true;me.stop=false;let lock=null;try{lock=await navigator.wakeLock.request('screen')}catch(e){}
- let asked=false;list.forEach(i=>i.status='wait');
- for(const it of list){if(me.stop)break;if(asked){draw();for(let t=0;t<st.delay*10&&!me.stop;t++)await sleep(100);if(me.stop)break}
-  try{asked=await one(it,to,mode)}catch(e){asked=true;if(e.signin){it.status='wait';msg('error',e.message.replace(/ Sign in again.*/,'')+' Sign in again at the top, then choose Continue.');window.scrollTo(0,0);break}it.status='error';it.msg=e.message}
+ let asked=0;list.forEach(i=>i.status='wait');
+ for(const it of list){if(me.stop)break;if(asked){draw();while(Date.now()-asked<st.delay*1000&&!me.stop)await sleep(100);if(me.stop)break}
+  const t0=Date.now();try{asked=await one(it,to,mode)?t0:0}catch(e){asked=t0;if(e.signin){it.status='wait';msg('error',e.message.replace(/ Sign in again.*/,'')+' Sign in again at the top, then choose Continue.');window.scrollTo(0,0);break}it.status='error';it.msg=e.message}
   draw()}
  me.running=false;me.now=null;if(lock)lock.release().catch(()=>{});draw()}
 $('start').onclick=()=>go(batch.items.filter(i=>i.status==='wait'));$('retry').onclick=()=>go(batch.items.filter(i=>i.status==='error'));
-$('stop').onclick=()=>{batch.stop=true;$('batchTitle').textContent='Stopping after this one...';if(fixing)fixing('stop')};$('batchEnd').onclick=()=>{reset();$('text').focus()};
+$('stop').onclick=()=>{batch.stop=true;$('batchTitle').textContent='Stopping after this one...';if(fixing)fixing('stop')};$('halt').onclick=()=>$('stop').click();$('batchEnd').onclick=()=>{reset();$('text').focus()};
 window.addEventListener('beforeunload',e=>{if(batch&&batch.running)e.preventDefault()});
 function shared(){const q=new URLSearchParams(location.search);const t=[q.get('title'),q.get('text'),q.get('url')].filter(Boolean).join('\n');if(!t||!st.user)return;history.replaceState(null,'','/');$('text').value=t;$('readForm').requestSubmit()}
 fetch('/api/state').then(r=>r.json()).then(s=>{state(s);shared()}).catch(()=>msg('error','The importer does not answer.'));
@@ -4408,7 +4423,7 @@ Options
   --dry-run               Show what would change; change nothing
   --to APP                With --import: mealie, tandoor or both (default: every app that is on)
   --replace               With --import: overwrite recipes you already have from the same link, including your changes
-  --yes                   Accept defaults for all prompts
+  --yes                   Accept defaults for all prompts; with --import: save without review
   --passphrase-file FILE  Portable backup passphrase (first line); or set MT_BACKUP_PASSPHRASE
   --confirm KEYWORD       Pre-answer a typed confirmation (UNINSTALL, RESTORE)
 
