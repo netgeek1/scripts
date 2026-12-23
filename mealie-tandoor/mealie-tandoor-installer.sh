@@ -4,8 +4,8 @@
 #  Installer and lifecycle manager for two self-hosted recipe managers (Docker):
 #    Mealie   recipes, meal plans, shopping lists   https://github.com/mealie-recipes/mealie
 #    Tandoor  recipes, meal plans, shopping lists   https://github.com/TandoorRecipes/recipes
-#  Install either one or both. Includes a small web page that imports recipes from Instagram links and captions
-#  into them, without AI. Runs on any Docker host.
+#  Install either one or both. Includes a small web page that imports recipes from websites, Instagram, text and
+#  Paprika into them, without AI, and keeps both in step. Runs on any Docker host.
 #
 #  Version   : SCRIPT_VERSION below is the authoritative version string
 #  Changelog : CHANGELOG.md (per-version history)
@@ -24,7 +24,7 @@
 set -Eeuo pipefail
 umask 022
 
-readonly SCRIPT_VERSION="1.7.0"
+readonly SCRIPT_VERSION="1.8.0"
 readonly SCRIPT_NAME="mealie-tandoor-installer"
 SCRIPT_PATH="$(readlink -f "${BASH_SOURCE[0]}")"
 readonly SCRIPT_PATH
@@ -62,7 +62,7 @@ readonly ALL_SERVICES="$ALL_APPS importer"            # have an address
 # -----------------------------------------------------------------------------
 # CONFIG MODEL (host/container settings -> $CONF_FILE)
 # -----------------------------------------------------------------------------
-CONF_KEYS=( INSTALL_DIR DATA_DIR BACKUP_DIR BACKUP_KEEP BACKUP_FORMAT BACKUP_PASSPHRASE_FILE BACKUP_SCHEDULE
+CONF_KEYS=( INSTALL_DIR DATA_DIR BACKUP_DIR BACKUP_KEEP BACKUP_FORMAT BACKUP_PASSPHRASE_FILE BACKUP_SCHEDULE SYNC_SCHEDULE
             BIND_ADDRESS HOST_IP TIMEZONE
             ADMIN_SETUP ADMIN_USER ADMIN_EMAIL
             MEALIE_ENABLED MEALIE_IMAGE MEALIE_VERSION MEALIE_PORT MEALIE_URL MEALIE_CONTAINER MEALIE_MEM_LIMIT
@@ -84,6 +84,7 @@ declare -A CONF_HELP=(
     [BACKUP_FORMAT]="host (restores on this host) | portable (passphrase-encrypted, restores on any host)"
     [BACKUP_PASSPHRASE_FILE]="Root-only file with the portable-backup passphrase, for unattended backups (empty = ask)"
     [BACKUP_SCHEDULE]="Daily backup time HH:MM, or off (each app pauses while it is copied)"
+    [SYNC_SCHEDULE]="Daily time HH:MM to copy new and changed recipes between Mealie and Tandoor, or off"
     [BIND_ADDRESS]="Host address to publish on (0.0.0.0 = all, or one IP; 127.0.0.1 behind a proxy on this host)"
     [HOST_IP]="This host's address on your network, used in links and by Tandoor's address check (empty = detect it)"
     [TIMEZONE]="Container timezone"
@@ -110,7 +111,7 @@ declare -A CONF_HELP=(
     [TANDOOR_WORKERS]="Web server processes; each takes about 200 MB"
     [TANDOOR_IMPORT_LIMIT]="Recipe imports per person per hour; one Instagram recipe takes about 3 to 6 (Tandoor itself uses 60)"
     [TANDOOR_SIGNUP]="yes | no: let anyone who can open Tandoor create an account"
-    [IMPORTER_ENABLED]="yes | no: run the recipe importer page (Instagram links and pasted captions)"
+    [IMPORTER_ENABLED]="yes | no: run the recipe importer page (websites, Instagram, text, Paprika, sync)"
     [IMPORTER_IMAGE]="Python image the importer runs in"
     [IMPORTER_PORT]="Host port for the importer"
     [IMPORTER_URL]="Main address you open the importer at (empty = this host's IP and port)"
@@ -377,7 +378,7 @@ validate_key() {
         BACKUP_KEEP|LOG_MAX_FILE)              valid_uint "$v" ;;
         BACKUP_FORMAT)                         in_list "$v" host portable ;;
         BACKUP_PASSPHRASE_FILE|TLS_CERT_FILE|TLS_KEY_FILE) valid_opt_path "$v" ;;
-        BACKUP_SCHEDULE)                       valid_hhmm "$v" ;;
+        BACKUP_SCHEDULE|SYNC_SCHEDULE)         valid_hhmm "$v" ;;
         BIND_ADDRESS)                          valid_bind "$v" ;;
         HOST_IP)                               [[ -z "$v" ]] || valid_bind "$v" ;;
         TIMEZONE)                              valid_tz "$v" ;;
@@ -458,6 +459,7 @@ set_default_config() {
         [BACKUP_FORMAT]="host"
         [BACKUP_PASSPHRASE_FILE]=""
         [BACKUP_SCHEDULE]="off"
+        [SYNC_SCHEDULE]="off"
         [BIND_ADDRESS]="0.0.0.0"
         [HOST_IP]=""
         [TIMEZONE]="$(detect_timezone)"
@@ -1861,6 +1863,7 @@ show_status() {
     row "HTTPS" "${CFG[TLS_MODE]}$([[ "${CFG[TLS_MODE]}" == files && -r "${CFG[TLS_CERT_FILE]}" ]] && printf '  expires %s' "$(openssl x509 -in "${CFG[TLS_CERT_FILE]}" -noout -enddate 2>/dev/null | cut -d= -f2)")"
     row "Mail" "${CFG[SMTP_HOST]:-off}"
     row "Backups" "${CFG[BACKUP_FORMAT]}, daily: ${CFG[BACKUP_SCHEDULE]}, newest: $(list_backups | head -n1 | xargs -r basename | grep . || echo none)"
+    app_on importer && app_on mealie && app_on tandoor && row "Sync" "Mealie and Tandoor, daily: ${CFG[SYNC_SCHEDULE]}"
     row "Vault" "$([[ -f "$SECRETS_FILE" ]] && printf '%s (%s)' "$SECRETS_FILE" "$(secrets_file_backend)" || echo 'not created')"
     row "Dashboard" "$(dashboard_state)"
     for a in $ALL_APPS; do
@@ -2029,7 +2032,7 @@ render_dd_conf() {
     # docker-dashboard brings its own HTTPS, so it talks to the app directly
     local a=$1 desc
     if [[ "$a" == mealie ]]; then desc="Recipes, meal plans and shopping lists"; else desc="Recipes, meal plans and shopping lists (Tandoor)"; fi
-    [[ "$a" == importer ]] && desc="Import recipes from Instagram into Mealie and Tandoor"
+    [[ "$a" == importer ]] && desc="Import recipes into Mealie and Tandoor, and sync both"
     cat <<EOT
 # Written by $SCRIPT_NAME v$SCRIPT_VERSION, which starts and updates the app itself (MANAGED='no').
 # Remove the next line to keep your own edits: the installer then leaves this file alone.
@@ -2083,6 +2086,9 @@ cron_apply() {
     fi
     [[ "${CFG[TLS_MODE]}" == files ]] && body+="41 4 * * * root $MT_INSTALL_BIN --cert-refresh >/dev/null 2>&1"$'\n'
     { app_on tandoor || app_on importer; } && body+="23 * * * * root $MT_INSTALL_BIN --disk-notice >/dev/null 2>&1"$'\n'
+    if [[ "${CFG[SYNC_SCHEDULE]}" != off ]] && app_on importer && app_on mealie && app_on tandoor; then
+        body+="$((10#${CFG[SYNC_SCHEDULE]##*:})) $((10#${CFG[SYNC_SCHEDULE]%%:*})) * * * root $MT_INSTALL_BIN --sync --yes >/dev/null 2>&1"$'\n'
+    fi
     if [[ -z "$body" ]]; then
         if [[ -f "$CRON_FILE" ]]; then run rm -f -- "$CRON_FILE"; log_ok "Scheduled jobs removed"; fi
         return 0
@@ -2391,7 +2397,7 @@ wizard_apps() {
     ask_yesno MEALIE_ENABLED  "Install Mealie?"
     ask_yesno TANDOOR_ENABLED "Install Tandoor?"
     [[ -n "$(enabled_apps)" ]] || { log_warn "Pick at least one."; is_tty && wizard_apps; }
-    ask_yesno IMPORTER_ENABLED "Add the recipe importer page (Instagram links and pasted captions, no AI)?"
+    ask_yesno IMPORTER_ENABLED "Add the recipe importer page (websites, Instagram, pasted text, Paprika; no AI)?"
     app_on mealie && ask_valid MEALIE_DB "Mealie database (sqlite|postgres)"
     return 0
 }
@@ -2495,7 +2501,6 @@ IMPORT_TOKENS="" IMPORT_NOTE=""
 # importer_run ACTION TARGETS  -- text on stdin; the sign-in goes through stdin as well, never on a command line
 importer_run() { { printf '@tokens\n%s\n%s\n' "$IMPORT_TOKENS" "$2"; cat; } | docker exec -i "${CFG[IMPORTER_CONTAINER]}" python3 /app/importer.py "$1"; }
 
-# import_login TARGETS  -- once per run: Tandoor allows only a few sign-ins a minute
 # Split ingredients, merge duplicates, fix units and names of recipes the apps already have: a backup here, the rest on the page
 clean_recipes() {
     require_installed
@@ -2510,6 +2515,39 @@ clean_recipes() {
     log_ok "Now open $(app_url importer)/#cleanup, sign in and choose Start."
     log_info "To undo everything later: sudo mealie-tandoor --restore FILE, with the backup file named above."
 }
+
+# Copy new and changed recipes between Mealie and Tandoor. Shows the list first; deleted recipes are only mentioned
+sync_apps() {
+    local n age rc=0 note; note="$(importer_dir)/backup.txt"
+    require_installed
+    app_on importer || die "The importer is turned off (--set IMPORTER_ENABLED yes, then --apply)."
+    app_on mealie && app_on tandoor || die "Sync needs both Mealie and Tandoor."
+    docker_up && [[ "$(container_state "${CFG[IMPORTER_CONTAINER]}")" == running ]] || die "The importer is not running (menu 5 / --start)."
+    is_tty || (( ASSUME_YES || DRY_RUN )) || die "Add --yes to sync without a question, or --dry-run to see what would be done."
+    log_step "Sync Mealie and Tandoor"
+    trap cleanup_tmp EXIT
+    WORK_TMP=$(mktemp -d); chmod 700 "$WORK_TMP"
+    import_login "mealie tandoor" || return 0
+    log_info "Comparing the recipes. 300 in each app take about half a minute."
+    echo plan | importer_run sync "mealie tandoor" >"$WORK_TMP/plan" 2>"$WORK_TMP/err" || die "$(cat "$WORK_TMP/err")"
+    n=$(sed -n 's/^# to do: //p' "$WORK_TMP/plan"); sed '/^# /d' "$WORK_TMP/plan"
+    if [[ "${n:-0}" == 0 ]]; then log_ok "Nothing to sync."; return 0; fi
+    (( DRY_RUN )) && { log_info "[dry-run] would sync $n recipe(s)"; return 0; }
+    confirm "Sync $n recipe(s)? Where both apps changed a recipe, Mealie's version stays." y || { log_info "Nothing was changed."; return 0; }
+    age=$(( $(date +%s) - $(cat "$note" 2>/dev/null || echo 0) ))
+    if (( age > 72000 )); then
+        log_info "First a backup, so you can go back. The apps are away for up to a minute."
+        do_backup; wait_ready mealie tandoor || die "Not everything came back after the backup. Nothing was synced."
+        [[ -n "${WORK_TMP:-}" && -d "$WORK_TMP" ]] || { WORK_TMP=$(mktemp -d); chmod 700 "$WORK_TMP"; }
+    fi
+    echo run | importer_run sync "mealie tandoor" || rc=$?
+    (( rc != 4 )) || { import_login "mealie tandoor" || return 1; rc=0; echo run | importer_run sync "mealie tandoor" || rc=$?; }
+    (( rc == 0 )) || die "Not everything was synced; see above. Run it again to go on."
+    log_ok "New and changed recipes are now in both apps."
+    log_info "Deleted recipes and second copies are decided on the page: $(app_url importer)"
+}
+
+# import_login TARGETS  -- once per run: Tandoor allows only a few sign-ins a minute
 import_login() {
     local user=${CFG[ADMIN_USER]} pw rc err="$WORK_TMP/login"
     load_secrets; pw=${SECRETS[ADMIN_PASSWORD]:-}
@@ -2604,8 +2642,8 @@ import_recipe() {   # import_recipe [LINKS|-]
     elif [[ -n "$in" ]]; then printf '%s\n' "$in" >"$t"
     else
         is_tty || die "Give one or more links, or - to read links or a caption from stdin."
-        read -rp "  Instagram links, with spaces between (Enter = paste links or a caption in the editor): " link || true
-        if [[ -n "$link" ]]; then printf '%s\n' "$link" >"$t"; else : >"$t"; open_editor "$t" || return 1; fi
+        read -rp "  Links to recipes, with spaces between (Enter = paste links or a recipe in the editor): " link || true
+        if [[ -n "$link" ]]; then tr -s " " "\n" <<<"$link" >"$t"; else : >"$t"; open_editor "$t" || return 1; fi
     fi
     [[ -n "$(tr -d '[:space:]' <"$t")" ]] || { log_info "Nothing to import."; return 0; }
     is_tty || (( ASSUME_YES || DRY_RUN )) || die "Recipes are shown for review before they are saved, and that needs a terminal. Add --yes to save without review."
@@ -2908,7 +2946,8 @@ main_menu() {
         printf '   3) Apply (settings -> containers)  4) Updates...\n'
         printf '   5) Start   6) Stop   7) Restart    8) Status   9) Logs\n'
         printf '   A) Addresses (IP, port, names)     P) New admin password\n'
-        printf '   I) Import recipes from Instagram   C) Clean up recipes\n'
+        printf '   I) Import recipes                  C) Clean up recipes\n'
+        printf '   Y) Sync Mealie and Tandoor\n'
         printf '  %sMaintenance%s\n' "$B" "$NC"
         printf '   B) Backup   R) Restore...   K) Disk use and cleanup   U) Uninstall...\n'
         printf '   F) Pull images again               T) Toggle dry-run   S) Self-test   0) Quit\n\n'
@@ -2927,6 +2966,7 @@ main_menu() {
             p) menu_action set_admin_password ;;
             i) menu_action import_recipe ;;
             c) menu_action clean_recipes ;;
+            y) menu_action sync_apps ;;
             b) ask f "Backup type: 1 = this host only, 2 = portable (passphrase, any host)" "$([[ ${CFG[BACKUP_FORMAT]} == portable ]] && echo 2 || echo 1)"
                if [[ "$f" == 2 ]]; then BACKUP_FORMAT_OPT=portable; else BACKUP_FORMAT_OPT=host; fi
                menu_action do_backup; BACKUP_FORMAT_OPT="" ;;
@@ -2953,21 +2993,26 @@ restart_installed() { require_installed; stack_restart; }
 emit_importer() {
     cat <<'IMPORTER_PY'
 #!/usr/bin/env python3
-"""Recipe importer: turns an Instagram link or a pasted caption into a recipe in Mealie and/or Tandoor.
+"""Recipe importer: turns a link, a web page or pasted text into a recipe in Mealie and/or Tandoor, and keeps the two in step.
 
-No AI: it reads the usual caption layouts, shows the result for correction, and only then saves.
+No AI: it reads the usual layouts, shows the result for correction, and only then saves.
 Part of mealie-tandoor-installer. Author: netgeek1 & Claude (Anthropic). License: MIT.
-Standard library only. People sign in with their own Mealie or Tandoor account; nothing is stored on disk.
+Standard library only. People sign in with their own Mealie or Tandoor account; no password is stored on disk.
 """
 import base64
 import hashlib
 import html
+import html.parser
+import http.client
 import http.cookies
 import http.server
+import ipaddress
 import json
 import os
 import re
 import secrets
+import socket
+import ssl
 import sys
 import threading
 import time
@@ -2977,6 +3022,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
+import zlib
 
 VERSION = os.environ.get("MT_VERSION", "dev")
 APPS = {k: v for k, v in (("mealie", os.environ.get("MT_MEALIE_API", "")), ("tandoor", os.environ.get("MT_TANDOOR_API", ""))) if v}
@@ -3023,6 +3069,13 @@ RATING = re.compile(r"(\b\d{1,2}(?:[.,]\d+)?\s*/\s*10\b(?!\s*(?:cup|tsp|tbsp|oz|
 EPISODE = re.compile(r"\b(?:episode|ep\.?|day|part|week|no\.?|recipe)\s*#?\s*\d{1,4}\b(?:\s*(?:of|/)\s*\d+)?", re.I)
 NOT_FOOD = re.compile(r"^(?:optional toppings?|full recipe|base recipe|my version|get creative!?|freeze|enjoy!?|verdict|other .{0,20}thoughts|eat them)$", re.I)
 FACT = re.compile(r"^[~≈]?\s*(?:\d[\d.,]*\s*g?\s*(?:of )?%s|%s\s*(?:\([^)]*\))?\s*[:\-–—=]\s*[~≈]?\s*\d.*|makes (?:about )?\d.{0,60}|macros?\b.{0,40})$" % (NUTR_WORD, NUTR_WORD), re.I)
+
+
+# lines a website puts around a recipe; times and servings are read from the whole text
+AROUND = re.compile(r"^(?:jump to .{0,30}|(?:print|pin|save|share|rate)(?: (?:this|the))?(?: recipe)?|(?:\d+x[ /|]*){2,}|home\s*[»›>/].*|cook mode.*|prevent your screen.*|(?:us customary|metric|original recipe yields.*)(?:\W+(?:us customary|metric))?"
+                    r"|by .{2,40}\|.*|(?:\d[\d.,]* )?(?:from )?\d[\d,]* (?:comments?|reviews?|votes?|ratings?)\b.*|\d(?:\.\d+)? (?:stars? )?from \d.*|(?:published|updated|last updated)\b.{0,40}\d{4}.*"
+                    r"|(?:prep(?:aration)?|cook(?:ing)?|total|additional|active|rest(?:ing)?|chill(?:ing)?|marinat(?:e|ing)) time\s*[:\-–].*|(?:servings?|yields?|course|cuisine|author|equipment|keywords?|cost|level|difficulty)\s*:.*)$", re.I)
+GREETING = re.compile(r"^(?:hi|hello|hey|dear|good (?:morning|afternoon|evening))\b.{0,80}$|^(?:from|to|cc|sent|date|subject|fwd?|re)\s*:.*$|^(?:love|cheers|thanks|enjoy|xo+|best|regards|sincerely|sent from my)\b.{0,30}$", re.I)
 
 
 def pick_name(intro):
@@ -3205,6 +3258,10 @@ def parse_caption(text):
         if not num and CREDIT.search(t) and (re.search(r"@\w", t) or not bul and re.match(r"(?:recipe |full |all )?(?:credit|inspir|adapted|recipe by|recipe from)", t, re.I)):
             credit.append(re.split(r"\s[—–-]\s|(?<=[.!])\s", t)[0].rstrip(" .!") + ".")
             continue
+        if not num and AROUND.match(t) or not (bul or num) and GREETING.match(t) and (not ingr or steps):
+            if not re.match(r"(?:prep|cook|serv|yield|total)", t, re.I):
+                extra.append(t)
+            continue
         key = t.rstrip(":").strip()
         head = t.endswith(":") or (len(key) > 2 and key.upper() == key and key.lower() != key and not re.search(r"\d", key))
         nxt = next((shape(x) for x in lines[i + 1:] if shape(x)[2]), (False, False, ""))
@@ -3282,6 +3339,9 @@ def parse_caption(text):
             notes.append(t)
             continue
         if mode == "ingr":
+            if ingr and not (bul or num or gap[i]) and t[0].islower() and (re.search(r"(?:,|-|\b(?:and|or|with|of|for|the|to|in|a|an|into|plus))$", ingr[-1]) or ingr[-1].count("(") > ingr[-1].count(")")):
+                ingr[-1] += " " + t                                    # a line that was only wrapped, as in text copied from a PDF
+                continue
             if num and not (QTY.match(t) and len(t) <= 80):
                 mode = "steps"
                 steps.append(t)
@@ -3738,7 +3798,7 @@ def save_tandoor(token, r, photo, old=None):
         raise Problem("Tandoor: %s" % ((out or {}).get("msg") or "it did not understand the recipe"))
     d["description"] = facts_line(r.get("description", ""), n)
     d["name"] = r["name"][:128]
-    d["servings"], d["servings_text"] = d.get("servings") or 1, (d.get("servings_text") or "")[:32]
+    d["servings"], d["servings_text"] = d.get("servings") or 1, "" if d.get("servings_text") in (None, "None") else d["servings_text"][:32]       # "None" as a word is what Tandoor makes of a missing one
     for k in ("working_time", "waiting_time"):
         d[k] = d.get(k) or 0
     d["keywords"] = [{"name": t, "label": t} for t in r.get("tags") or []]
@@ -3784,17 +3844,19 @@ def saved_copies(tokens, source):
         return out
     m = re.match(r"https?://(?:www\.)?instagram\.com/(?:[\w.]+/)?(?:reels?|p|tv)/([\w-]{5,40})", source, re.I)
     code = m.group(1) if m else ""
-    same = lambda url: re.search(r"/(?:reels?|p|tv)/%s(?![\w-])" % re.escape(code), url or "")
+    same = lambda url: re.search(r"/(?:reels?|p|tv)/%s(?![\w-])" % re.escape(code), url or "") if code else address_key(url) == address_key(source)
+    bare = source.rstrip("/")
+    other = [bare, bare + "/"] if "?" not in bare else [source]            # with and without the slash at the end
     for app, token in tokens.items():
         try:
             if app == "mealie":
-                rule = 'orgURL LIKE "%%/%s%%"' % code if code else 'orgURL = "%s"' % source.replace('"', "")
+                rule = 'orgURL LIKE "%%/%s%%"' % code if code else 'orgURL LIKE "%%%s%%"' % re.sub(r'^https?://(?:www\.)?|["%_]+.*$', "", bare)
                 q = urllib.parse.urlencode({"queryFilter": rule, "perPage": 50})
                 _, d = api(app, token, "GET", "/api/recipes?" + q)
-                found = [{"name": x["name"], "id": x["slug"]} for x in (d or {}).get("items", []) if not code or same(x.get("orgURL"))]
+                found = [{"name": x["name"], "id": x["slug"]} for x in (d or {}).get("items", []) if same(x.get("orgURL"))]
             else:
                 found = []
-                for url in dict.fromkeys([source] + ["https://www.instagram.com/%s/%s/" % (k, code) for k in ("p", "reel") if code]):
+                for url in dict.fromkeys([source] + ([] if code else other) + ["https://www.instagram.com/%s/%s/" % (k, code) for k in ("p", "reel") if code]):
                     found += [x for x in tandoor_copies(token, url) if x["id"] not in [y["id"] for y in found]]
             out += [{"app": app, "name": x["name"], "id": x["id"]} for x in found]
         except (Expired, Busy):                          # not knowing is not the same as "you do not have it"
@@ -3808,24 +3870,412 @@ def describe(copies):
     return ["%s (%s)" % (c["name"], TITLE[c["app"]]) for c in copies]
 
 
+# ---------------------------------------------------------------------------
+# WEBSITES  (any public page; never an address inside a private network)
+# ---------------------------------------------------------------------------
+WEBLINK = re.compile(r"^[\s\d.)*•\-–<]*(https?://[^\s<>\"']+)[>\s]*$", re.I | re.M)
+
+
+def public_addresses(host, port):
+    """The addresses of a website. The connection then goes to exactly these, so a name cannot point somewhere else a moment later."""
+    try:
+        found = list(dict.fromkeys(x[4][0].split("%")[0] for x in socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)))
+    except (OSError, UnicodeError):
+        raise Problem("There is no website called %s." % host)
+    for a in found:
+        ip = ipaddress.ip_address(a)
+        ip = getattr(ip, "ipv4_mapped", None) or ip
+        if not ip.is_global or ip.is_multicast:
+            raise Problem("%s is inside a private network. The importer only opens public websites." % host)
+    return found
+
+
+def connect_public(conn):
+    last = None
+    for a in public_addresses(conn.host, conn.port):
+        try:
+            return socket.create_connection((a, conn.port), conn.timeout)
+        except OSError as e:
+            last = e
+    raise last or OSError("no address")
+
+
+class PublicHTTP(http.client.HTTPConnection):
+    def connect(self):
+        self.sock = connect_public(self)
+
+
+class PublicHTTPS(http.client.HTTPSConnection):
+    def connect(self):
+        self.sock = self._context.wrap_socket(connect_public(self), server_hostname=self.host)
+
+
+class WebHTTP(urllib.request.HTTPHandler):
+    def http_open(self, req):
+        return self.do_open(PublicHTTP, req)
+
+
+class WebHTTPS(urllib.request.HTTPSHandler):
+    def https_open(self, req):
+        return self.do_open(PublicHTTPS, req, context=ssl.create_default_context())
+
+
+WEB = INTERNET if urllib.request.getproxies() else urllib.request.build_opener(urllib.request.ProxyHandler({}), WebHTTP, WebHTTPS, NoRedirect)
+
+
+def web_url(link):
+    """A link without its tracking parameters"""
+    u = urllib.parse.urlsplit(link.strip().rstrip(".,;"))
+    query = [(k, v) for k, v in urllib.parse.parse_qsl(u.query, keep_blank_values=True) if not re.match(r"utm_|fbclid$|gclid$|igsh|mc_[ce]id$|ref$|epik$", k, re.I)]
+    return urllib.parse.urlunsplit((u.scheme.lower(), u.netloc, u.path or "/", urllib.parse.urlencode(query), ""))
+
+
+def fetch_web(url, accept="text/html,application/xhtml+xml", limit=6 * 1024 * 1024, referer=""):
+    """-> (final address, headers, content). Every redirect is checked like the first address."""
+    for _ in range(7):
+        u = urllib.parse.urlsplit(url)
+        try:
+            port = u.port
+        except ValueError:
+            port = -1
+        if u.scheme not in ("http", "https") or not u.hostname or u.username or port not in (None, 80, 443):
+            raise Problem("That is not the address of a public web page.")
+        if WEB is INTERNET and (re.fullmatch(r"[\d.:a-f\[\]]+|localhost|[^.]+", u.hostname, re.I) or re.search(r"\.(?:local|lan|home|internal|arpa)$", u.hostname, re.I)):
+            public_addresses(u.hostname, port or 443)
+        url = urllib.parse.urlunsplit((u.scheme, u.netloc, urllib.parse.quote(u.path or "/", safe="/%:@!$&'()*+,;=~-._"), urllib.parse.quote(u.query, safe="=&%:@!$'()*+,;/?~-._"), ""))
+        head = {"User-Agent": UA, "Accept": accept, "Accept-Language": "en-US,en;q=0.8"}
+        if referer:
+            head["Referer"] = referer
+        code, headers, body = call(WEB, "GET", url, headers=head, timeout=20, limit=limit)
+        if code in (301, 302, 303, 307, 308) and headers.get("Location"):
+            url = urllib.parse.urljoin(url, headers["Location"])
+            continue
+        if body[:2] == b"\x1f\x8b":
+            body = zlib.decompressobj(31).decompress(body, limit)
+        if code != 200:
+            raise Problem("%s did not give the page to the importer (error %d)." % (u.hostname, code))
+        return url, headers, body
+    raise Problem("%s keeps forwarding to another address." % urllib.parse.urlsplit(url).hostname)
+
+
+def web_photo(urls, referer):
+    for url in [x for x in urls if x][:3]:
+        try:
+            _, _, data = fetch_web(urllib.parse.urljoin(referer, url), "image/jpeg,image/png,image/webp,image/gif", MAX_IMAGE, referer)
+        except (Problem, ValueError, zlib.error):
+            continue
+        if sniff(data):
+            return data
+    return b""
+
+
+def any_photo(url):
+    """A photo named in the terminal's recipe file"""
+    if not url or host_ok(url, "cdninstagram.com", "fbcdn.net"):
+        return fetch_photo(url)
+    return web_photo([url], url)
+
+
+def is_page(text):
+    head = text.lstrip()[:3000]
+    return bool(re.match(r"<(?:!doctype|html|head|body|\?xml)\b", head, re.I) or "application/ld+json" in text and "<script" in text or head[:1] in "[{" and re.search(r'"@type"\s*:\s*(?:\[\s*)?"Recipe"', text))
+
+
+class Reader(html.parser.HTMLParser):
+    """The visible text of a page, one block per line"""
+    SKIP = {"script", "style", "nav", "footer", "aside", "form", "button", "svg", "select", "noscript", "iframe", "template"}
+    BLOCK = {"p", "div", "li", "ul", "ol", "h1", "h2", "h3", "h4", "h5", "h6", "br", "tr", "section", "article", "table", "dt", "dd", "dl", "blockquote", "figure", "hr", "header", "main", "label"}
+
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.out, self.skip = [], []
+
+    def handle_starttag(self, tag, attrs):
+        if tag in self.SKIP:
+            self.skip.append(tag)
+        elif tag in self.BLOCK:
+            self.out.append("\n\u2022 " if tag == "li" else "\n")
+
+    def handle_endtag(self, tag):
+        if tag in self.SKIP and tag in self.skip:
+            while self.skip.pop() != tag:
+                pass
+        elif tag in self.BLOCK:
+            self.out.append("\n")
+
+    def handle_data(self, data):
+        if not self.skip:
+            self.out.append(re.sub(r"\s+", " ", data))
+
+
+def page_text(page):
+    r = Reader()
+    try:
+        r.feed(page)
+        r.close()
+    except (AssertionError, ValueError):
+        pass
+    text = re.sub(r"[ \t]+", " ", "".join(r.out))
+    return re.sub(r"\n\s*\n+", "\n\n", re.sub(r"\u2022 \s*\n\s*", "\u2022 ", text)).strip()
+
+
+def untag(s):
+    s = html.unescape(str(s or ""))
+    if re.search(r"</?(?:p|br|li|div|span|ol|ul|h\d)\b", s, re.I):
+        s = re.sub(r"\s+", " ", s)                       # in HTML only the tags make new lines
+    if "<" in s:
+        s = re.sub(r"<(?:br|/p|/li|/div|/h\d)\b[^>]*>", "\n", s, flags=re.I)
+        s = re.sub(r"</?[a-z][^>]*>", "", s, flags=re.I)
+    return tidy(s)
+
+
+def as_list(x):
+    return x if isinstance(x, list) else [] if x in (None, "") else [x]
+
+
+def recipe_data(page):
+    """Every schema.org Recipe in the page's data blocks"""
+    out = []
+
+    def walk(x, depth):
+        if depth > 12:
+            return
+        if isinstance(x, list):
+            for y in x[:500]:
+                walk(y, depth + 1)
+        elif isinstance(x, dict):
+            if any(str(t).rsplit("/", 1)[-1].lower() == "recipe" for t in as_list(x.get("@type"))):
+                out.append(x)
+            else:
+                for y in x.values():
+                    if isinstance(y, (dict, list)):
+                        walk(y, depth + 1)
+    blocks = re.findall(r"<script\b[^>]*application/ld\+json[^>]*>(.*?)</script>", page, re.I | re.S) or ([page] if page.lstrip()[:1] in ("{", "[") else [])
+    for b in blocks[:50]:
+        b = re.sub(r"^\s*(?:<!--|//\s*<!\[CDATA\[|<!\[CDATA\[)|(?:-->|//\s*\]\]>|\]\]>)\s*$", "", b).strip().rstrip(";")
+        for text in (b, re.sub(r",(\s*[}\]])", r"\1", b), html.unescape(b)):
+            try:
+                walk(json.loads(text, strict=False), 0)
+                break
+            except (ValueError, RecursionError):
+                continue
+    return out
+
+
+def step_lines(x, depth=0):
+    """schema.org instructions, however they are nested -> lines; a section's name is a heading"""
+    if depth > 6:
+        return []
+    if isinstance(x, str):
+        return [re.sub(r"^(?:step\s*)?\d{1,2}\s*[.):]\s+(?=\S)", "", ln, flags=re.I) for ln in untag(x).split("\n") if ln.strip()]
+    if isinstance(x, list):
+        return [ln for y in x for ln in step_lines(y, depth + 1)]
+    if not isinstance(x, dict):
+        return []
+    inner = x.get("itemListElement") or x.get("steps")
+    kind = str(as_list(x.get("@type"))[:1])
+    name = untag(x.get("name")).replace("\n", " ")
+    if "Section" in kind:
+        lines = step_lines(inner if inner else x.get("text"), depth + 1)
+        return ([name.rstrip(": ")[:58] + ":"] if name and lines else []) + lines
+    if x.get("text"):
+        return step_lines(str(x["text"]), depth + 1)
+    if inner:
+        return step_lines(inner, depth + 1)
+    return step_lines(x["item"], depth + 1) if isinstance(x.get("item"), dict) else [name] if name else []
+
+
+def picture_urls(x):
+    out = []
+    for y in as_list(x):
+        y = (y.get("url") or y.get("contentUrl")) if isinstance(y, dict) else y
+        out += [z for z in as_list(y) if isinstance(z, str)]
+    return out
+
+
+def from_data(d):
+    """One schema.org Recipe -> the form the editor uses"""
+    ingr = []
+    for x in as_list(d.get("recipeIngredient") or d.get("ingredients")):
+        ingr += [ln for ln in (plain(BULLET.sub("", y)) for y in untag(x if isinstance(x, str) else (x or {}).get("name") if isinstance(x, dict) else "").split("\n")) if ln]
+    steps = [plain(x) for x in step_lines(d.get("recipeInstructions"))]
+    if len(steps) == 1 and len(steps[0]) > 200:
+        steps = re.split(r"(?<=[.!])\s+(?=[A-Z])", steps[0])
+    said = [untag(x).replace("\n", " ") for x in as_list(d.get("recipeYield") or d.get("yield"))]
+    servings = max(said, key=lambda t: (bool(re.search(r"\d", t)), bool(re.search(r"[a-z]", t, re.I)), -len(t)), default="")
+    servings = re.sub(r"^(?:serves|servings|makes|yields?|yield)\s*:?\s*", "", servings, flags=re.I)
+    if re.fullmatch(r"\d+(?:\s*[-–]\s*\d+)?", servings):
+        servings += " serving" if servings == "1" else " servings"
+    n = d.get("nutrition") if isinstance(d.get("nutrition"), dict) else {}
+    facts = {}
+    for key, field in (("calories", "calories"), ("protein", "proteinContent"), ("carbs", "carbohydrateContent"), ("fat", "fatContent"), ("fiber", "fiberContent")):
+        m = re.search(r"\d[\d,]*(?:\.\d+)?", untag(n.get(field)))
+        if m:
+            facts[key] = m[0].replace(",", "")
+    prep, cook, total = (duration(d.get(k)) for k in ("prepTime", "cookTime", "totalTime"))
+    if total > prep and not cook:
+        cook = total - prep
+    words = []
+    for x in as_list(d.get("keywords")) + as_list(d.get("recipeCategory")) + as_list(d.get("recipeCuisine")):
+        words += [t.strip() for t in untag(x if isinstance(x, str) else x.get("name") if isinstance(x, dict) else "").split(",")]
+    tags = list({t.lower(): t for t in words if 2 < len(t) <= 30}.values())[:12]
+    about, _ = shorten(untag(d.get("description")).replace("\n", " "), 400)
+    return {"name": untag(d.get("name") or d.get("headline")).replace("\n", " ")[:250], "description": about, "servings": servings[:100], "ingredients": ingr[:400], "steps": [x for x in steps if x][:400],
+            "nutrition": facts, "prep": prep, "cook": cook, "tags": tags, "leftover": [], "extra": [], "doubts": [], "author": "", "image": "",
+            "caption": "\n".join(ingr + [""] + steps), "photos": picture_urls(d.get("image"))}
+
+
+STOP = re.compile(r"^(?:nutrition(?:al)?\b.{0,30}|(?:\d+ )?(?:comments?|reviews?|replies|responses)\b.{0,20}|leave a .{0,30}|related\b.{0,30}|(?:more|other|similar|latest|popular|recent) .{0,30}|you (?:may|might|will|'ll) (?:also )?.{0,30}"
+                  r"|share\b.{0,30}|print\b.{0,20}|pin\b.{0,20}|save\b.{0,20}|rate\b.{0,30}|did you .{0,40}|join\b.{0,30}|subscribe\b.{0,30}|newsletter|tags?\b.{0,40}|categories|filed under.{0,30}|about (?:the author|me)|posted (?:in|by|on)\b.{0,40}|advertisement|equipment|video)[:?!]?$", re.I)
+
+
+def cut_text(text, title=""):
+    """From a whole page or a long document only the recipe: a bit before the ingredients to the end of the steps. '' when it has no such headings"""
+    lines = [x.strip() for x in text.split("\n")]
+    bare = [plain(BULLET.sub("", x)).rstrip(":").strip() for x in lines]
+    best = ""
+    for i, t in enumerate(bare):
+        if not (t and len(t) <= 40 and H_INGR.match(t)):
+            continue
+        how = next((k for k in range(i + 1, min(len(bare), i + 160)) if bare[k] and len(bare[k]) <= 40 and H_METHOD.match(bare[k]) and not QTY.match(bare[k])), None)
+        if not how or sum(bool(x) for x in bare[i + 1:how]) < 2:
+            continue
+        end = next((k for k in range(how + 2, len(bare)) if bare[k] and STOP.match(bare[k])), len(bare))
+        facts = [x for x in bare[max(0, i - 25):i] if re.match(r"(?:serves|servings?|makes|yields?|prep|cook|total)\b.{0,40}$", x, re.I)]
+        facts += [x for x in bare[end:end + 25] if len(re.findall(NUTR_WORD + r"\W*\d|\d\W*g?\W*" + NUTR_WORD, x, re.I)) >= 1][:6] if end < len(bare) and re.match("nutr", bare[end], re.I) else []
+        name = title or next((x for x in bare[:i] if x and not re.match(r"(?:serves|servings?|makes|yields?|prep|cook|total|by|jump to|home)\b", x, re.I) and 3 < len(x) <= 90), "")
+        got = "\n".join([name, ""] + [x for x in facts if not re.search(NUTR_WORD, x, re.I)] + ["", "Ingredients:"] + lines[i + 1:how] + ["", "Method:"] + lines[how + 1:end]
+                        + (["", "Nutrition:"] + [x for x in facts if re.search(NUTR_WORD, x, re.I)] if any(re.search(NUTR_WORD, x, re.I) for x in facts) else []))
+        if len(got) > len(best) and (not best or len(got) < 3 * len(best)):
+            best = got
+    return best
+
+
+def page_title(page):
+    m = re.search(r"<h1\b[^>]*>(.*?)</h1>", page, re.I | re.S)
+    t = untag(m[1]).replace("\n", " ") if m else ""
+    if not 3 < len(t) <= 120:
+        m = re.search(r"<title\b[^>]*>(.*?)</title>", page, re.I | re.S)
+        t = meta(page, "og:title") or (untag(m[1]) if m else "")
+        t = re.split(r"\s[|–—]\s|\s-\s(?=[^-]*$)", t.replace("\n", " "))[0]
+    return t.strip()[:200]
+
+
+def library_read(tokens, page, url):
+    """recipe-scrapers, which both apps contain, knows the layout of several hundred sites -> recipe or None. Leaves nothing behind in Mealie."""
+    data = {"data": page, "url": url}
+    if "tandoor" in tokens:
+        code, d = api("tandoor", tokens["tandoor"], "POST", "/api/recipe-from-source/", data, ok=None)
+        d = (d or {}).get("recipe") if code == 200 and isinstance(d, dict) else None
+        if d:
+            ingr = [i.get("original_text") or tandoor_line(i) for t in d.get("steps") or [] for i in t.get("ingredients") or []]
+            steps = [y for t in d.get("steps") or [] for y in step_lines(t.get("instruction") or "")]
+            if len(ingr) > 1 and steps:
+                return {"name": d.get("name") or "", "description": "", "servings": "%s %s" % (d["servings"], re.sub(r"^(?:serves|serving|makes|yields?)\b.*$|^$", "servings", (d.get("servings_text") or "").strip(), flags=re.I)) if d.get("servings") else "", "ingredients": ingr, "steps": steps,
+                        "prep": int(d.get("working_time") or 0), "cook": int(d.get("waiting_time") or 0), "photos": [d["image_url"]] if d.get("image_url") else []}
+    if "mealie" in tokens:
+        code, slug = api("mealie", tokens["mealie"], "POST", "/api/recipes/create/html-or-json", dict(data, includeTags=False), ok=None)
+        if code == 201 and isinstance(slug, str):
+            path = "/api/recipes/" + urllib.parse.quote(slug)
+            try:
+                _, d = api("mealie", tokens["mealie"], "GET", path)
+            finally:
+                api("mealie", tokens["mealie"], "DELETE", path, ok=None)
+            ingr = [x.get("originalText") or x.get("note") or x.get("display") or "" for x in d.get("recipeIngredient") or []]
+            steps = [y for x in d.get("recipeInstructions") or [] for y in step_lines(x.get("text") or "")]
+            if len(ingr) > 1 and steps:
+                return {"name": d.get("name") or "", "description": d.get("description") or "", "servings": "%g servings" % d["recipeServings"] if d.get("recipeServings") else "", "ingredients": ingr, "steps": steps, "photos": []}
+    return None
+
+
+def read_page(page, url, tokens, picked=""):
+    """A web page (its HTML) -> recipe. picked: text that was selected on the page; it wins over everything else"""
+    title, photos = page_title(page), []
+    if len(picked) > 60:
+        first, _, below = picked.strip().partition("\n")
+        first = first.strip()
+        if 3 < len(first) <= 90 and first[-1] not in ".!?:," and not QTY.match(first) and not H_INGR.match(first) and not H_METHOD.match(first):
+            title, picked = first, below
+        r = parse_caption(cut_text(picked, title) or title + "\n\n" + picked)
+        if not problems(r):
+            r["photos"] = [meta(page, "og:image")]
+            return r
+    found = [from_data(d) for d in recipe_data(page)]
+    if found:
+        r = max(found, key=lambda x: (bool(x["steps"]), len(x["ingredients"]), len(x["steps"])))
+        r["name"] = r["name"] or title
+        r["photos"] = r["photos"] + [meta(page, "og:image")]
+        if r["ingredients"] and r["steps"]:
+            if sum(bool(x["ingredients"] and x["steps"]) for x in found) > 1:
+                r["doubts"].append("This page has %d recipes; this is the longest one." % sum(bool(x["ingredients"] and x["steps"]) for x in found))
+            return r
+        photos = r["photos"]
+    text = page_text(page)
+    got = library_read(tokens, page, url) if "<" in page[:500] else None
+    if got:
+        r = parse_caption(cut_text(text, title))
+        r.update(got, leftover=[], extra=[], doubts=[], tags=[], name=got["name"] or title, caption="\n".join(got["ingredients"] + [""] + got["steps"]))
+    else:
+        r = parse_caption(cut_text(text, title))
+        if not r["ingredients"] and found:
+            return max(found, key=lambda x: len(x["ingredients"]) + len(x["steps"]))
+        r["photos"] = []
+        if r["ingredients"] or r["steps"]:
+            r["doubts"].append("This page has no recipe data, so its text was read. Compare it with the original.")
+    r["photos"] = r["photos"] + photos + [meta(page, "og:image")]
+    return r
+
+
+def page_from_web(link):
+    """-> (address of the recipe, HTML)"""
+    try:
+        url, headers, body = fetch_web(web_url(link))
+    except zlib.error:
+        raise Problem("The page could not be read.")
+    except Problem as e:
+        raise Problem("%s Open the recipe in your browser and use the Send to importer button, or paste the recipe's text below the link." % e)
+    kind = headers.get("Content-Type", "") if headers else ""
+    if not re.search(r"html|xml|json|text/plain|^$", kind):
+        raise Problem("That link is not a web page (%s)." % kind.split(";")[0])
+    m = re.search(rb"charset=[\"']?([\w-]+)", kind.encode() + b" " + body[:3000], re.I)
+    try:
+        page = body.decode(m[1].decode() if m else "utf-8", "replace")
+    except LookupError:
+        page = body.decode("utf-8", "replace")
+    return own_address(page, url), page
+
+
+def own_address(page, url):
+    """The address a page gives itself, when that is on the same site"""
+    m = re.search(r"<link\b[^>]*rel=[\"']?canonical[\"']?[^>]*>", page, re.I)
+    m = re.search(r"href=[\"']?([^\"'\s>]+)", m[0], re.I) if m else None
+    own = html.unescape(m[1]) if m else meta(page, "og:url")
+    host = lambda x: re.sub(r"^(?:www|m|amp)\.", "", (urllib.parse.urlsplit(x).hostname or "").lower())
+    own = urllib.parse.urljoin(url, own) if own else url
+    return web_url(own if not url or host(own) == host(url) and len(urllib.parse.urlsplit(own).path) > 1 else url) if own or url else ""
+
+
 def split_input(text):
     """Text with several links -> one item per post, each with the caption pasted below it, if any"""
     text = (text or "").strip()
+    if is_page(text):
+        return [{"text": text, "source": ""}]
     cuts, end = [], 0
-    for m in LINK.finditer(text):
+    links = sorted([(m.start(), m.end(), m[0], True) for m in LINK.finditer(text)] + [(m.start(1), m.end(1), m[1], False) for m in WEBLINK.finditer(text) if not LINK.match(m[1])])
+    for start, stop, found, insta in links:
         try:
-            clean = post_url(m.group(0)) or m.group(0)
-        except Problem:
+            clean = (post_url(found) or found) if insta else web_url(found)
+        except (Problem, ValueError):
             continue
         # A link inside a pasted caption belongs to that caption; one on its own line, or right after another link, starts a new post
-        line = text[text.rfind("\n", 0, m.start()) + 1:m.start()]
-        if not cuts or len(text[end:m.start()].strip()) < 80 or re.match(r"^[\s\d.)*•\-–]*$", line):
-            cuts.append((m.start(), clean))
-        end = m.end()
+        line = text[text.rfind("\n", 0, start) + 1:start]
+        if not cuts or len(text[end:start].strip()) < 80 or insta and re.match(r"^[\s\d.)*•\-–]*$", line):
+            cuts.append((start, clean))
+        end = stop
     items, seen = [], {}
     for i, (start, clean) in enumerate(cuts):
         part = text[start if i else 0:cuts[i + 1][0] if i + 1 < len(cuts) else len(text)].strip()
-        key = clean.rstrip("/").rsplit("/", 1)[-1] if "/share/" not in clean else clean
+        key = address_key(clean) if "/share/" not in clean else clean
         if key in seen:
             if len(part) > len(items[seen[key]]["text"]) + 80:
                 items[seen[key]]["text"] = part
@@ -3837,6 +4287,15 @@ def split_input(text):
     if len(items) == 1:
         items[0]["text"] = text
     return items or [{"text": text, "source": ""}]
+
+
+def first_link(text):
+    """The post or page a text begins with or mentions on a line of its own, or None"""
+    m = LINK.search(text)
+    if m:
+        return post_url(m[0])
+    m = None if is_page(text) else WEBLINK.search(text)
+    return web_url(m[1]) if m else None
 
 
 def via_mealie(token, link):
@@ -3909,11 +4368,41 @@ def us_kitchen(r, us=True, check=True):
         r["doubts"].append("Calories and servings do not fit together: %g calories, %s servings, but the ingredients add up to about %d calories." % (stated, n[0], round(total, -1)))
 
 
+def read_web(tokens, us, link="", page="", picked="", rest=""):
+    """A website: its link, its HTML, or its link with the recipe's text below it -> recipe for the editor, photo bytes"""
+    source = web_url(link) if link else ""
+    if rest:
+        r = parse_caption(cut_text(rest) or rest)
+        r["photos"] = []
+    else:
+        if page:
+            source = own_address(page, source)
+        else:
+            source, page = page_from_web(link)
+        r = read_page(page, source, tokens, picked)
+        if not r["ingredients"] and not r["steps"]:
+            raise Problem("No recipe was found on this page. Select the recipe's text on the page and send it again, or paste the text below the link.")
+    us_kitchen(r, us, check=False)
+    photo = web_photo(dict.fromkeys(r["photos"]), source) if source else b""
+    r["source"] = source
+    r["image"] = next((x for x in r["photos"] if x), "") if photo else ""
+    r.pop("photos")
+    return r, photo
+
+
 def read_input(text, tokens, us=True):
-    """Whatever was pasted (a link, a caption, or both) -> recipe for the editor, photo bytes"""
+    """Whatever was pasted (a link, text, or both) -> recipe for the editor, photo bytes"""
     text = (text or "").strip()
     if not text:
-        raise Problem("Paste a link or a caption first.")
+        raise Problem("Paste a link or a recipe first.")
+    if is_page(text):
+        return read_web(tokens, us, page=text)
+    if not LINK.search(text):
+        m = WEBLINK.search(text)
+        if m:
+            rest = (text[:m.start(1)] + text[m.end(1):]).strip()
+            return read_web(tokens, us, link=m[1], rest=rest if len(rest) >= 80 else "")
+        text = cut_text(text) or text if text.count("\n") > 40 else text
     m = LINK.search(text)
     rest = (text[:m.start()] + text[m.end():]).strip() if m else text
     source, photo, note, ready, photo_url = "", b"", "", None, ""
@@ -5091,10 +5580,10 @@ def backup_age():
         return None
 
 
-def need_backup():
+def need_backup(how="--clean-recipes"):
     age = backup_age()
     if age is None or age > 86400:
-        raise Problem("There is no backup from the last 24 hours, so nothing was changed. On the host, run: sudo mealie-tandoor --clean-recipes")
+        raise Problem("There is no backup from the last 24 hours, so nothing was changed. On the host, run: sudo mealie-tandoor %s" % how)
 
 
 def pages(token, path):
@@ -5461,6 +5950,7 @@ def apply_job(tokens, job, x, force):
     n = {k: str(v) for k, v in (x.get("nutrition") or {}).items() if v}
     name, desc, servings = str(x["name"])[:128], str(x.get("description") or "")[:5000], max(0, float(x.get("servings") or 0))
     label, notes = str(x.get("yield") or "")[:32], [{"title": str(t.get("title") or "")[:200], "text": str(t["text"])[:5000]} for t in (x.get("notes") or [])[:20]]
+    x = dict(before=x.get("before"), rows=rows, steps=steps, n=n, name=name, desc=desc, servings=servings, label=label, notes=notes)
     if app == "mealie":
         now = fingerprint(d["name"], d.get("description"), [(i.get("quantity"), i.get("note")) for i in d.get("recipeIngredient") or []], [t["text"] for t in d.get("recipeInstructions") or []])
         if now == fingerprint(name, desc, [(i["q"], i["n"]) for i in rows], [t["text"] for t in steps]):
@@ -5468,25 +5958,50 @@ def apply_job(tokens, job, x, force):
         before = x.get("before") or []               # as exported, or as an earlier cleanup file left it
         if now not in ([before] if isinstance(before, str) else before) and not force:
             return {"changed": True}
-        old = links(d.get("recipeIngredient"))
-        new = [mealie_row(token, i, i["text"], i["title"], exact=True) for i in rows]
-        patch = {"name": name, "description": desc, "recipeIngredient": new, "recipeInstructions": [dict(t, summary="", ingredientReferences=[]) for t in steps], "recipeServings": servings,
-                 "recipeYieldQuantity": servings if label else 0, "recipeYield": label,
-                 "nutrition": dict(d.get("nutrition") or {}, **{{"calories": "calories", "protein": "proteinContent", "carbs": "carbohydrateContent", "fat": "fatContent", "fiber": "fiberContent"}[k]: v for k, v in n.items()})}
-        if notes:
-            patch["notes"] = notes
-        if name == d["name"]:
-            patch.pop("name")
-        try:
-            api(app, token, "PATCH", path, patch)
-        except (Expired, Busy):
-            raise
-        except Problem as e:
-            if "exist" in str(e).lower() and "name" in patch:
-                return {"taken": name}
-            raise
-        return {"done": True, "old": sorted(old - links(new))}
+        return put_mealie(token, path, d, x)
+    return put_tandoor(token, path, d, x)
+
+
+def put_mealie(token, path, d, x):
+    """Write a recipe over the one that is there (d). x: rows, steps, name, desc, servings, label, notes, n, and optionally prep, cook, tags, source"""
+    rows, steps, name, servings, label = x["rows"], x["steps"], x["name"], x["servings"], x["label"]
+    old = links(d.get("recipeIngredient"))
+    before = x.get("was")                                # only in a sync: how this recipe looks now
+    new = [mealie_row(token, i, i["text"], i["title"], exact=not before) if not before or KITCHEN.clear(i) else plain_row(i) for i in rows]
+    patch = {"name": name, "description": x["desc"], "recipeIngredient": new, "recipeInstructions": [dict(t, summary="", ingredientReferences=[]) for t in steps], "recipeServings": servings,
+             "recipeYieldQuantity": servings if label else 0, "recipeYield": label,
+             "nutrition": dict(d.get("nutrition") or {}, **{{"calories": "calories", "protein": "proteinContent", "carbs": "carbohydrateContent", "fat": "fatContent", "fiber": "fiberContent"}[k]: v for k, v in x["n"].items()})}
+    if before and before["rows"] is not None and row_words(before["rows"]) == row_words(rows):          # keeps links to other recipes, and between steps and ingredients
+        patch.pop("recipeIngredient")
+        new = d.get("recipeIngredient")
+    if before and before["steps"] == steps:
+        patch.pop("recipeInstructions")
+    if x["notes"]:
+        patch["notes"] = x["notes"]
+    for key, field in (("prep", "prepTime"), ("cook", "performTime")):
+        if key in x and x[key] != mealie_minutes(d, field):
+            patch.update({field: None, field + "Seconds": x[key] * 60 or None})
+    if "source" in x:
+        patch["orgURL"] = x["source"]
+    if "tags" in x:
+        patch["tags"] = mealie_tags(token, d, x["tags"])
+    if name == d["name"]:
+        patch.pop("name")
+    try:
+        api("mealie", token, "PATCH", path, patch)
+    except (Expired, Busy):
+        raise
+    except Problem as e:
+        if "exist" in str(e).lower() and "name" in patch:
+            return {"taken": name}
+        raise
+    return {"done": True, "old": sorted(old - links(new))}
+
+
+def put_tandoor(token, path, d, x):
+    """The same for Tandoor"""
     # Tandoor keeps steps and ingredients that are merely left out, and their foods with them. So the old ones are written over, and what is left is deleted.
+    rows, steps, notes = x["rows"], x["steps"], x["notes"]
     spare = [t["id"] for t in d.get("steps") or []]
     mine = [i["id"] for t in d.get("steps") or [] for i in t.get("ingredients") or []]
     old = links(i for t in d.get("steps") or [] for i in t.get("ingredients") or [])
@@ -5495,9 +6010,15 @@ def apply_job(tokens, job, x, force):
         base = {"food": None, "unit": None, "amount": 0, "note": "", "is_header": False, "no_amount": False, "original_text": i["text"]}
         if i["title"]:
             new.append(dict(base, note=i["title"][:256], is_header=True, no_amount=True, original_text=""))
-        new.append(dict(base, **tandoor_row(i)))
+        if i["f"]:
+            new.append(dict(base, **tandoor_row(i)))
     want = [(i["food"] or {}).get("name") for i in new]
-    text = [{"title": "", "text": "\n\n".join("**%s**\n\n%s" % (t["title"], t["text"]) if t["title"] else t["text"] for t in notes)}] if notes and not steps else steps
+    text = with_notes(steps, notes) if x.get("was") or not steps else steps
+    if x.get("was") and row_words(x["was"]["rows"]) == row_words(rows) and len(text) == len(spare):      # the ingredients did not change, so each stays at its step
+        todo = [{"id": s["id"], "name": t["title"][:128], "instruction": t["text"], "order": k, "ingredients": s.get("ingredients") or [], "time": s.get("time") or 0}
+                for k, (t, s) in enumerate(zip(text, sorted(d["steps"], key=lambda s: s.get("order") or 0)))]
+        api("tandoor", token, "PATCH", path, dict(tandoor_facts(x), steps=todo))
+        return {"done": True, "old": []}
     todo = [{"name": t["title"][:128], "instruction": t["text"], "ingredients": [] if k else new, "time": 0, "order": k, "show_as_header": False, "show_ingredients_table": True} for k, t in enumerate(text)]
     blank = {"food": None, "unit": None, "amount": 0, "note": "", "is_header": True, "no_amount": True, "original_text": ""}
     more_rows, more_steps = mine[len(new):], spare[len(todo):]
@@ -5507,15 +6028,43 @@ def apply_job(tokens, job, x, force):
     todo += [{"name": "", "instruction": "", "ingredients": [], "time": 0, "order": len(todo) + k} for k in range(len(more_steps))]
     for k, t in enumerate(todo[:len(spare)]):
         t["id"] = spare[k]
-    _, d = api(app, token, "PATCH", path, {"name": name, "description": facts_line(desc, n), "servings": max(1, round(servings)), "servings_text": label, "steps": todo})
+    _, d = api("tandoor", token, "PATCH", path, dict(tandoor_facts(x), steps=todo))
     for kind, ids in (("ingredient", more_rows), ("step", more_steps)):
         for i in ids:
-            api(app, token, "DELETE", "/api/%s/%d/" % (kind, i))
+            api("tandoor", token, "DELETE", "/api/%s/%d/" % (kind, i))
     got = [i for t in d["steps"] for i in t["ingredients"]]
     for i, w in zip(sorted(got, key=lambda i: i["order"]), want):         # Tandoor finds "Chia seeds" for "chia seeds"
-        if w and i["food"]["name"] != w and i["food"]["name"].lower() == w.lower():
-            api(app, token, "PATCH", "/api/food/%d/" % i["food"]["id"], {"name": w, "plural_name": KITCHEN.plural(w)}, ok=None)
+        if not x.get("was") and w and i["food"]["name"] != w and i["food"]["name"].lower() == w.lower():
+            api("tandoor", token, "PATCH", "/api/food/%d/" % i["food"]["id"], {"name": w, "plural_name": KITCHEN.plural(w)}, ok=None)
     return {"done": True, "old": sorted(old - links(got))}
+
+
+def with_notes(steps, notes):
+    return steps + [{"title": "Notes", "text": "\n\n".join("**%s**\n\n%s" % (t["title"], t["text"]) if t["title"] else t["text"] for t in notes)}] * bool(notes)
+
+
+def plain_row(i):
+    """An ingredient that is only text"""
+    text = " ".join(t for t in ("%g" % i["q"] if i["q"] else "", i["u"], i["f"], i["n"]) if t)
+    return {"quantity": 0, "unit": None, "food": None, "note": text, "title": i["title"], "originalText": i["text"] or text, "display": "", "referenceId": str(uuid.uuid4())}
+
+
+def row_words(rows):
+    """The ingredients, whichever way an app writes them"""
+    words = lambda t: " ".join(sorted(singular(w) for w in re.findall(r"\w+", fold(t))))
+    return ["%g %s %s" % (round(i["q"], 1), words(i["title"]), words(" ".join([unit_key(i["u"]) if i["u"] else "", i["f"], i["n"]]))) for i in rows]
+
+
+def tandoor_facts(x):
+    out = {"name": x["name"], "description": facts_line(x["desc"], x["n"]), "servings": max(1, round(x["servings"])), "servings_text": x["label"]}
+    for key, field in (("prep", "working_time"), ("cook", "waiting_time")):
+        if key in x:
+            out[field] = x[key]
+    if "source" in x:
+        out["source_url"] = x["source"]
+    if "tags" in x:
+        out["keywords"] = [{"name": t, "label": t} for t in x["tags"]]
+    return out
 
 
 def links(rows):
@@ -5799,6 +6348,386 @@ def paprika(path, s, data):
 
 
 # ---------------------------------------------------------------------------
+# SYNC  (Mealie <-> Tandoor)
+# Which recipe belongs to which, and how both looked after the last sync, is kept in DATA/sync.json. A side whose recipe looks
+# different from then has changed. Mealie has the main copy: it wins when both have.
+# ---------------------------------------------------------------------------
+FACTS = re.compile(r"(?:^|\n)((?:[\d.]+ (?:kcal|g (?:protein|carbs|fat|fiber))(?:, )?)+)$")
+
+
+def mealie_minutes(d, field):
+    return duration(d.get(field)) if d.get(field) else round((d.get(field + "Seconds") or 0) / 60)
+
+
+def mealie_tags(token, d, names):
+    """The tags of a Mealie recipe, as names given by Tandoor, which has no categories"""
+    have = {t["name"].lower(): t for t in d.get("tags") or []}
+    skip = {t["name"].lower() for t in d.get("recipeCategory") or []}
+    out = []
+    for n in names:
+        k = n.lower()
+        if k in skip:
+            continue
+        if k not in have:
+            if (token, "tags") not in KNOWN:
+                _, all_tags = api("mealie", token, "GET", "/api/organizers/tags?perPage=-1")
+                KNOWN[token, "tags"] = time.time(), {t["name"].lower(): t for t in (all_tags or {}).get("items") or []}
+            index = KNOWN[token, "tags"][1]
+            if k not in index:
+                _, index[k] = api("mealie", token, "POST", "/api/organizers/tags", {"name": n[:60]})
+            have[k] = index[k]
+        out.append(have[k])
+    return out
+
+
+def from_mealie(d):
+    """A Mealie recipe -> the form both writers take"""
+    rows = []
+    for i in d.get("recipeIngredient") or []:
+        unit, food, note = (i.get("unit") or {}).get("name") or "", (i.get("food") or {}).get("name") or "", (i.get("note") or "").strip()
+        if i.get("referencedRecipe"):
+            food = food or i["referencedRecipe"].get("name") or ""
+        if not food:
+            food, note = (note or i.get("originalText") or "").strip(), ""
+        if food or i.get("title"):
+            rows.append({"q": float(i.get("quantity") or 0), "u": SHOW.get(unit, unit), "f": food, "n": note, "title": (i.get("title") or "").strip(), "text": i.get("originalText") or ""})
+    n = d.get("nutrition") or {}
+    n = {k: re.sub(r"[^\d.]", "", str(n.get(f) or "")) for k, f in (("calories", "calories"), ("protein", "proteinContent"), ("carbs", "carbohydrateContent"), ("fat", "fatContent"), ("fiber", "fiberContent"))}
+    label = re.sub(r"^(?:servings?|portions?)$", "", (d.get("recipeYield") or "").strip(), flags=re.I)
+    count = d.get("recipeServings") or 0
+    if label and d.get("recipeYieldQuantity"):
+        count = d["recipeYieldQuantity"]
+    m = re.match(r"^(\d+)\s*(.*)$", label)
+    if m and not count:                                  # "12 muffins" as one text
+        count, label = int(m[1]), re.sub(r"^(?:servings?|portions?)$", "", m[2], flags=re.I)
+    return {"name": d["name"][:128], "desc": (d.get("description") or "").strip(), "rows": rows, "n": {k: v for k, v in n.items() if v},
+            "steps": [{"title": (t.get("title") or "").strip(), "text": (t.get("text") or "").strip()} for t in d.get("recipeInstructions") or [] if (t.get("text") or "").strip()],
+            "notes": [{"title": (t.get("title") or "").strip(), "text": (t.get("text") or "").strip()} for t in d.get("notes") or [] if (t.get("text") or "").strip()],
+            "servings": float(count), "label": label[:32], "prep": mealie_minutes(d, "prepTime"), "cook": mealie_minutes(d, "performTime"),
+            "tags": list(dict.fromkeys(t["name"] for k in ("recipeCategory", "tags") for t in d.get(k) or [])), "source": d.get("orgURL") or "", "photo": d.get("image") or ""}
+
+
+def from_tandoor(d):
+    rows, title, steps, notes = [], "", [], []
+    for s in sorted(d.get("steps") or [], key=lambda s: s.get("order") or 0):
+        for i in sorted(s.get("ingredients") or [], key=lambda i: i.get("order") or 0):
+            if i.get("is_header"):
+                title = (i.get("note") or "").strip()
+                continue
+            food = (i.get("food") or {}).get("name") or ""
+            if food or i.get("note"):
+                rows.append({"q": 0.0 if i.get("no_amount") else float(i.get("amount") or 0), "u": (i.get("unit") or {}).get("name") or "", "f": food or i["note"].strip(), "n": (i.get("note") or "").strip() if food else "",
+                             "title": title, "text": i.get("original_text") or ""})
+                title = ""
+        text = (s.get("instruction") or "").strip()
+        other = s.get("step_recipe_data") if isinstance(s.get("step_recipe_data"), dict) else None
+        if other and other.get("name"):
+            text = ("Recipe: %s\n\n%s" % (other["name"], text)).strip()
+        if text:
+            (notes if (s.get("name") or "").strip() == "Notes" else steps).append({"title": (s.get("name") or "").strip(), "text": text})
+    desc = (d.get("description") or "").strip()
+    m = FACTS.search(desc)
+    n = {}
+    if m:
+        for v, u in re.findall(r"([\d.]+) (kcal|g protein|g carbs|g fat|g fiber)", m[1]):
+            n["calories" if u == "kcal" else u[2:]] = v
+        desc = desc[:m.start()].strip()
+    return {"name": d["name"], "desc": desc, "rows": rows, "n": n, "steps": steps, "notes": [{"title": "", "text": t["text"]} for t in notes], "servings": float(d.get("servings") or 0),
+            "label": re.sub(r"^(?:servings?|portions?|serves|none)$", "", (d.get("servings_text") or "").strip(), flags=re.I), "prep": int(d.get("working_time") or 0), "cook": int(d.get("waiting_time") or 0),
+            "tags": [k["name"] for k in d.get("keywords") or [] if k.get("name")], "source": d.get("source_url") or "", "photo": urllib.parse.urlsplit(d.get("image") or "").path}
+
+
+def looks(x):
+    """What counts as the same recipe, however an app writes it: '2 Onions, diced' is '2 onion (diced)'"""
+    flat = lambda t: " ".join(re.findall(r"\w+", fold(t)))
+    return hashlib.sha256(json.dumps([name_key(x["name"]), flat(x["desc"])[:300], row_words(x["rows"]), [flat(t["title"] + " " + t["text"]) for t in x["steps"]], [flat(t["title"] + " " + t["text"]) for t in x["notes"]],
+                                      max(1, round(x["servings"])), flat(x["label"]), x["prep"], x["cook"], sorted(fold(t) for t in x["tags"]), {k: "%g" % float(v) for k, v in sorted(x["n"].items())},
+                                      address_key(x["source"])], ensure_ascii=False).encode()).hexdigest()[:20]
+
+
+def pairs(new=None):
+    """The record of the last sync: [{m, t, mh, th, mp, tp}] (IDs, looks and photos on both sides)"""
+    path = os.path.join(DATA, "sync.json")
+    with LOCK:
+        if new is not None:
+            try:
+                with open(path + ".new", "w", encoding="utf-8") as f:
+                    json.dump({"pairs": new}, f)
+                os.replace(path + ".new", path)
+            except OSError as e:
+                raise Problem("The importer cannot write its record of the sync (%s)." % e.strerror)
+            return new
+        try:
+            with open(path, encoding="utf-8") as f:
+                return json.load(f)["pairs"]
+        except (OSError, ValueError, KeyError):
+            return []
+
+
+def sync_get(token, app, i):
+    code, d = api(app, token, "GET", mealie_path(i) if app == "mealie" else "/api/recipe/%d/" % int(i), ok=(200, 403, 404))
+    return d if code == 200 else None
+
+
+def sync_look(tokens, seen, app, ids):
+    """Read some recipes and remember how they look"""
+    for i in ids:
+        d = sync_get(tokens[app], app, i)
+        if d:
+            x = (from_mealie if app == "mealie" else from_tandoor)(d)
+            seen[app][str(d["id"])] = {"id": d["slug"] if app == "mealie" else d["id"], "name": d["name"], "source": x["source"], "look": looks(x), "photo": x["photo"], "url": sync_link(app, d)}
+
+
+def sync_link(app, d):
+    return "%s/recipe/%d" % (PUBLIC["tandoor"], d["id"]) if app == "tandoor" else "%s/g/%s/r/%s" % (PUBLIC["mealie"], GROUP.get("slug", "home"), d["slug"])
+
+
+GROUP = {}
+
+
+def sync_list(tokens):
+    if len(tokens) < 2:
+        raise Problem("Sign in to both Mealie and Tandoor first.")
+    _, me = api("mealie", tokens["mealie"], "GET", "/api/users/self")
+    GROUP["slug"] = (me or {}).get("groupSlug") or "home"
+    _, d = api("mealie", tokens["mealie"], "GET", "/api/recipes?perPage=-1")
+    return {"mealie": [x["slug"] for x in (d or {}).get("items") or []], "tandoor": [x["id"] for x in pages(tokens["tandoor"], "/api/recipe/")]}
+
+
+def sync_plan(seen):
+    """Compare -> jobs: [{kind, app, mid, tid, name, how, choices}]. how: the app whose version goes to the other one, 'delete' or 'leave'"""
+    M, T = seen["mealie"], seen["tandoor"]
+    old = pairs()
+    jobs, keep, one_left = [], [], []
+    for p in old:
+        if p["m"] in M and p["t"] in T:
+            keep.append(p)
+        elif p["m"] in M or p["t"] in T:
+            one_left.append(p)
+    used = {("m", p["m"]) for p in keep} | {("t", p["t"]) for p in keep}
+    free_m, free_t = [i for i in M if ("m", i) not in used], [i for i in T if ("t", i) not in used]
+
+    def same(a, b, by_name):
+        x, y = M[a], T[b]
+        if not by_name:
+            return bool(x["source"]) and address_key(x["source"]) == address_key(y["source"])
+        return name_key(x["name"]) == name_key(y["name"]) and (not x["source"] or not y["source"])
+    for by_name in (False, True):                        # first the same address, then the same name
+        index = {}
+        for b in free_t:
+            k = name_key(T[b]["name"]) if by_name else address_key(T[b]["source"])
+            if k:
+                index.setdefault(k, []).append(b)
+        for a in sorted(free_m, key=lambda a: bool(re.search(r" \(\d+\)$", M[a]["name"]))):         # "Soup" before "Soup (1)"
+            k = name_key(M[a]["name"]) if by_name else address_key(M[a]["source"])
+            found = [b for b in index.get(k, []) if b in free_t and same(a, b, by_name)]
+            if found:
+                b = min(found, key=lambda b: (T[b]["look"] != M[a]["look"], T[b]["name"] != M[a]["name"], name_key(T[b]["name"]) != name_key(M[a]["name"])))
+                free_m.remove(a)
+                free_t.remove(b)
+                keep.append({"m": a, "t": b, "mh": "", "th": "", "mp": "", "tp": ""})
+    gone = {p["m"]: "tandoor" for p in one_left if p["m"] in free_m}
+    gone.update({p["t"]: "mealie" for p in one_left if p["t"] in free_t})
+    record = []
+    for p in keep:
+        x, y = M[p["m"]], T[p["t"]]
+        first = not p["mh"]
+        cm, ct = p["mh"] != x["look"], p["th"] != y["look"]
+        job = {"mid": p["m"], "tid": p["t"], "name": x["name"], "links": [x["url"], y["url"]], "choices": ["mealie", "tandoor", "leave"]}
+        if first and x["look"] == y["look"] or not first and not cm and not ct:
+            pm, pt = (bool(x["photo"]), bool(y["photo"])) if first else (x["photo"] != p["mp"], y["photo"] != p["tp"])
+            if x["photo"] and pm and (not first or not pt):
+                jobs.append(dict(job, kind="photo", how="mealie", choices=["mealie", "leave"]))
+            elif y["photo"] and pt and (not first or not pm):
+                jobs.append(dict(job, kind="photo", how="tandoor", choices=["tandoor", "leave"]))
+            else:
+                p.update(mh=x["look"], th=y["look"], mp=x["photo"], tp=y["photo"])
+        elif first:
+            jobs.append(dict(job, kind="differs", how="mealie"))
+        elif cm and ct:
+            if x["look"] == y["look"]:                   # the same change on both sides
+                p.update(mh=x["look"], th=y["look"], mp=x["photo"], tp=y["photo"])
+            else:
+                jobs.append(dict(job, kind="both", how="mealie"))
+        else:
+            jobs.append(dict(job, kind="changed", how="mealie" if cm else "tandoor"))
+        record.append(p)
+    record += [p for p in one_left if p["m"] in free_m or p["t"] in free_t]
+    # what is left has no partner: new, a second copy of something the other app has once, or its partner was deleted
+    have = {"mealie": M, "tandoor": T}
+    for app, free, other in (("mealie", free_m, "tandoor"), ("tandoor", free_t, "mealie")):
+        addresses = {address_key(r["source"]) for r in have[other].values() if r["source"]}
+        plain_names = {name_key(r["name"]) for r in have[other].values() if not r["source"]}
+        for i in free:
+            r = have[app][i]
+            job = {"mid": i if app == "mealie" else "", "tid": i if app == "tandoor" else "", "name": r["name"], "links": [r["url"]], "app": app}
+            if i in gone:
+                jobs.append(dict(job, kind="gone", how="leave", choices=["leave", "delete", app]))
+            elif r["source"] and address_key(r["source"]) in addresses or not r["source"] and name_key(r["name"]) in plain_names | {name_key(x["name"]) for x in have[other].values()}:
+                jobs.append(dict(job, kind="copy", how="leave", choices=["leave", app]))
+            else:
+                jobs.append(dict(job, kind="new", how=app, choices=[app, "leave"]))
+    pairs(record)
+    order = ["new", "changed", "differs", "both", "photo", "gone", "copy"]
+    lost = sum(j["kind"] == "gone" for j in jobs)
+    if lost > 10 and lost > len(old) // 4:               # more likely another account than a big clean-out
+        for j in jobs:
+            if j["kind"] == "gone":
+                j["choices"] = ["leave"]
+    return sorted(jobs, key=lambda j: (order.index(j["kind"]), j["name"].lower()))
+
+
+def sync_photo(tokens, source, d, target, i):
+    """Copy the photo of recipe d to the recipe with ID i in the other app -> warning or ''"""
+    url = "/api/media/recipes/%s/images/original.webp" % d["id"] if source == "mealie" else urllib.parse.urlsplit(d["image"]).path
+    head = {"X-Session-Token": tokens["tandoor"]} if source == "tandoor" else {}
+    code, _, photo = call(LOCAL, "GET", APPS[source] + url, headers=head, timeout=30, limit=MAX_IMAGE)
+    if code != 200 or not sniff(photo):
+        return "the photo could not be read"
+    body, ctype = multipart({"extension": "jpg" if sniff(photo) == "jpeg" else sniff(photo)} if target == "mealie" else {}, "image", photo)
+    try:
+        api(target, tokens[target], "PUT", mealie_path(i) + "/image" if target == "mealie" else "/api/recipe/%d/image/" % int(i), raw=body, ctype=ctype)
+    except (Expired, Busy):
+        raise
+    except Problem as e:
+        return "the photo was not copied (%s)" % e
+    return ""
+
+
+def sync_job(tokens, seen, job, how):
+    """Carry out one line of the plan"""
+    if how not in job["choices"]:
+        raise Problem("That is not possible for this recipe.")
+    if how == "leave":
+        return {"left": True}
+    need_backup("--backup")
+    ids = {"mealie": seen["mealie"].get(job["mid"], {}).get("id"), "tandoor": seen["tandoor"].get(job["tid"], {}).get("id")}
+    record = pairs()
+    mine = next((p for p in record if job["mid"] and p["m"] == job["mid"] or job["tid"] and p["t"] == job["tid"]), None)
+    if how == "delete":
+        app = job["app"]
+        api(app, tokens[app], "DELETE", mealie_path(ids[app]) if app == "mealie" else "/api/recipe/%d/" % ids[app], ok=(200, 204, 404))
+        pairs([p for p in record if p is not mine])
+        return {"deleted": True}
+    source, target = how, "tandoor" if how == "mealie" else "mealie"
+    d = sync_get(tokens[source], source, ids[source])
+    if not d:
+        raise Problem("It is no longer in %s." % TITLE[source])
+    x = (from_mealie if source == "mealie" else from_tandoor)(d)
+    there = sync_get(tokens[target], target, ids[target]) if ids[target] else None
+    warn, old = [], []
+    x.update(name=re.sub(r"\s*\(\d+\)$", "", x["name"]) or x["name"], source=x["source"][:500])
+    if there and job["kind"] != "photo":
+        was = (from_mealie if target == "mealie" else from_tandoor)(there)
+        flat = " ".join(x["desc"].split())
+        x["was"] = was
+        if source == "tandoor":                          # Tandoor cuts long descriptions and always has at least one serving
+            if len(d.get("description") or "") > 480 and " ".join(was["desc"].split()).startswith(flat[:300]):
+                x["desc"] = was["desc"]
+            if x["servings"] == 1 and not was["servings"]:
+                x["servings"] = 0.0
+            res = put_mealie(tokens[target], mealie_path(ids[target]), there, x)
+            if res.get("taken"):
+                warn.append("it keeps its name in Mealie, because another recipe is called '%s'" % x["name"])
+                res = put_mealie(tokens[target], mealie_path(ids[target]), there, dict(x, name=there["name"]))
+        else:
+            res = put_tandoor(tokens[target], "/api/recipe/%d/" % ids[target], there, x)
+        old = res.get("old") or []
+        i = ids[target]
+    elif there:
+        i = ids[target]
+    elif target == "mealie":
+        _, i = api("mealie", tokens["mealie"], "POST", "/api/recipes", {"name": x["name"]})
+        _, there = api("mealie", tokens["mealie"], "GET", mealie_path(i))
+        put_mealie(tokens["mealie"], mealie_path(i), there, dict(x, name=there["name"], was={"rows": None, "steps": None}))
+        there = None
+    else:
+        _, made = api("tandoor", tokens["tandoor"], "POST", "/api/recipe/", dict(tandoor_facts(x), steps=tandoor_steps(x)))
+        i = made["id"]
+    if job["kind"] == "photo" or d.get("image") and (not there or not there.get("image") or mine and x["photo"] != mine["mp" if source == "mealie" else "tp"] and mine["mh"]):
+        w = sync_photo(tokens, source, d, target, i)
+        if w:
+            warn.append(w)
+    # how both look now is what the next sync compares with
+    now = {source: d, target: sync_get(tokens[target], target, i)}
+    a, b = from_mealie(now["mealie"]), from_tandoor(now["tandoor"])
+    record = [p for p in pairs() if p["m"] != str(now["mealie"]["id"]) and p["t"] != str(now["tandoor"]["id"])]
+    pairs(record + [{"m": str(now["mealie"]["id"]), "t": str(now["tandoor"]["id"]), "mh": looks(a), "th": looks(b), "mp": a["photo"], "tp": b["photo"]}])
+    return {"done": True, "to": target, "old": old, "warnings": warn}
+
+
+def tandoor_steps(x):
+    """Steps with all ingredients on the first one, for a new recipe"""
+    rows = []
+    for i in x["rows"]:
+        base = {"food": None, "unit": None, "amount": 0, "note": "", "is_header": False, "no_amount": False, "original_text": i["text"][:512]}
+        if i["title"]:
+            rows.append(dict(base, note=i["title"][:256], is_header=True, no_amount=True, original_text=""))
+        if i["f"]:
+            rows.append(dict(base, **tandoor_row(i)))
+    for k, r in enumerate(rows):
+        r["order"] = k
+    text = with_notes(x["steps"], x["notes"])
+    return [{"name": t["title"][:128], "instruction": t["text"], "ingredients": [] if k else rows, "time": 0, "order": k, "show_as_header": False, "show_ingredients_table": True}
+            for k, t in enumerate(text or [{"title": "", "text": ""}])]
+
+
+def sync(path, s, data):
+    t = s["tokens"]
+    if path == "start":
+        s["sync"] = {"seen": {"mealie": {}, "tandoor": {}}, "jobs": []}
+        return dict(sync_list(t), backup=backup_age())
+    if "sync" not in s or len(t) < 2:
+        raise Problem("Choose Compare first.")
+    if path == "look" and data["app"] in t:
+        sync_look(t, s["sync"]["seen"], data["app"], data["ids"][:25])
+        return {}
+    if path == "plan":
+        s["sync"]["jobs"] = sync_plan(s["sync"]["seen"])
+        return {"jobs": s["sync"]["jobs"]}
+    if path == "do":
+        return sync_job(t, s["sync"]["seen"], s["sync"]["jobs"][int(data["n"])], str(data["how"]))
+    raise Problem("Not found")
+
+
+KINDS = {"new": "New", "changed": "Changed since the last sync", "differs": "Not the same in both", "both": "Changed in both", "photo": "Photo", "gone": "Deleted in one app", "copy": "Second copy"}
+
+
+def sync_terminal(tokens, run):
+    """The same without a page. Deleted recipes and second copies are only listed"""
+    todo = sync_list(tokens)
+    seen = {"mealie": {}, "tandoor": {}}
+    for app, ids in todo.items():
+        sync_look(tokens, seen, app, ids)
+    print("Compared %d recipes in Mealie with %d in Tandoor." % (len(seen["mealie"]), len(seen["tandoor"])), flush=True)
+    jobs = sync_plan(seen)
+    act = [j for j in jobs if j["how"] != "leave"]
+    if not run:
+        for j in jobs:
+            print("  %s: %s%s" % (KINDS[j["kind"]], j["name"], " (%s -> %s)" % ("Mealie", "Tandoor") if j["how"] == "mealie" else " (Tandoor -> Mealie)" if j["how"] == "tandoor"
+                                  else " (only in %s; left alone)" % TITLE[j["app"]]))
+        print("# to do: %d" % len(act))
+        return 0
+    bad, old = 0, {"mealie": set(), "tandoor": set()}
+    for j in act:
+        try:
+            r = sync_job(tokens, seen, j, j["how"])
+            old[r["to"]] |= set(r["old"])
+            print("  %s: %s%s" % (TITLE[r["to"]], j["name"], "".join("; " + w for w in r["warnings"])), flush=True)
+        except (Expired, Busy):
+            raise
+        except Problem as e:
+            bad += 1
+            print("%s: %s" % (j["name"], e), file=sys.stderr, flush=True)
+    for app, ids in old.items():
+        ids = sorted(ids)
+        for k in range(0, len(ids), 50):
+            clean_unused(tokens, app, ids[k:k + 50])
+    print("%d synced%s." % (len(act) - bad, ", %d failed" % bad if bad else ""))
+    return 1 if bad else 0
+
+
+# ---------------------------------------------------------------------------
 # TERMINAL MODE  (the installer's menu runs this inside the container)
 # stdin: user, password, target apps (one per line), then the text. After "login", user is @tokens and password its answer.
 # ---------------------------------------------------------------------------
@@ -5872,11 +6801,13 @@ def terminal(action):
     if action == "login":
         print(base64.b64encode(json.dumps(tokens).encode()).decode())
         return 0
+    if action == "sync":
+        return sync_terminal(tokens, text.strip() == "run")
     if action in ("read", "readnew", "readall"):         # readnew: only for the target apps that do not have it yet; readall: do not mention them
         wanted = {t: tokens[t] for t in targets}
-        m = LINK.search(text)
-        if action == "readnew" and m:
-            copies = saved_copies(wanted, post_url(m.group(0)))
+        link = first_link(text)
+        if action == "readnew" and link:
+            copies = saved_copies(wanted, link)
             if {c["app"] for c in copies} >= set(wanted):
                 print(", ".join(describe(copies)))
                 return 5
@@ -5896,7 +6827,7 @@ def terminal(action):
         sys.stdout.write(to_doc(r, r["image"]))
         return 3 if to_check(r) else 0
     r, photo_url = from_doc(text)
-    results = save_all(tokens, targets, check_recipe(r), fetch_photo(photo_url), replace=action == "replace")
+    results = save_all(tokens, targets, check_recipe(r), any_photo(photo_url), replace=action == "replace")
     for x in results:
         if x.get("error"):
             print(x["error"], file=sys.stderr)
@@ -6014,15 +6945,25 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 text = str(data.get("text") or "")
                 # one of several links: apps that have the recipe already are left out, before Instagram is asked
                 wanted = {a: t for a, t in s["tokens"].items() if a in (data.get("batch") or [])}
-                m = LINK.search(text)
+                link = first_link(text)
                 if data.get("batch") and not wanted:
                     raise Problem("Choose at least one app you are signed in to.")
                 mode = data.get("mode") or "skip"
-                if wanted and m and mode == "skip":
-                    copies = saved_copies(wanted, post_url(m.group(0)))
+                if wanted and link and mode == "skip":
+                    copies = saved_copies(wanted, link)
                     if {c["app"] for c in copies} >= set(wanted):
                         return self.send(200, {"known": describe(copies)})
-                r, photo = read_input(text, s["tokens"], data.get("units") != "caption")
+                us = data.get("units") != "caption"
+                page = data.get("page")
+                if isinstance(page, dict):               # sent by the browser button
+                    url, body = str(page.get("url") or ""), str(page.get("html") or "")
+                    if LINK.match(url):
+                        said = str(page.get("text") or "") or str(page.get("h1") or "")
+                        r, photo = read_input(url + ("\n" + said if len(said) >= 80 else ""), s["tokens"], us)
+                    else:
+                        r, photo = read_web(s["tokens"], us, link=url if re.match(r"https?://", url) else "", page=body, picked=str(page.get("text") or "")[:MAX_TEXT])
+                else:
+                    r, photo = read_input(text, s["tokens"], us)
                 r["photo"] = "data:image/%s;base64,%s" % (sniff(photo), base64.b64encode(photo).decode()) if photo else ""
                 copies = saved_copies(s["tokens"], r["source"])
                 r["problems"], r["duplicates"] = to_check(r), describe(copies)
@@ -6032,6 +6973,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     if not r["targets"]:
                         return self.send(200, {"known": describe([c for c in copies if c["app"] in wanted])})
                 return self.send(200, r)
+            if path.startswith("/api/sync/"):
+                return self.send(200, sync(path[10:], s, data))
             if path.startswith("/api/paprika/"):
                 return self.send(200, paprika(path[13:], s, data))
             if path.startswith("/api/clean/"):
@@ -6109,10 +7052,15 @@ PAGE = """<!doctype html>
 <form id="loginForm"><label>User name or email<input id="user" autocomplete="username" autocapitalize="none" required></label>
 <label>Password<input id="password" type="password" autocomplete="current-password" required></label>
 <div class="row"><button>Sign in</button><button id="loginCancel" class="quiet" type="button" hidden>Cancel</button></div></form></section>
-<section id="paste" hidden><h2>Instagram links or a caption</h2>
-<form id="readForm"><textarea id="text" rows="5" aria-label="Instagram links or a caption" placeholder="https://www.instagram.com/reel/..."></textarea>
-<div class="row"><button>Read recipe</button><span class="hint">Several links: one per line. If a link alone does not work, paste its caption below it.</span></div>
-<label class="inline">Amounts <select id="units"><option value="us">US: cups, ounces, °F</option><option value="caption">As in the caption</option></select></label></form></section>
+<section id="paste" hidden><h2>Import a recipe</h2>
+<form id="readForm"><textarea id="text" rows="5" aria-label="Links or the text of a recipe" placeholder="A link to a recipe or an Instagram post, or the recipe itself"></textarea>
+<div class="row"><button>Read recipe</button><span class="hint">Several links: one per line. If a link alone does not work, paste the recipe's text below it.</span></div>
+<label class="inline">Amounts <select id="units"><option value="us">US: cups, ounces, °F</option><option value="caption">As in the original</option></select></label></form>
+<h3>From a page you have open</h3><p class="hint">For sites that refuse the importer or need a sign-in. Drag this button to your browser's bookmarks bar (Ctrl+Shift+B shows it). Then open any recipe and click it there. If text on the page is selected, only that text is read.</p>
+<div class="row"><a id="mark" class="file">Send to importer</a><span id="markHint" class="hint" role="status"></span></div></section>
+<section id="sync" hidden><h2>Sync Mealie and Tandoor</h2><p class="hint">Copies new and changed recipes to the other app. You see the list before anything changes. Paprika takes part through its files, below.</p>
+<div class="row"><button id="syncGo" class="quiet" type="button">Compare</button><button id="syncStop" class="quiet" type="button" hidden>Stop</button></div>
+<progress id="syncBar" value="0" max="1" aria-label="Recipes done" hidden></progress><p id="syncStatus" role="status"></p><div id="syncPlan"></div></section>
 <section id="toClean" hidden><h2>Recipes you already have</h2><p class="hint">Split ingredients into amount, unit and food, and fix duplicates, wrong units and bad names.</p><div class="row"><button id="openClean" class="quiet" type="button">Clean up recipes</button></div></section>
 <section id="pap" hidden><h2>Paprika Recipe Manager</h2>
 <h3>From Paprika</h3><p class="hint">In Paprika, export your recipes as <b>Paprika Recipe Format</b>, then choose that file here. Recipes you already have are skipped, clear ones are saved, and the rest are shown for you to check.</p>
@@ -6180,7 +7128,7 @@ progress{display:block;width:100%;height:.6rem;accent-color:var(--main);margin:.
 #dups{margin:0 0 .35rem}#dupBox label{display:flex;gap:.5rem;align-items:center;margin:0;min-height:2.5rem;font-weight:400}#dupBox input{width:1.15rem;height:1.15rem;margin:0;flex:none}
 #parts section{max-width:none}#parts ul{margin:.5rem 0;padding:0;list-style:none}#parts li{border-top:1px solid var(--line);padding:.6rem 0;overflow-wrap:anywhere}#parts .was{margin:0 0 .35rem;font-weight:600}#parts .sub{color:var(--dim);font-size:.9rem;font-weight:400}
 .line{display:grid;grid-template-columns:6rem 8rem minmax(0,2fr) minmax(0,3fr) auto;gap:0 .6rem;align-items:end}.line label{margin:0;font-weight:400}.pick{display:flex;gap:.55rem;align-items:flex-start;margin:0;font-weight:400;min-height:2.25rem}.pick input{width:1.15rem;height:1.15rem;margin:.2rem 0 0;flex:none}.off{opacity:.55}
-select{max-width:100%;font:inherit;color:var(--ink);background:var(--card);border:1px solid var(--line);border-radius:6px;padding:.5rem .65rem;min-height:2.75rem}.inline{display:flex;flex-wrap:wrap;gap:.35rem .75rem;align-items:center;margin:.75rem 0 0}details{margin:.35rem 0 .75rem}summary{cursor:pointer;min-height:2rem;color:var(--main)}#plan ul{margin:.5rem 0;padding-left:1.25rem}#plan li{overflow-wrap:anywhere}
+select{max-width:100%;font:inherit;color:var(--ink);background:var(--card);border:1px solid var(--line);border-radius:6px;padding:.5rem .65rem;min-height:2.75rem}.inline{display:flex;flex-wrap:wrap;gap:.35rem .75rem;align-items:center;margin:.75rem 0 0}.way{display:flex;flex-wrap:wrap;gap:.35rem .75rem;align-items:center;justify-content:space-between;margin-top:1rem}.ways{list-style:none;margin:.25rem 0;padding:0}.ways li{display:flex;flex-wrap:wrap;gap:.35rem .75rem;align-items:center;justify-content:space-between;border-top:1px solid var(--line);padding:.4rem 0;overflow-wrap:anywhere}.ways li span{flex:1 1 14rem}#mark{text-decoration:none;cursor:grab}details{margin:.35rem 0 .75rem}summary{cursor:pointer;min-height:2rem;color:var(--main)}#plan ul{margin:.5rem 0;padding-left:1.25rem}#plan li{overflow-wrap:anywhere}
 a{color:var(--main)}footer{text-align:center;color:var(--dim);font-size:.85rem;padding:1rem}
 @media(max-width:48rem){.line{grid-template-columns:1fr 1fr}.line label:nth-child(n+3){grid-column:1/-1}.cols{grid-template-columns:minmax(0,1fr)}}"""
 
@@ -6196,7 +7144,7 @@ async function post(path,data){let r;try{r=await fetch(path,{method:'POST',heade
 async function work(btn,label,fn){if(busy)return;busy=true;const old=btn.textContent;btn.textContent=label;btn.disabled=true;msg('error','');
  try{await fn()}catch(e){msg('error',e.message);window.scrollTo(0,0)}finally{busy=false;btn.textContent=old;btn.disabled=false}}
 function state(s){st=s;view()}
-function view(){const on=!!st.user;show('who',on);show('login',!on||!!loginApp);show('paste',on&&!batch&&!cleaning);show('toClean',on&&!batch&&!cleaning);show('pap',on&&!batch&&!cleaning);show('clean',on&&cleaning);show('batch',on&&!!batch);if(!on){show('done',false)}
+function view(){const on=!!st.user;show('who',on);show('login',!on||!!loginApp);show('paste',on&&!batch&&!cleaning);show('toClean',on&&!batch&&!cleaning);show('pap',on&&!batch&&!cleaning);show('sync',on&&!batch&&!cleaning&&st.apps.length>1);show('clean',on&&cleaning);show('batch',on&&!!batch);if(!on){show('done',false)}
  msg('notice',st.notice);$('foot').textContent='Recipe importer '+st.version;
  const names=st.apps.map(a=>a.title);const la=st.apps.find(a=>a.id===loginApp);
  $('loginTitle').textContent=la?'Sign in to '+la.title:'Sign in';
@@ -6221,7 +7169,7 @@ $('readForm').onsubmit=e=>{e.preventDefault();work(e.submitter||e.target.querySe
 const units=()=>$('units').value;$('units').onchange=()=>{try{localStorage.setItem('units',units())}catch(e){}};try{$('units').value=localStorage.getItem('units')==='caption'?'caption':'us'}catch(e){}
 function fill(r){F.forEach(k=>$(k).value=r[k]||'');['prep','cook'].forEach(k=>$(k).value=r[k]||'');['calories','protein','carbs','fat','fiber'].forEach(k=>$(k).value=(r.nutrition||{})[k]||'');
  $('ingredients').value=r.ingredients.join('\n');$('steps').value=r.steps.join('\n');$('tags').value='';
- const u=$('useTags');show('useTags',r.tags.length>0);u.textContent='Use the hashtags: '+r.tags.join(', ');u.onclick=()=>{$('tags').value=r.tags.join(', ');show('useTags',false)};
+ const u=$('useTags');show('useTags',r.tags.length>0);u.textContent='Use these tags: '+r.tags.join(', ');u.onclick=()=>{$('tags').value=r.tags.join(', ');show('useTags',false)};
  $('leftover').textContent=[...r.leftover,...(r.extra.length?[(r.leftover.length?'\n':'')+'Left out on purpose:',...r.extra]:[])].join('\n')||'Everything was placed.';$('caption').textContent=r.caption;setPhoto(r.photo);
  msg('problems',r.problems.length?r.problems.join(' ')+' Correct it below; the original is beside or under the form.':'');
  $('dups').textContent='Already saved from this link: '+r.duplicates.join(', ');show('dupBox',r.duplicates.length>0);document.querySelectorAll('#dupBox label').forEach(l=>l.hidden=false);document.querySelectorAll('input[name=dup]').forEach(i=>i.checked=false);
@@ -6352,6 +7300,38 @@ $('papGo').onclick=()=>work($('papGo'),'Working...',async()=>{needStreams();papH
   details($('papNotes'),plural(bad.length,'recipe')+' with a problem',bad);await post('/api/paprika/done',{hashes})
  }finally{show('papStop',false);show('papBar',false);$('papWhat').disabled=$('papFile').disabled=false}});
 // ---- several links: one after the other; every recipe is shown for review, nothing is saved before that
+// ---- the browser button: a bookmark that opens this page and hands it the page someone is looking at
+const BUTTON=O=>'javascript:'+encodeURIComponent(`(()=>{const O=${JSON.stringify(O)},D=document,d=D.documentElement.cloneNode(true);d.querySelectorAll('script:not([type="application/ld+json"]),style,svg,iframe,noscript,video,audio,canvas,input,textarea').forEach(e=>e.remove());const m={recipePage:{html:'<!doctype html>'+d.outerHTML.slice(0,8e6),url:location.href,text:String(getSelection()),h1:([...D.querySelectorAll('h1')].map(e=>e.innerText).sort((a,b)=>b.length-a.length)[0]||'').slice(0,2e4)}};let ok=0;const help=()=>{if(ok)return;const b=D.createElement('div'),t=D.createElement('p'),c=D.createElement('button'),x=D.createElement('button');b.style.cssText='position:fixed;z-index:2147483647;top:16px;right:16px;max-width:320px;padding:16px;background:#fff;color:#1c2522;border:2px solid #1f5c4d;border-radius:8px;font:16px/1.4 system-ui,sans-serif;text-align:left';t.textContent='This site keeps the importer from taking the page. Copy it instead, then paste it into the importer.';t.style.cssText='margin:0 0 12px;color:#1c2522';for(const e of[c,x])e.style.cssText='font:inherit;padding:8px 12px;margin:0 8px 0 0;border:1px solid #1f5c4d;border-radius:6px;background:#fff;color:#1f5c4d;cursor:pointer';c.textContent='Copy page';x.textContent='Close';x.onclick=()=>b.remove();c.onclick=()=>{const h=e=>{e.clipboardData.setData('text/plain',m.recipePage.text.length>60?location.href+'\\n'+m.recipePage.text:m.recipePage.html);e.preventDefault();e.stopImmediatePropagation()};addEventListener('copy',h,true);const r=D.execCommand('copy');removeEventListener('copy',h,true);t.textContent=r?'Copied. Now paste it into the importer.':'The page could not be copied.'};b.append(t,c,x);D.body.append(b)};addEventListener('message',e=>{if(e.origin===O&&e.data==='importer-ready'&&e.source){ok=1;e.source.postMessage(m,O)}});const w=open(O+'/#page','_blank');w?setTimeout(help,6000):help()})()`);
+$('mark').href=BUTTON(location.origin);$('mark').onclick=e=>{e.preventDefault();$('markHint').textContent='Drag it to the bookmarks bar instead of clicking it here.'};
+let arrived=null;
+function takePage(){if(!arrived||!st.user||batch||busy)return;const page=arrived;arrived=null;msg('error','');work($('readForm').querySelector('button'),'Reading...',async()=>{const r=await post('/api/read',{page,units:units()});fill(r)})}
+window.addEventListener('message',e=>{if(!window.opener||e.source!==window.opener||!e.data||!e.data.recipePage||location.hash!=='#page')return;const p=e.data.recipePage;arrived={html:String(p.html||''),url:String(p.url||''),text:String(p.text||''),h1:String(p.h1||'')};history.replaceState(null,'','/');takePage()});
+if(location.hash==='#page'){if(window.opener)window.opener.postMessage('importer-ready','*');setTimeout(()=>{if(location.hash==='#page'&&!arrived)msg('error','The page has not arrived. Go back to its tab, choose Copy page there, and paste it here.')},7000)}
+// ---- Mealie and Tandoor: look at every recipe, show what differs, then carry it out line by line
+const WAY={mealie:'Mealie \u2192 Tandoor',tandoor:'Tandoor \u2192 Mealie',leave:'Leave as it is',delete:'Delete'};let syncHalt=false;$('syncStop').onclick=()=>{syncHalt=true};
+const syncWord=(j,h)=>j.kind==='gone'?(h==='delete'?'Delete it in '+title(j.app)+' too':h==='leave'?WAY.leave:'Copy it back to '+title(j.app==='mealie'?'tandoor':'mealie')):WAY[h];
+function syncGroup(j){const o=title(j.app==='mealie'?'tandoor':'mealie');return{new:'New in '+title(j.app),changed:'Changed in '+title(j.how),differs:'Not the same in both apps',both:'Changed in both apps',photo:'Photo missing or changed',gone:'Deleted in '+o+', still in '+title(j.app),copy:'Second copies in '+title(j.app)}[j.kind]}
+$('syncGo').onclick=()=>work($('syncGo'),'Comparing...',async()=>{const bar=$('syncBar'),say=t=>msg('syncStatus',t),box=$('syncPlan');box.textContent='';syncHalt=false;say('Listing your recipes...');show('syncStop',true);
+ try{const L=await post('/api/sync/start');bar.max=L.mealie.length+L.tandoor.length||1;bar.value=0;show('syncBar',true);
+  for(const app of['mealie','tandoor'])for(let i=0;i<L[app].length;i+=10){if(syncHalt){say('Stopped. Nothing was changed.');return}say('Looking at '+title(app)+': '+Math.min(i+10,L[app].length)+' of '+L[app].length);await post('/api/sync/look',{app,ids:L[app].slice(i,i+10)});bar.value+=Math.min(10,L[app].length-i)}
+  const J=(await post('/api/sync/plan')).jobs;if(!J.length){say('Both apps have the same recipes.');return}
+  say('');syncShow(box,J,L.backup)
+ }finally{show('syncStop',false);show('syncBar',false)}});
+function syncShow(box,J,age){const picks=[],groups=new Map();J.forEach((j,n)=>{const g=syncGroup(j);if(!groups.has(g))groups.set(g,[]);groups.get(g).push([j,n])});
+ const options=(j,on)=>{const s=el('select');j.choices.forEach(h=>{const o=el('option',syncWord(j,h));o.value=h;s.append(o)});s.value=on;return s};
+ for(const [name,L] of groups){const head=el('div','','way'),all=options(L[0][0],L[0][0].how);all.setAttribute('aria-label',name);head.append(el('b',name+': '+L.length),all);box.append(head);
+  const d=el('details'),u=el('ul','','ways');d.append(el('summary','Show and choose one by one'));L.forEach(([j,n])=>{const li=el('li'),t=el('span'),s=options(j,j.how);s.setAttribute('aria-label',j.name);t.append(j.links.length?link(j.links[0],j.name):j.name);li.append(t,s);u.append(li);picks.push([j,n,s]);s.onchange=count});d.append(u);box.append(d);
+  all.onchange=()=>{picks.filter(p=>L.some(x=>x[1]===p[1])).forEach(p=>{p[2].value=all.value});count()}}
+ const b=el('p','','bar'),row=el('div','','row'),go=el('button');go.type='button';row.append(go);box.append(b,row);
+ const fresh=a=>{const ok=a!==null&&a<86400;b.className='bar '+(ok?'good':'warn');b.textContent=ok?'Last backup: '+(a<7200?plural(Math.max(1,Math.round(a/60)),'minute')+' ago':Math.round(a/3600)+' hours ago')+'. You can go back to it.':'Make a backup first. On the host, run: sudo mealie-tandoor --backup';go.dataset.ok=ok?1:'';count()};
+ function count(){const c=picks.filter(p=>p[2].value!=='leave'),x=c.filter(p=>p[2].value==='delete').length;go.textContent=c.length?'Sync '+plural(c.length-x,'recipe')+(x?' and delete '+x:''):'Nothing to sync';go.disabled=!c.length||!go.dataset.ok}
+ fresh(age);const again=()=>{if(!go.isConnected){document.removeEventListener('visibilitychange',again);return}if(!document.hidden&&!busy&&st.user&&!go.dataset.ok)post('/api/clean/state').then(d=>fresh(d.backup)).catch(()=>{})};document.addEventListener('visibilitychange',again);
+ go.onclick=()=>work(go,'Syncing...',async()=>{const bar=$('syncBar'),say=t=>msg('syncStatus',t),L=picks.filter(p=>p[2].value!=='leave'),n={done:0,deleted:0},old={},bad=[],warn=[];syncHalt=false;show('syncStop',true);show('syncBar',true);$('syncGo').disabled=true;picks.forEach(p=>p[2].disabled=true);bar.max=L.length;bar.value=0;let lock=null;try{lock=await navigator.wakeLock.request('screen')}catch(e){}
+  const sum=()=>plural(n.done,'recipe')+' synced'+(n.deleted?', '+n.deleted+' deleted':'')+'.';
+  try{for(const [j,i,s] of L){if(syncHalt)break;say('Recipe '+(bar.value+1)+' of '+L.length+': '+j.name);try{const d=await post('/api/sync/do',{n:i,how:s.value});if(d.deleted)n.deleted++;else{n.done++;(d.old||[]).forEach(x=>(old[d.to]=old[d.to]||new Set()).add(x));(d.warnings||[]).forEach(w=>warn.push(j.name+': '+w))}}catch(e){if(e.signin||e.pause)throw e;bad.push(j.name+': '+e.message)}bar.value++}
+   for(const [app,ids] of Object.entries(old)){const I=[...ids];for(let i=0;i<I.length;i+=20){say('Removing foods and units nothing uses any more in '+title(app)+'...');await post('/api/clean/unused',{app,ids:I.slice(i,i+20)})}}
+   box.textContent='';say((syncHalt?'Stopped. ':'Finished. ')+sum()+(syncHalt?' Choose Compare to go on.':' To bring Paprika up to date, make a file for it below.'));details(box,plural(bad.length,'recipe')+' with a problem',bad);details(box,'Notes',warn)
+  }catch(e){box.textContent='';say('Stopped. '+sum()+' Choose Compare to go on.');throw e}finally{show('syncStop',false);show('syncBar',false);$('syncGo').disabled=false;if(lock)lock.release().catch(()=>{})}})}
 const sleep=ms=>new Promise(r=>setTimeout(r,ms)),title=id=>(st.apps.find(a=>a.id===id)||{}).title||id;
 const STATUS={wait:'Waiting',read:'Reading...',fix:'Check it below, then save or skip it',later:'To check, after the others'};
 function openBatch(items){document.querySelector('input[name=mode][value=skip]').checked=true;batch={items:items.map(x=>({text:x.text,url:x.source,load:x.load,name:x.name||'',status:'wait',msg:'',links:[],caption:''})),running:false,stop:false,now:null,pap:!!items[0].load};show('batchMode',!batch.pap);show('done',false);show('edit',false);view();tick();draw();window.scrollTo(0,0)}
@@ -6369,7 +7349,7 @@ function draw(){if(!batch)return;const I=batch.items,n=s=>I.filter(i=>i.status==
   if(it.links.length&&(it.notes||[]).length)s.append('Note: '+it.notes.join('; ')+'.');li.append(s);
   if(!run&&['error','known','skip'].includes(it.status)){const row=el('div','','row'),b=(t,f)=>{const x=el('button',t,'quiet');x.type='button';x.onclick=f;row.append(x)};
    if(it.status==='known'){if(!it.load)b('Replace it',()=>go([it],'replace'));b('Save another copy',()=>go([it],'copy'))}else b(it.status==='skip'?'Open again':'Try again',()=>go([it]));
-   if(it.status==='error'&&!it.load){b('Paste caption',()=>{row.hidden=true;const t=el('textarea');t.rows=6;t.setAttribute('aria-label','Caption of link '+(k+1));const r2=el('div','','row'),ok=el('button','Read caption');ok.type='button';ok.onclick=()=>{if(!t.value.trim())return;it.caption=t.value;go([it])};r2.append(ok);li.append(t,r2);t.focus()})}
+   if(it.status==='error'&&!it.load){b('Paste text',()=>{row.hidden=true;const t=el('textarea');t.rows=6;t.setAttribute('aria-label','Recipe text of link '+(k+1));const r2=el('div','','row'),ok=el('button','Read text');ok.type='button';ok.onclick=()=>{if(!t.value.trim())return;it.caption=t.value;go([it])};r2.append(ok);li.append(t,r2);t.focus()})}
    li.append(row)}ol.append(li)})}
 async function one(it,to,mode){it.status='read';it.msg='';if(mode!=='skip')it.links=[];batch.mode=mode;draw();
  const text=it.caption?it.url+'\n'+it.caption:it.text,r=await post('/api/read',{text,batch:to,mode,units:units()});
@@ -6395,7 +7375,7 @@ $('start').onclick=()=>go(batch.items.filter(i=>i.status==='wait'||i.status==='l
 $('stop').onclick=()=>{batch.stop=true;$('batchTitle').textContent='Stopping after this one...';if(fixing)fixing('stop')};$('halt').onclick=()=>$('stop').click();$('batchEnd').onclick=()=>{reset();$('text').focus()};
 window.addEventListener('beforeunload',e=>{if(batch&&batch.running)e.preventDefault()});
 window.addEventListener('hashchange',()=>{if(location.hash==='#cleanup'&&st.user&&!batch)openClean()});
-function shared(){if(location.hash==='#cleanup'&&st.user){openClean();return}const q=new URLSearchParams(location.search);const t=[q.get('title'),q.get('text'),q.get('url')].filter(Boolean).join('\n');if(!t||!st.user)return;history.replaceState(null,'','/');$('text').value=t;$('readForm').requestSubmit()}
+function shared(){if(arrived){takePage();return}if(location.hash==='#cleanup'&&st.user){openClean();return}const q=new URLSearchParams(location.search);const t=[q.get('title'),q.get('text'),q.get('url')].filter(Boolean).join('\n');if(!t||!st.user)return;history.replaceState(null,'','/');$('text').value=t;$('readForm').requestSubmit()}
 fetch('/api/state').then(r=>r.json()).then(s=>{state(s);shared()}).catch(()=>msg('error','The importer does not answer.'));
 """
 
@@ -6409,6 +7389,7 @@ FILES = {"/": ("text/html", PAGE), "/app.css": ("text/css", CSS), "/app.js": ("t
 
 
 def main():
+    os.umask(0o077)
     if len(sys.argv) > 1:
         try:
             sys.exit(terminal(sys.argv[1]))
@@ -6485,7 +7466,7 @@ self_test() {
         st "certificate must match key"     "cd $t; openssl req -x509 -newkey rsa:2048 -nodes -keyout a.key -out a.crt -days 30 -subj /CN=x -addext subjectAltName=DNS:*.example.com && openssl genrsa -out b.key 2048; CFG[TLS_CERT_FILE]=$t/a.crt; CFG[TLS_KEY_FILE]=$t/a.key; check_cert_pair && CFG[TLS_KEY_FILE]=$t/b.key && ! check_cert_pair"
     fi
     st "disk: 10% rule"                     '[[ -n "$(DISK_WARN_PCT=100 disk_low_list)" && -z "$(DISK_WARN_PCT=-1 disk_low_list)" ]]'
-    st "cron: backup time and disk check"   "CRON_FILE=$t/cron; CFG[BACKUP_SCHEDULE]=03:07; write_file() { cat >\"\$1\"; }; cron_apply; grep -q '^7 3 \* \* \* root .* --backup' $t/cron && grep -q -- --disk-notice $t/cron && CFG[BACKUP_SCHEDULE]=off && CFG[TANDOOR_ENABLED]=no && CFG[IMPORTER_ENABLED]=no && cron_apply && [[ ! -e $t/cron ]]"
+    st "cron: backup time and disk check"   "CRON_FILE=$t/cron; CFG[BACKUP_SCHEDULE]=03:07; CFG[SYNC_SCHEDULE]=02:09; write_file() { cat >\"\$1\"; }; cron_apply; grep -q '^7 3 \* \* \* root .* --backup' $t/cron && grep -q '^9 2 .* --sync --yes' $t/cron && grep -q -- --disk-notice $t/cron && CFG[BACKUP_SCHEDULE]=off && CFG[TANDOOR_ENABLED]=no && CFG[IMPORTER_ENABLED]=no && cron_apply && [[ ! -e $t/cron ]]"
     st "dashboard entries"                  'grep -qx "PORT=.9000." <<<"$(render_dd_conf mealie)" && grep -qx "SERVICE=.tandoor." <<<"$(render_dd_conf tandoor)"'
     st "compose: importer"                  'c=$(render_compose); grep -qF "0.0.0.0:9927:8000" <<<"$c" && grep -qF "MT_MEALIE_API: \"http://mealie:9000\"" <<<"$c" && CFG[IMPORTER_ENABLED]=no && ! grep -qi importer <<<"$(render_compose)"'
     st "compose: importer change restarts it" 'a=$(render_compose | grep MT_APP_SUM); emit_importer() { echo other; }; b=$(render_compose | grep MT_APP_SUM); [[ -n "$a" && "$a" != "$b" ]]'
@@ -6497,6 +7478,14 @@ self_test() {
         st "importer: bullets without spaces" "cd $t && python3 -c 'import importer as m; r=m.parse_caption(\"330 calories. 50g protein. Quick.\\n\\nIngredients (1 bowl):• 1 tin tuna, drained• 2 celery stick, diced\\nDressing:• 1 tbsp brine• Salt\\n\\nMethod:\\n1. Dice.\\n2. Mix.\"); assert r[\"name\"]==\"\" and r[\"servings\"]==\"1 bowl\" and r[\"ingredients\"]==[\"1 tin tuna, drained\",\"2 celery stick, diced\",\"Dressing:\",\"1 tbsp brine\",\"Salt\"] and len(r[\"steps\"])==2, r'"
         st "importer: amount, unit, food, note" "cd $t && python3 -c 'import importer as m; K=m.KITCHEN; w=lambda t: [K.written(x) for x in K.rows(t)]; assert w(\"200g light cream cheese\")==[\"¾ cup light cream cheese (7 oz)\"] and w(\"2 Courgettes, diced\")==[\"2 zucchinis (diced)\"] and len(w(\"Salt, pepper & garlic powder — to taste\"))==3 and not K.clear(K.rows(\"egg yolk + sesame seeds\")[0]) and K.read(\"1½ tsp cumin (ground)\")[\"q\"]==1.5'"
         st "importer: loose and measured amounts" "cd $t && python3 -c 'import importer as m; K=m.KITCHEN; w=lambda t: K.written(K.rows(t)[0]); assert w(\"Fresh spinach — A generous handful (approx. 30g / 1 cup)\")==\"1 cup spinach (fresh, a generous handful)\" and w(\"Salt — a small pinch\")==\"1 pinch salt (small)\" and w(\"60g chickpeas (approx. ¼ cup)\")==\"⅓ cup chickpeas (2 oz)\" and w(\"Syrup — a splash (approx. 30ml)\")==\"2 tbsp syrup (a splash)\"'"
+        st "importer: reads a website"       "cd $t && python3 -c 'import importer as m; import json; p=\"<html><script type=application/ld+json>\"+json.dumps({\"@graph\":[{\"@type\":[\"Recipe\"],\"name\":\"Bread\",\"recipeYield\":4,\"cookTime\":\"PT1H\",\"recipeIngredient\":[\"200g plain flour\",\"2 eggs\"],\"recipeInstructions\":[{\"@type\":\"HowToSection\",\"name\":\"Bake\",\"itemListElement\":[{\"@type\":\"HowToStep\",\"text\":\"Bake at 180°C.\"}]}]}]})+\"</script></html>\"; r,_=m.read_web({},True,page=p); assert (r[\"name\"],r[\"servings\"],r[\"cook\"],r[\"steps\"])==(\"Bread\",\"4 servings\",60,[\"Bake:\",\"Bake at 350°F.\"]) and r[\"ingredients\"][1]==\"2 eggs\", r'"
+        st "importer: page without recipe data" "cd $t && python3 -c 'import importer as m; r=m.read_page(\"<html><h1>Chili</h1><p>Our story</p><h2>Ingredients</h2><ul><li>2 lbs beef</li><li>1 onion</li></ul><h2>Directions</h2><ol><li>Brown it.</li><li>Simmer.</li></ol><h3>Comments</h3><p>add 2 cups salt</p></html>\",\"\",{}); assert (r[\"name\"],r[\"ingredients\"],r[\"steps\"])==(\"Chili\",[\"2 lbs beef\",\"1 onion\"],[\"Brown it.\",\"Simmer.\"]), r'"
+        st "importer: no private addresses"  "cd $t && python3 -c 'import importer as m
+for u in (\"http://127.0.0.1/\",\"http://192.168.0.5/\",\"http://[::1]/\",\"http://169.254.169.254/x\",\"http://1.1.1.1:9000/\",\"file:///etc/passwd\"):
+    try: m.fetch_web(u)
+    except m.Problem as e: assert \"private\" in str(e) or \"public\" in str(e), e
+    else: raise SystemExit(1)'"
+        st "importer: sync decides"          "cd $t && MT_DATA=$t python3 -c 'import importer as m; f=lambda i,l,s=\"\",n=\"Soup\": {\"id\":i,\"name\":n,\"source\":s,\"look\":l,\"photo\":\"\",\"url\":\"\"}; k=lambda M,T: [(j[\"kind\"],j[\"how\"]) for j in m.sync_plan({\"mealie\":M,\"tandoor\":T})]; assert k({\"a\":f(1,\"x\")},{\"1\":f(1,\"x\")})==[]; assert k({\"a\":f(1,\"y\")},{\"1\":f(1,\"x\")})==[(\"changed\",\"mealie\")]; assert k({\"a\":f(1,\"x\")},{\"1\":f(1,\"z\")})==[(\"changed\",\"tandoor\")]; assert k({\"a\":f(1,\"y\")},{\"1\":f(1,\"z\")})==[(\"both\",\"mealie\")]; assert k({\"a\":f(1,\"x\")},{})==[(\"gone\",\"leave\")]; assert k({\"a\":f(1,\"x\"),\"b\":f(2,\"q\",\"\",\"Pie\")},{\"1\":f(1,\"x\")})==[(\"new\",\"mealie\")]'"
         st "importer: metric to US in steps"  "cd $t && python3 -c 'import importer as m; T=m.KITCHEN.text; assert T(\"Bake at 180°C for 20 min\")==\"Bake at 350°F for 20 min\" and T(\"200°C / 400°F\")==\"400°F\" and T(\"Over 40g protein\")==\"Over 40g protein\"'"
         st "importer: names, keys, file check" "cd $t && python3 -c 'import importer as m; assert m.amount(\"1 1/2\")==1.5 and m.food_key(\"Onions\")==m.food_key(\"onion\") and m.unit_key(\"tbsp\")==\"tablespoon\" and m.bad_name(\"330 calories\") and not m.bad_name(\"Tuna salad\") and m.fingerprint(\"a  b\",\"\",[(0.333,\"x\")],[])==m.fingerprint(\"a b\",None,[(0.33,\"x\")],[])'"
         st "importer: reads a Paprika recipe" "cd $t && python3 -c 'import importer as m; r=m.from_paprika({\"name\":\"Loaf\",\"ingredients\":\"1 1/2 pounds ground beef (80/20)\\n**For the glaze:**\\n1 cup whole milk\",\"directions\":\"1. Mix.\\n\\n2. Bake.\",\"servings\":\"Serves 6\",\"cook_time\":\"1 hr 5 min\",\"nutritional_info\":\"Saturated Fat: 9g\\nFat: 24g\",\"rating\":4}); assert r[\"ingredients\"]==[\"1½ lb ground beef (80/20)\",\"For the glaze:\",\"1 cup whole milk\"] and r[\"steps\"]==[\"Mix.\",\"Bake.\"] and (r[\"servings\"],r[\"cook\"],r[\"nutrition\"],r[\"rating\"])==(\"6 servings\",65,{\"fat\":\"24\"},4), r'"
@@ -6528,12 +7517,14 @@ Actions (default: interactive menu)
   --status                Settings, container state, addresses
   --addresses             Every address that works, and any name Tandoor refused
   --logs WHAT [N]         Last N log lines of mealie, tandoor, importer, mealie-db, tandoor-db or proxy (default 100)
-  --import [LINK...|-]    Import from one or more Instagram links, or from links or a caption on stdin (-).
+  --import [LINK...|-]    Import from one or more links (websites or Instagram), or from links or a recipe on stdin (-).
                           One link: you can correct the recipe before it is saved. Several: one after the other,
                           each recipe is shown before it is saved, and ones you have are skipped
   --clean-recipes         Make a backup, then open the way for the importer's Clean up page: split ingredients in
                           Mealie, merge duplicate foods and units, fix wrong units, bad names and double recipes,
                           or apply a file with cleaned-up recipes
+  --sync                  Copy new and changed recipes between Mealie and Tandoor, after showing the list. With --yes
+                          for scripts; SYNC_SCHEDULE runs it every day
   --check-updates         Compare with the newest releases
   --update [APP [VER]]    Update both apps or one, optionally to a given version. Makes a safety copy first and
                           rolls back by itself when the new version does not come up
@@ -6599,6 +7590,7 @@ main() {
                              fi ;;
             --db-upgrade)    action=db-upgrade; need "$1" "${2:-}"; arg1=$2; shift ;;
             --clean-recipes) action=clean-recipes ;;
+            --sync)          action=sync ;;
             --import)        action=import; while [[ -n "${2:-}" && ( "$2" == - || "$2" != -* ) ]]; do arg1+="${arg1:+$'\n'}$2"; shift; done ;;
             --to)            need "$1" "${2:-}"; in_list "$2" mealie tandoor both || die "--to needs mealie, tandoor or both"; IMPORT_TO=$2; shift ;;
             --replace)       IMPORT_REPLACE=1 ;;
@@ -6652,6 +7644,7 @@ main() {
         db-upgrade)    db_upgrade "$arg1" ;;
         import)        import_recipe "$arg1" ;;
         clean-recipes) clean_recipes ;;
+        sync)          sync_apps ;;
         extra)         edit_extra "$arg1" ;;
         set)           set_conf_value "$set_k" "$set_v"; save_config; log_info "Run --apply to put it into effect." ;;
         password)      set_admin_password ;;
