@@ -3,6 +3,17 @@
 All notable changes to mealie-tandoor-installer are documented here.
 Author: netgeek1 & Claude (Anthropic). Format follows Keep a Changelog; versions follow Semantic Versioning.
 
+## [1.4.3] - 2026-12-22
+
+### Fixed
+- Importer: "Tandoor: Request was throttled" after a number of recipes. Tandoor allows 60 imports an hour by default, and the importer's duplicate check counted towards that. The limit is now 2000 an hour (new setting `TANDOOR_IMPORT_LIMIT`), and the check makes fewer calls.
+- Importer: while Tandoor refused requests, the duplicate check reported that you did not have the recipe. The importer now stops the list, says how long to wait, and can go on from there.
+
+## [1.4.2] - 2026-12-22
+
+### Fixed
+- Importer: the same Instagram post is recognised as already saved whichever form its link has (`/p/CODE/`, `/reel/CODE/`, `/someone/p/CODE/`). Before, it could be saved twice.
+
 ## [1.4.1] - 2026-12-22
 
 ### Fixed
