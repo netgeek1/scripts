@@ -3,6 +3,19 @@
 All notable changes to mealie-tandoor-installer are documented here.
 Author: netgeek1 & Claude (Anthropic). Format follows Keep a Changelog; versions follow Semantic Versioning.
 
+## [1.7.0] - 2026-12-23
+
+### Added
+- Importer: Paprika Recipe Manager 3. Imports `.paprikarecipes` files with photos, categories and ratings, skips recipes you have, and shows doubtful ones. Exports all recipes from Mealie, or only new and changed ones, to a file for Paprika.
+- The importer has a data folder of its own, which is part of the backup.
+
+### Changed
+- Importer: more kinds of ingredient lines are understood, such as "1 (14.5 ounce) can diced tomatoes", "1/4 cup plus 2 tablespoons ketchup" and "1-inch piece fresh ginger".
+
+### Fixed
+- Importer: some food names were narrowed: "chicken" became "chicken breast", "chocolate" became "dark chocolate", and any cream cheese became light.
+- Importer: Replace did not update the prep and cook times in Mealie.
+
 ## [1.6.1] - 2026-12-23
 
 ### Fixed
