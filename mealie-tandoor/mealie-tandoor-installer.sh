@@ -24,7 +24,7 @@
 set -Eeuo pipefail
 umask 022
 
-readonly SCRIPT_VERSION="1.4.1"
+readonly SCRIPT_VERSION="1.4.3"
 readonly SCRIPT_NAME="mealie-tandoor-installer"
 SCRIPT_PATH="$(readlink -f "${BASH_SOURCE[0]}")"
 readonly SCRIPT_PATH
@@ -68,7 +68,7 @@ CONF_KEYS=( INSTALL_DIR DATA_DIR BACKUP_DIR BACKUP_KEEP BACKUP_FORMAT BACKUP_PAS
             MEALIE_ENABLED MEALIE_IMAGE MEALIE_VERSION MEALIE_PORT MEALIE_URL MEALIE_CONTAINER MEALIE_MEM_LIMIT
             MEALIE_DB MEALIE_SIGNUP
             TANDOOR_ENABLED TANDOOR_IMAGE TANDOOR_VERSION TANDOOR_PORT TANDOOR_URL TANDOOR_HOSTS TANDOOR_CONTAINER
-            TANDOOR_MEM_LIMIT TANDOOR_WORKERS TANDOOR_SIGNUP
+            TANDOOR_MEM_LIMIT TANDOOR_WORKERS TANDOOR_SIGNUP TANDOOR_IMPORT_LIMIT
             IMPORTER_ENABLED IMPORTER_IMAGE IMPORTER_PORT IMPORTER_URL IMPORTER_CONTAINER IMPORTER_MEM_LIMIT
             POSTGRES_IMAGE POSTGRES_MEM_LIMIT
             SMTP_HOST SMTP_PORT SMTP_SECURITY SMTP_USER SMTP_FROM
@@ -108,6 +108,7 @@ declare -A CONF_HELP=(
     [TANDOOR_CONTAINER]="Container name (its database gets -db added)"
     [TANDOOR_MEM_LIMIT]="Memory limit, e.g. 2g (empty = none)"
     [TANDOOR_WORKERS]="Web server processes; each takes about 200 MB"
+    [TANDOOR_IMPORT_LIMIT]="Recipe imports per person per hour; one Instagram recipe takes about 3 to 6 (Tandoor itself uses 60)"
     [TANDOOR_SIGNUP]="yes | no: let anyone who can open Tandoor create an account"
     [IMPORTER_ENABLED]="yes | no: run the recipe importer page (Instagram links and pasted captions)"
     [IMPORTER_IMAGE]="Python image the importer runs in"
@@ -391,6 +392,7 @@ validate_key() {
         MEALIE_CONTAINER|TANDOOR_CONTAINER|IMPORTER_CONTAINER|PROXY_CONTAINER) valid_name "$v" && (( ${#v} >= 2 )) ;;
         MEALIE_MEM_LIMIT|TANDOOR_MEM_LIMIT|IMPORTER_MEM_LIMIT|POSTGRES_MEM_LIMIT) valid_memlimit "$v" ;;
         MEALIE_DB)                             in_list "$v" sqlite postgres ;;
+        TANDOOR_IMPORT_LIMIT)                  valid_uint "$v" && (( ${#v} <= 6 && 10#$v >= 1 )) ;;
         TANDOOR_WORKERS)                       valid_uint "$v" && (( 10#$v <= 32 )) ;;
         POSTGRES_IMAGE)                        valid_pgimage "$v" ;;
         SMTP_HOST)                             [[ -z "$v" ]] || valid_host "$v" ;;
@@ -480,6 +482,7 @@ set_default_config() {
         [TANDOOR_CONTAINER]="tandoor"
         [TANDOOR_MEM_LIMIT]="2g"
         [TANDOOR_WORKERS]="3"
+        [TANDOOR_IMPORT_LIMIT]="2000"
         [TANDOOR_SIGNUP]="no"
         [IMPORTER_ENABLED]="yes"
         [IMPORTER_IMAGE]="python:3.13-alpine"
@@ -1284,6 +1287,7 @@ $([[ -e "$IPV6_PROC" ]] || printf '      - "%s:/opt/recipes/http.d/Recipes.conf.
       HOME: "/tmp"
       TANDOOR_PORT: "${APP_PORT[tandoor]}"
       GUNICORN_WORKERS: "${CFG[TANDOOR_WORKERS]}"
+      DRF_THROTTLE_RECIPE_URL_IMPORT: "${CFG[TANDOOR_IMPORT_LIMIT]}/hour"
       SECRET_KEY: "\${MT_TANDOOR_SECRET_KEY:?start with $SCRIPT_NAME (it injects the secrets)}"
       ALLOWED_HOSTS: "$(tandoor_allowed)"
       CSRF_TRUSTED_ORIGINS: "$(tandoor_origins)"
@@ -3481,6 +3485,13 @@ class Expired(Problem):
         self.app = app
 
 
+class Busy(Problem):
+    """The app refuses more requests for a while (Tandoor counts its "recipe from source" calls per hour)"""
+    def __init__(self, app, seconds):
+        wait = "%d minutes" % -(-seconds // 60) if seconds > 90 else "%d seconds" % seconds if seconds else "a while"
+        super().__init__("%s allows no more imports for now. Try again in %s; nothing is lost." % (TITLE[app], wait))
+
+
 def api(app, token, method, path, data=None, raw=None, ctype="application/json", ok=(200, 201, 204), timeout=60):
     headers = {"Accept": "application/json"}
     if token:
@@ -3491,6 +3502,9 @@ def api(app, token, method, path, data=None, raw=None, ctype="application/json",
     code, _, out = call(LOCAL, method, APPS[app] + path, body, headers, timeout)
     if code == 401 and token:
         raise Expired(app)
+    if code == 429 and token:
+        m = re.search(rb"(\d+) second", out or b"")
+        raise Busy(app, int(m.group(1)) if m else 0)
     if ok and code not in ok:
         try:
             d = json.loads(out)
@@ -3723,22 +3737,41 @@ def save_tandoor(token, r, photo, old=None):
     return "%s/recipe/%d" % (PUBLIC["tandoor"], made["id"]), warn
 
 
+RECENT = {}                                              # (token, address) -> (time, answer): each question to Tandoor counts towards its limit
+
+
+def tandoor_copies(token, url):
+    now = time.time()
+    for k in [k for k, v in list(RECENT.items()) if now - v[0] > 60]:
+        RECENT.pop(k, None)
+    if (token, url) not in RECENT:
+        _, d = api("tandoor", token, "POST", "/api/recipe-from-source/", {"url": url, "data": json.dumps({"name": "x"})})
+        RECENT[token, url] = now, (d or {}).get("duplicates") or []
+    return RECENT[token, url][1]
+
+
 def saved_copies(tokens, source):
-    """Recipes that already have this source address -> [{"app", "name"}]"""
+    """Recipes that already have this source -> [{"app", "name", "id"}]. An Instagram post is known by its code: /p/CODE/, /reel/CODE/ and
+    /someone/p/CODE/ are the same post."""
     out = []
     if not source:
         return out
+    m = re.match(r"https?://(?:www\.)?instagram\.com/(?:[\w.]+/)?(?:reels?|p|tv)/([\w-]{5,40})", source, re.I)
+    code = m.group(1) if m else ""
+    same = lambda url: re.search(r"/(?:reels?|p|tv)/%s(?![\w-])" % re.escape(code), url or "")
     for app, token in tokens.items():
         try:
             if app == "mealie":
-                q = urllib.parse.urlencode({"queryFilter": 'orgURL = "%s"' % source.replace('"', ""), "perPage": 3})
+                rule = 'orgURL LIKE "%%/%s%%"' % code if code else 'orgURL = "%s"' % source.replace('"', "")
+                q = urllib.parse.urlencode({"queryFilter": rule, "perPage": 50})
                 _, d = api(app, token, "GET", "/api/recipes?" + q)
-                found = [{"name": x["name"], "id": x["slug"]} for x in (d or {}).get("items", [])]
+                found = [{"name": x["name"], "id": x["slug"]} for x in (d or {}).get("items", []) if not code or same(x.get("orgURL"))]
             else:
-                _, d = api(app, token, "POST", "/api/recipe-from-source/", {"url": source, "data": json.dumps({"name": "x"})})
-                found = (d or {}).get("duplicates") or []
+                found = []
+                for url in dict.fromkeys([source] + ["https://www.instagram.com/%s/%s/" % (k, code) for k in ("p", "reel") if code]):
+                    found += [x for x in tandoor_copies(token, url) if x["id"] not in [y["id"] for y in found]]
             out += [{"app": app, "name": x["name"], "id": x["id"]} for x in found]
-        except Expired:
+        except (Expired, Busy):                          # not knowing is not the same as "you do not have it"
             raise
         except Problem:
             pass
@@ -3878,9 +3911,11 @@ def save_all(tokens, targets, r, photo, replace=False):
         try:
             if app not in tokens:
                 raise Problem("Not signed in to %s." % TITLE[app])
+            RECENT.clear()
             old = saved_copies({app: tokens[app]}, r["source"]) if replace else []
             res["url"], res["warnings"] = SAVE[app](tokens[app], r, photo, old[0] if old else None)
             res["replaced"] = bool(old)
+            RECENT.clear()
             if len(old) > 1:
                 res["warnings"].append("there are %d copies from this link; only '%s' was replaced" % (len(old), old[0]["name"]))
         except Expired as e:
@@ -4148,6 +4183,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if s:
                 s["tokens"].pop(e.app, None)
             self.send(409, {"error": str(e), "state": self.state(s)})
+        except Busy as e:
+            self.send(429, {"error": str(e)})
         except Problem as e:
             self.send(422, {"error": str(e)})
         except (KeyError, TypeError, ValueError, AttributeError, IndexError) as e:
@@ -4257,7 +4294,7 @@ async function post(path,data){let r;try{r=await fetch(path,{method:'POST',heade
  catch(e){throw new Error('The importer does not answer. Check your connection and try again.')}
  let d={};try{d=await r.json()}catch(e){}
  if(d.state)state(d.state);if(r.status===401){st.user='';view()}
- if(!r.ok){const e=new Error(d.error||'Error '+r.status);e.signin=r.status===401||r.status===409;throw e}return d}
+ if(!r.ok){const e=new Error(d.error||'Error '+r.status);e.signin=r.status===401||r.status===409;e.pause=r.status===429;throw e}return d}
 async function work(btn,label,fn){if(busy)return;busy=true;const old=btn.textContent;btn.textContent=label;btn.disabled=true;msg('error','');
  try{await fn()}catch(e){msg('error',e.message);window.scrollTo(0,0)}finally{busy=false;btn.textContent=old;btn.disabled=false}}
 function state(s){st=s;view()}
@@ -4335,7 +4372,7 @@ async function go(list,how){if(batch.running)return;const to=chosen('batchTarget
  keep(to);msg('error','');const me=batch,mode=how||document.querySelector('input[name=mode]:checked').value;me.running=true;me.stop=false;let lock=null;try{lock=await navigator.wakeLock.request('screen')}catch(e){}
  let asked=0;list.forEach(i=>i.status='wait');
  for(const it of list){if(me.stop)break;if(asked){draw();while(Date.now()-asked<st.delay*1000&&!me.stop)await sleep(100);if(me.stop)break}
-  const t0=Date.now();try{asked=await one(it,to,mode)?t0:0}catch(e){asked=t0;if(e.signin){it.status='wait';msg('error',e.message.replace(/ Sign in again.*/,'')+' Sign in again at the top, then choose Continue.');window.scrollTo(0,0);break}it.status='error';it.msg=e.message}
+  const t0=Date.now();try{asked=await one(it,to,mode)?t0:0}catch(e){asked=t0;if(e.pause){it.status='wait';msg('error',e.message+' Then go on with the list below.');window.scrollTo(0,0);break}if(e.signin){it.status='wait';msg('error',e.message.replace(/ Sign in again.*/,'')+' Sign in again at the top, then choose Continue.');window.scrollTo(0,0);break}it.status='error';it.msg=e.message}
   draw()}
  me.running=false;me.now=null;if(lock)lock.release().catch(()=>{});draw()}
 $('start').onclick=()=>go(batch.items.filter(i=>i.status==='wait'));$('retry').onclick=()=>go(batch.items.filter(i=>i.status==='error'));
