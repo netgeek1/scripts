@@ -24,7 +24,7 @@
 set -Eeuo pipefail
 umask 022
 
-readonly SCRIPT_VERSION="1.5.0"
+readonly SCRIPT_VERSION="1.6.0"
 readonly SCRIPT_NAME="mealie-tandoor-installer"
 SCRIPT_PATH="$(readlink -f "${BASH_SOURCE[0]}")"
 readonly SCRIPT_PATH
@@ -2960,6 +2960,7 @@ Part of mealie-tandoor-installer. Author: netgeek1 & Claude (Anthropic). License
 Standard library only. People sign in with their own Mealie or Tandoor account; nothing is stored on disk.
 """
 import base64
+import hashlib
 import html
 import http.cookies
 import http.server
@@ -2970,10 +2971,12 @@ import secrets
 import sys
 import threading
 import time
+import types
 import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
+import uuid
 
 VERSION = os.environ.get("MT_VERSION", "dev")
 APPS = {k: v for k, v in (("mealie", os.environ.get("MT_MEALIE_API", "")), ("tandoor", os.environ.get("MT_TANDOOR_API", ""))) if v}
@@ -3018,19 +3021,8 @@ NUTR_WORD = r"(?:k?cal(?:ories)?s?|protein|carb(?:ohydrate)?s?|fats?|fib(?:re|er
 
 RATING = re.compile(r"(\b\d{1,2}(?:[.,]\d+)?\s*/\s*10\b(?!\s*(?:cup|tsp|tbsp|oz|lb|g|kg|ml|l)\b)|\b\d(?:\.\d)?\s*/\s*5 stars?\b|\b(?:not )?worth (?:the hype|it)\b|^(?:verdict|rating|score)\b)", re.I)
 EPISODE = re.compile(r"\b(?:episode|ep\.?|day|part|week|no\.?|recipe)\s*#?\s*\d{1,4}\b(?:\s*(?:of|/)\s*\d+)?", re.I)
-AMOUNT_LAST = re.compile(r"^(?P<food>[^\d%s].{1,80}?)\s*(?:\s[-–—]\s|\s?[–—]\s?|:\s)\s*(?P<amount>(?:~|about |approx\.? )?[\d%s][\d%s\s./–-]*(?:[a-zA-Z]+\.?)?)(?P<rest>(?![%%\w]).*)$" % (FRAC, FRAC, FRAC), re.I)
-
-
-def amount_first(line):
-    """'Chicken broth — 960ml / 4 cups' -> '960ml Chicken broth (4 cups)': both apps only recognise an amount in front"""
-    m = None if is_heading(line) else AMOUNT_LAST.match(line)
-    if not m:
-        return line
-    rest = m.group("rest").strip(" /,;")
-    bracket = re.match(r"^([^()]*)\(([^()]*)\)([^()]*)$", rest)
-    if bracket:
-        rest = "; ".join(x.strip(" /,;") for x in bracket.groups() if x.strip(" /,;"))
-    return "%s %s" % (m.group("amount").strip(), m.group("food").strip(" ,")) + (" (%s)" % rest if rest else "")
+NOT_FOOD = re.compile(r"^(?:optional toppings?|full recipe|base recipe|my version|get creative!?|freeze|enjoy!?|verdict|other .{0,20}thoughts|eat them)$", re.I)
+FACT = re.compile(r"^[~≈]?\s*(?:\d[\d.,]*\s*g?\s*(?:of )?%s|%s\s*(?:\([^)]*\))?\s*[:\-–—=]\s*[~≈]?\s*\d.*|makes (?:about )?\d.{0,60}|macros?\b.{0,40})$" % (NUTR_WORD, NUTR_WORD), re.I)
 
 
 def pick_name(intro):
@@ -3343,7 +3335,11 @@ def parse_caption(text):
     heads = [x for x in ingr if is_heading(x)]
     if (doubt or not name) and ingr and heads == ingr[:1] and len(plain(re.sub(r"\([^)]*\)", "", heads[0])).split()) >= 3 and not re.match(r"for ", heads[0], re.I):
         name, doubt = re.sub(r"\s*\([^)]*\)", "", ingr.pop(0)).strip(" :"), False          # the dish, written as the only heading
-    ingr = [amount_first(x) for x in ingr]
+    # facts and headings that ended up between the ingredients or steps
+    nutr_text += " " + " ".join(x for x in ingr + steps if FACT.match(x) and re.search(NUTR_WORD, x, re.I))
+    out_of_place = [x for x in ingr + steps if FACT.match(x) or NOT_FOOD.match(x) or re.fullmatch(r"(?:[A-Z][a-z]+[A-Z]\w+\s*){2,}", x)]
+    extra += out_of_place
+    ingr, steps = [x for x in ingr if x not in out_of_place], [x for x in steps if x not in out_of_place]
     m = re.search(r"\b(?:serves|serving size|servings?|yields?|makes)\s*:?\s*(?:about )?(\d+(?:\s*[-–]\s*\d+)?)(?: ((?!servings?\b)[a-z]{3,15}))?", text, re.I)
     servings = ""
     if m:
@@ -3354,7 +3350,7 @@ def parse_caption(text):
     if not servings:
         m = re.search(r"^\W*ingredients?\s*\(\s*(?:for |makes )?(\d{1,2}) (?!items?\b|ingredients?\b|cups?\b|min|g\b|ml\b|oz\b)([a-z]{3,15})\s*\)", text, re.I | re.M)
         servings = "%s %s" % m.groups() if m else ""                  # "Ingredients (1 bowl)"
-    facts = nutrition(nutr_text or " ".join(x for x in re.split(r"[.!?|\n]", " ".join(intro)) if info_only(x)))
+    facts = nutrition(nutr_text.strip() or " ".join(x for x in re.split(r"[.!?|\n]", " ".join(intro)) if info_only(x)))
     prep, cook = minutes(text, "prep"), minutes(text, "cook")
     if not prep and not cook:
         m = re.search(r"\b(?:done|ready|made|on the table) in (?:just |only |under |about )?(\d{1,3}) ?min", text, re.I)
@@ -3641,35 +3637,13 @@ def save_mealie(token, r, photo, old=None):
     else:
         _, slug = api("mealie", token, "POST", "/api/recipes/create/html-or-json", {"data": json.dumps(schema_org(r)), "includeTags": bool(r.get("tags"))})
     path = "/api/recipes/" + urllib.parse.quote(slug)
-    hi, hs = headings(r["ingredients"]), headings(r["steps"])
+    hs = headings(r["steps"])
     _, d = api("mealie", token, "GET", path)
-    patch = {}
-    for i, t in hi.items():
-        if i < len(d["recipeIngredient"]):
-            d["recipeIngredient"][i]["title"] = t
-    try:
-        done, doubt = split_lines(token, d["recipeIngredient"])
-        if doubt:
-            warn.append("kept as plain text, because the amount or food is not clear: %s. Clean up lets you split them" % "; ".join("'%s'" % x["text"][:60] for x in doubt[:5]))
-    except Expired:
-        raise
-    except Problem as e:
-        done = 0
-        warn.append("the ingredients were not split into amount, unit and food (%s)" % e)
-    if hi or hs or done:
-        if hi or done:
-            patch["recipeIngredient"] = d["recipeIngredient"]
-        if hs:
-            for i, t in hs.items():
-                if i < len(d["recipeInstructions"]):
-                    d["recipeInstructions"][i]["title"] = t
-            patch["recipeInstructions"] = d["recipeInstructions"]
-        try:
-            api("mealie", token, "PATCH", path, patch)
-        except Expired:
-            raise
-        except Problem as e:
-            warn.append("the headings and split ingredients were not kept (%s)" % e)
+    d["recipeIngredient"] = mealie_rows(token, r["ingredients"])
+    for i, t in hs.items():
+        if i < len(d["recipeInstructions"]):
+            d["recipeInstructions"][i]["title"] = t
+    api("mealie", token, "PATCH", path, {k: d[k] for k in ("recipeIngredient", "recipeInstructions")})
     if photo:
         body, ctype = multipart({"extension": "jpg" if sniff(photo) == "jpeg" else sniff(photo)}, "image", photo)
         try:
@@ -3685,7 +3659,7 @@ UNITS = set("""g gr gram grams kg kilo kilos mg ml cl dl l liter liters litre li
 teaspoon teaspoons oz ounce ounces floz lb lbs pound pounds pint pints quart quarts gallon can cans tin tins jar jars bottle bottles carton cartons pack packs packet
 packets package packages pkg bag bags box boxes tub tubs pot pots tube tubes sachet sachets container containers block blocks pinch pinches dash dashes handful handfuls
 splash splashes drizzle drizzles squeeze drop drops knob knobs scoop scoops spoon spoons slice slices piece pieces clove cloves stick sticks stalk stalks sprig sprigs
-bunch bunches head heads sheet sheets rasher rashers fillet fillets portion portions serving servings bowl bowls inch cm part parts wedge wedges cube cubes leaf leaves
+bunch bunches head heads sheet sheets rasher rashers fillet fillets portion portions serving servings bowl bowls inch cm part parts wedge wedges cube cubes leaf leaves shot shots punnet punnets
 ear ears ball balls strip strips loaf loaves x small medium large el tl prise dose dosen bund zehe zehen stück packung becher glas cucharada cucharadas cucharadita taza""".split())
 COUNTED = re.compile(r"^(.+?) (sticks?|stalks?|cloves?|sprigs?|slices?|rashers?|fillets?)$", re.I)
 
@@ -3721,6 +3695,38 @@ def fix_tandoor(x):
     x["note"] = ", ".join(n for n in note + [(x.get("note") or "").strip()] if n)[:256]
 
 
+def tandoor_rows(lines):
+    """Lines as they stand in the editor -> ingredients for Tandoor"""
+    out = []
+    for ln in lines:
+        x = {"food": None, "unit": None, "amount": 0, "note": "", "is_header": False, "no_amount": False, "original_text": ln[:512], "order": len(out)}
+        if is_heading(ln):
+            x.update(note=ln[:-1].strip()[:256], is_header=True, no_amount=True, original_text="")
+        else:
+            i = KITCHEN.read(ln)
+            if not KITCHEN.clear(i):
+                i = {"q": 0, "u": "", "f": ln, "n": ""}
+            x.update(tandoor_row(i))
+        out.append(x)
+    return out
+
+
+def tandoor_row(i):
+    unit = {"name": i["u"]} if i["u"] and i["q"] else None
+    if unit and KITCHEN.plurals.get(i["u"]):
+        unit["plural_name"] = KITCHEN.plurals[i["u"]]
+    food = {"name": i["f"][:128]}
+    if KITCHEN.plural(i["f"]):
+        food["plural_name"] = KITCHEN.plural(i["f"])
+    return {"food": food, "unit": unit, "amount": round(i["q"], 3), "no_amount": not i["q"], "note": (i["n"] if unit or not i["u"] else " ".join([i["u"], i["n"]]).strip())[:256]}
+
+
+def facts_line(desc, n):
+    """Tandoor has no nutrition fields to fill in, so the facts are the last line of the description"""
+    facts = ", ".join("%s %s" % (n[k], u) for k, u in (("calories", "kcal"), ("protein", "g protein"), ("carbs", "g carbs"), ("fat", "g fat"), ("fiber", "g fiber")) if n.get(k))
+    return ((desc[:510 - len(facts) - 2].rstrip() + "\n" if desc else "") + facts if facts else desc)[:512]
+
+
 def save_tandoor(token, r, photo, old=None):
     src = dict(schema_org(r), description="")            # Tandoor would copy a long description into the first step
     n = r.get("nutrition") or {}
@@ -3728,30 +3734,18 @@ def save_tandoor(token, r, photo, old=None):
     d = (out or {}).get("recipe")
     if not d:
         raise Problem("Tandoor: %s" % ((out or {}).get("msg") or "it did not understand the recipe"))
-    facts = ", ".join("%s %s" % (n[k], u) for k, u in (("calories", "kcal"), ("protein", "g protein"), ("carbs", "g carbs"), ("fat", "g fat"), ("fiber", "g fiber")) if n.get(k))
-    desc = r.get("description", "")
-    d["description"] = ((desc[:510 - len(facts) - 2].rstrip() + "\n" if desc else "") + facts if facts else desc)[:512]
+    d["description"] = facts_line(r.get("description", ""), n)
     d["name"] = r["name"][:128]
     d["servings"], d["servings_text"] = d.get("servings") or 1, (d.get("servings_text") or "")[:32]
     for k in ("working_time", "waiting_time"):
         d[k] = d.get(k) or 0
     d["keywords"] = [{"name": t, "label": t} for t in r.get("tags") or []]
     d["source_url"] = r.get("source", "")
-    hi, hs = headings(r["ingredients"]), headings(r["steps"])
-    count = 0
+    hs = headings(r["steps"])
     for si, step in enumerate(d.get("steps", [])):
         if si in hs:
             step["name"] = hs[si][:128]
-        ing = []
-        for x in step.get("ingredients", []):
-            if count in hi:
-                ing.append({"food": None, "unit": None, "amount": 0, "note": hi[count][:256], "is_header": True, "no_amount": True, "original_text": ""})
-            fix_tandoor(x)
-            ing.append(x)
-            count += 1
-        for i, x in enumerate(ing):
-            x["order"] = i
-        step["ingredients"] = ing
+        step["ingredients"] = [] if si else tandoor_rows(r["ingredients"])
     if old:                                              # everything not mentioned here stays: keywords, rating, books, meal plans
         fields = ("name", "description", "steps", "servings", "servings_text", "working_time", "waiting_time", "source_url") + (("keywords",) if d["keywords"] else ())
         _, made = api("tandoor", token, "PATCH", "/api/recipe/%d/" % old["id"], {k: d[k] for k in fields})
@@ -3865,7 +3859,53 @@ def via_mealie(token, link):
     return caption, None, photo
 
 
-def read_input(text, tokens):
+def us_kitchen(r, us=True):
+    """The ingredients written as amount, unit, food (note), and with us=True everything in cups, ounces and °F. Checks the servings against the calories."""
+    out, unclear, total, known = [], [], 0, 0
+    for ln in r["ingredients"]:
+        if is_heading(ln):
+            out.append(KITCHEN.words(ln) if us else ln)
+            continue
+        found = KITCHEN.rows(ln, us)
+        if not found or not all(KITCHEN.clear(x) for x in found):
+            out.append(KITCHEN.text(ln) if us else ln)
+            unclear.append(ln)
+            continue
+        for x in found:
+            total += x["kc"] or 0
+            known += bool(x["kc"])
+            line = KITCHEN.written(x)
+            if line not in out:
+                out.append(line)
+    r["ingredients"] = out
+    if unclear:
+        r["doubts"].append("Not understood as amount, unit and food: %s." % "; ".join("'%s'" % x[:60] for x in unclear[:5]))
+    if not us:
+        return
+    r["steps"] = [KITCHEN.text(x) for x in r["steps"]]
+    r["description"] = "\n".join(KITCHEN.text(x) for x in r["description"].split("\n"))
+    r["name"] = re.sub(r"\byoghurt", lambda m: "Yogurt" if m[0][0] == "Y" else "yogurt", r["name"], flags=re.I)
+    try:
+        stated = float(r["nutrition"].get("calories") or 0)
+    except ValueError:
+        stated = 0
+    if stated < 20 or known < 3:
+        return
+    n = re.match(r"\d+", r["servings"])
+    portions = total / stated
+    if not n:
+        guess = max(1, round(portions))
+        r["servings"] = "%d servings" % guess if guess > 1 else "1 serving"
+        if guess > 1:
+            r["description"] = (r["description"] + "\n" if r["description"] else "") + "About %d servings, estimated from the calories." % guess
+            r["doubts"].append("The caption does not say how many servings this makes. %d is an estimate from the calories." % guess)
+    elif int(n[0]) > 1 and 0.6 < portions < 1.5:
+        r["doubts"].append("%g calories look like those of the whole recipe, not of one of %s servings." % (stated, n[0]))
+    elif not 0.5 < portions / int(n[0]) < 2:
+        r["doubts"].append("Calories and servings do not fit together: %g calories, %s servings, but the ingredients add up to about %d calories." % (stated, n[0], round(total, -1)))
+
+
+def read_input(text, tokens, us=True):
     """Whatever was pasted (a link, a caption, or both) -> recipe for the editor, photo bytes"""
     text = (text or "").strip()
     if not text:
@@ -3897,6 +3937,7 @@ def read_input(text, tokens):
     r = parse_caption(rest)
     if ready:
         r.update(ready, leftover=[], extra=[], doubts=[])
+    us_kitchen(r, us)
     r["source"], r["image"] = source, photo_url if photo else ""
     if r["author"] and "@" + r["author"] not in r["description"]:
         r["description"] = (r["description"] + "\n" if r["description"] else "") + "By @%s on Instagram." % r["author"]
@@ -3957,7 +3998,871 @@ def save_all(tokens, targets, r, photo, replace=False):
 
 
 # ---------------------------------------------------------------------------
-# INGREDIENTS AS AMOUNT, UNIT, FOOD AND NOTE  (Mealie's own parser does the splitting; this checks it and links foods and units)
+# KITCHEN  (an ingredient line -> amount, unit, food and note; metric -> US measures; British -> US names)
+# Rules only, no network. Kept in one function, so its many short names stay out of the rest of the program.
+# ---------------------------------------------------------------------------
+def make_kitchen():
+    FR = {c: unicodedata.numeric(c) for c in '¼½¾⅐⅑⅒⅓⅔⅕⅖⅗⅘⅙⅚⅛⅜⅝⅞'}
+    N = '(?:\\d+\\s+\\d+\\s*[/⁄]\\s*\\d+|\\d+\\s*[/⁄]\\s*\\d+|\\d*\\s?[%s]|\\d+(?:[.,]\\d+)?)' % ''.join(FR)
+    UN = {
+        'g': 'g gr gram grams grammes', 'kg': 'kg kilo kilos kilogram kilograms', 'ml': 'ml milliliter milliliters millilitre millilitres',
+        'l': 'l litre litres liter liters', 'tsp': 'tsp tsps teaspoon teaspoons', 'tbsp': 'tbsp tbsps tbs tablespoon tablespoons', 'cup': 'cup cups',
+        'oz': 'oz ounce ounces', 'lb': 'lb lbs pound pounds', 'tin': 'tin tins', 'can': 'can cans', 'jar': 'jar jars',
+        'packet': 'packet packets pack packs sachet sachets pkt', 'scoop': 'scoop scoops', 'handful': 'handful handfuls', 'slice': 'slice slices',
+        'sheet': 'sheet sheets', 'clove': 'clove cloves', 'stalk': 'stalk stalks stick sticks', 'sprig': 'sprig sprigs', 'pinch': 'pinch pinches',
+        'dash': 'dash dashes', 'splash': 'splash splashes', 'squeeze': 'squeeze squeezes', 'drizzle': 'drizzle', 'head': 'head heads', 'block': 'block blocks',
+        'container': 'container containers tub tubs', 'bag': 'bag bags', 'shot': 'shot shots', 'strip': 'strip strips', 'piece': 'piece pieces',
+        'serving': 'serving servings', 'drop': 'drop drops', 'cube': 'cube cubes', 'fillet': 'fillet fillets', 'bunch': 'bunch bunches',
+        'rasher': 'rasher rashers', 'spray': 'spray sprays',}
+    UK = {w: k for k, v in UN.items() for w in v.split()}
+    SIZE = '(?:extra[- ]large|large|medium(?:[- ]sized)?|small|big|heaped|heaping|level|generous|standard|tiny|good|thin|thick|whole)'
+    VAGUE = re.compile('^(?:(?:just )?(?:an? )?(?:very |generous |small |light |tiny |big |large |healthy |good |quick |little |couple of |few )*(?:pinch|dash|splash|squeeze|drizzle|sprinkle|touch|handful|squirt|spray|sprays|bit|amount|drop|half a squeeze|few|spoonful|another sprinkle|plenty)\\b|to taste|as desired|as needed|to (?:top|garnish|serve|finish|season)|for (?:topping|serving|garnish|dusting)|optional|of (?:your )?cho|juice (?:of|from)|zest of|your|(?:a )?half|another|on top|plenty|some|enough)', re.I)
+
+    def num(s):
+        s = s.strip()
+        m = re.match('(\\d+)\\s+(\\d+)\\s*[/⁄]\\s*(\\d+)$', s)
+        if m:
+            return int(m[1]) + int(m[2]) / int(m[3])
+        m = re.match('(\\d+)\\s*[/⁄]\\s*(\\d+)$', s)
+        if m:
+            return int(m[1]) / int(m[2])
+        if s[-1] in FR:
+            return int(s[:-1].strip() or 0) + FR[s[-1]]
+        return float(s.replace(',', '.'))
+
+    def sing(w):
+        X = {'leaves': 'leaf', 'potatoes': 'potato', 'tomatoes': 'tomato', 'cookies': 'cookie', 'berries': 'berry', 'halves': 'half', 'loaves': 'loaf'}
+        if w in X:
+            return X[w]
+        if len(w) <= 3 or not w.endswith('s') or w.endswith(('ss', 'us', 'is')):
+            return w
+        if w.endswith('ies'):
+            return w[:-3] + 'y'
+        if w.endswith(('ches', 'shes', 'xes')):
+            return w[:-2]
+        return w[:-1]
+
+    def words(s):
+        return [sing(w) for w in re.findall('[a-z]+', unicodedata.normalize('NFKD', s.lower()))]
+
+    def paren(s):
+        """take out (...) incl. nested -> rest, [inside]"""
+        out, ins, d, cur = ([], [], 0, '')
+        for c in s:
+            if c == '(':
+                if d:
+                    cur += c
+                d += 1
+            elif c == ')':
+                if d:
+                    d -= 1
+                if d:
+                    cur += c
+                elif cur:
+                    ins.append(cur.strip())
+                    cur = ''
+                    out.append(' ')
+            elif d:
+                cur += c
+            else:
+                out.append(c)
+        if cur:
+            ins.append(cur.strip())
+        return (re.sub('\\s+([,;])', '\\1', ' '.join(''.join(out).split())), ins)
+    AMT = re.compile('^(?:~|approx\\.?|about|around|roughly)?\\s*(%s)(?:\\s*(?:-|–|to)\\s*(%s))?\\s*(?:x\\s+(?=\\d))?' % (N, N), re.I)
+
+    def lead(s):
+        """leading amount and unit -> qty, hi, unit, sizes, rest | None"""
+        m = AMT.match(s)
+        if not m or re.match('\\s*%', s[m.end():]) or re.match('-(?:cal|ingredient|minute)', s[m.end():], re.I):
+            return None
+        q, hi, rest = (num(m[1]), num(m[2]) if m[2] else None, s[m.end():].strip())
+        size = []
+        while True:
+            k = re.match(SIZE + '\\b[- ]*', rest, re.I)
+            if not k or not rest[k.end():].strip():
+                break
+            w = rest[:k.end()].strip().lower()
+            if w != 'whole':
+                size.append(w)
+            rest = rest[k.end():].strip()
+        unit = ''
+        k = re.match('([A-Za-z]+)\\.?(?=\\s|$|/|,)', rest)
+        if k and k[1].lower() in UK and (not re.match('\\s*of\\s*$', rest[k.end():])):
+            unit = UK[k[1].lower()]
+            rest = rest[k.end():]
+            k = re.match('/([A-Za-z]+)\\b', rest)
+            if k and k[1].lower() in UK:
+                rest = rest[k.end():]
+            rest = re.sub('^\\s*of\\b\\s*', '', rest).strip()
+            k = re.match(SIZE + '\\s+(?=\\w)', rest, re.I)
+            while k:
+                if k[0].strip().lower() != 'whole':
+                    size.append(k[0].strip().lower())
+                rest = rest[k.end():]
+                k = re.match(SIZE + '\\s+(?=\\w)', rest, re.I)
+        return (q, hi, unit, size, rest.strip())
+
+    def split(line):
+        src = ' '.join(line.replace('⁄', '/').split())
+        opt = False
+        src = re.sub('^(?:(\\d+)\\s*(?:x|×)\\s*)?(\\d+(?:\\.\\d+)?\\s?-?(?:g|ml|oz|ounce))\\s+(tin|can|jar|packet|pack|container|tub|block|bag)s?\\s+(?:of\\s+)?(?=\\w)([^(]+)', lambda k: '%s %s %s (%s) ' % (k[1] or 1, k[3], k[4].strip(), k[2]), src, flags=re.I).strip()
+        m = re.match('optional\\s*[:\\-–—]?\\s*', src, re.I)
+        if m and len(src) > m.end() + 2 and (not src.lower().startswith('optional (')):
+            src = src[m.end():]
+            opt = True
+        src = re.sub('^((?:%s)\\s*(?:g|kg|ml|l|oz|lbs?|cups?|tbsp|tsp))\\s*/\\s*((?:%s)\\s*(?:g|kg|ml|l|fl oz|oz|lbs?|cups?|tbsp|tsp))\\s+([a-zA-Z][^(]*)' % (N, N), lambda k: '%s %s (%s) ' % (k[1], k[3].strip(), k[2]), src, flags=re.I).strip()
+        s, ins = paren(src)
+        notes = []
+        m = re.match('^(.+?)\\s+(?:—|–|-)\\s+(.+)$', s) or re.match('^(.+?)\\s*(?:—)\\s*(.+)$', s)
+        name = after = ''
+        L = lead(s)
+        if m and (not L):
+            name, after = (m[1].strip(), m[2].strip(' .'))
+            L = lead(after)
+            if L:
+                rest = L[4]
+            else:
+                v = re.match('^(?:(?:an? )?(?:small |tiny |light )?)(pinch|dash|splash|squeeze|drizzle|handful)$', after, re.I)
+                return fin(0, None, '', [], name, [after] + ins, opt, src)
+            q, hi, u, size = L[:4]
+            if rest and set(words(rest)) <= set(words(name)):
+                rest = ''
+            return fin(q, hi, u, size, name, ([rest] if rest else []) + ins, opt, src)
+        if L:
+            q, hi, u, size, rest = L
+            k = re.match('^(.+?)\\s+(?:—|–|-)\\s+(.+)$', rest)
+            if k:
+                rest = k[1]
+                notes.append(k[2])
+            return fin(q, hi, u, size, rest, notes + ins, opt, src)
+        m = re.match('^(?:an?\\s+)?((?:small|big|large|generous|good|light|tiny)\\s+)?(pinch|dash|splash|squeeze|handful|drizzle|spray|sprinkle|knob)\\s+of\\s+(.+)$', s, re.I)
+        if m:
+            return fin(0, None, '', [], m[3], [((m[1] or '') + m[2]).strip().lower()] + ins, opt, src)
+        m = re.match('^(half|quarter)\\s+(?:an?\\s+|of\\s+an?\\s+)(.+)$', s, re.I)
+        if m:
+            return fin(0.5 if m[1].lower() == 'half' else 0.25, None, '', [], m[2], ins, opt, src)
+        return fin(0, None, '', [], s, ins, opt, src)
+
+    def fin(q, hi, u, size, food, notes, opt, src):
+        food = food.strip(' ,;.:')
+        pre = []
+        m = re.match('^(juice(?: and zest)?|zest(?: and juice)?) of (?:%s |an? )?(.+)$' % N, food, re.I)
+        if m:
+            k = re.match('^juice[^\\d%s]*of (%s)' % (''.join(FR), N), food, re.I)
+            if not q and k:
+                q = num(k[1])
+            pre.append(m[1].lower() + ' of')
+            food = m[2]
+        w = food.split()
+        if q and len(w) > 1 and (not u):
+            a = sing(w[0].lower())
+            r = words(' '.join(w[1:]))
+            if a in r and w[0][0].islower() and (w[1][0].isupper() or len(r) == 1):
+                food = ' '.join(w[1:])
+        if u and q and (len(w) > 1) and (UK.get(w[-1].lower()) == u):
+            food = ' '.join(w[:-1])
+        k = re.match(SIZE + '\\s+(?=\\w)', food, re.I)
+        while k and k[0].strip().lower() not in ('whole',) and food[k.end():]:
+            size = size + [k[0].strip().lower()] if k[0].strip().lower() not in size else size
+            food = food[k.end():]
+            k = re.match(SIZE + '\\s+(?=\\w)', food, re.I)
+        m = re.match('^((?:raw |lean )?(?:boneless|skinless)(?:(?:\\s*,\\s*|\\s+(?:and |& )?)(?:boneless|skinless))*)\\s*,?\\s+(?=\\w)', food, re.I)
+        if m:
+            pre.append(re.sub('\\s*,\\s*', ' and ', m[1].lower()))
+            food = food[m.end():]
+        if ', ' in food:
+            food, _, x = food.partition(', ')
+            pre.append(x)
+        m = re.match('^(.*\\w)\\s+(to taste|to garnish|to serve|to top|for serving|for topping|as needed|plus extra.*)$', food, re.I)
+        if m:
+            food = m[1]
+            pre.append(m[2].lower())
+        fw = set(words(food))
+        n = []
+        for x in size:
+            n.append(x)
+        if hi:
+            n.append('%g-%g' % (q, hi))
+        for x in pre + notes:
+            x = re.sub('(?:^|(?<=, ))/ ?(?=\\S)', '', x.strip(' ,;.')).strip(' /')
+            if not x:
+                continue
+            parts = [p.strip() for p in x.split(';')]
+            for p in parts:
+                p = re.sub('^(?:approx\\.?|about|~)\\s*', lambda k: '~' if re.match('\\s*\\d|\\s*[½¼¾⅓⅔]', p[k.end():]) else k[0], p, flags=re.I).replace('~ ', '~')
+                if words(p) and set(words(p)) <= fw and (not re.search('\\d', p)):
+                    continue
+                if p.lower() in (y.lower() for y in n):
+                    continue
+                n.append(p)
+        if opt and (not any(('optional' in x.lower() for x in n))):
+            n.append('optional')
+        return {'q': round(q or 0, 3), 'u': u, 'f': food.strip(' ,;'), 'n': ', '.join(n)}
+    PREP = '(?:(?:finely|freshly|thinly|roughly|coarsely|pre-?|un)?-?\\s*(?:diced|grated|chopped|shredded|sliced|cooked|uncooked|mashed|melted|crumbled|crushed|minced|peeled|drained|roasted|toasted|scrambled|shaved|desiccated|boiled|baked|packed|raw|fresh|ripe|dry|dried|defrosted|unsweetened|warm|hot|boiling|softened|cold|soaked|pitted|deveined)|very|hard-boiled|finely|whole|natural|plain|pure|generous)'
+    KEEP = ('hot sauce', 'dried mixed herbs', 'crushed tomatoes', 'chopped tomatoes', 'desiccated coconut', 'sun-dried', 'sundried', 'sun dried', 'ground', 'dry roasted', 'crushed red', 'whole wheat', 'fresh lemon', 'wholegrain', 'dried cranberries', 'raw honey', 'dried parsley', 'mixed dried')
+
+    def lists(line):
+        """'Salt, pepper & garlic — to taste' / 'Seasonings — Salt, pepper, paprika (to taste)' -> one line each"""
+        s = ' '.join(line.split())
+        e = re.match('^(.{1,20}?)\\s+(?:each)(?:\\s+of)?\\s*:?\\s+(.+)$', s, re.I)
+        if e and re.match('^[\\d½¼¾⅓⅔⅛]|^(?:a )?(?:pinch|dash)\\b', e[1], re.I) and ('(' not in s):
+            parts = [x for x in re.split('\\s*,\\s*(?:and |& )?|\\s+(?:&|\\+|and)\\s+', e[2]) if x]
+            if len(parts) > 1:
+                return ['%s %s' % (e[1], x) for x in parts]
+        m = re.match('^(?:optional )?(?:seasonings?|spices|toppings?)(?:\\s*\\(.*?\\))?\\s*(?:—|–|-|:)\\s*(.+)$', s, re.I)
+        body, tail = (s, '')
+        if m:
+            body = m[1]
+        elif re.match('^\\d|^[½¼¾⅓⅔⅛]', s):
+            return [line]
+        p = re.search('\\(([^()]*)\\)\\s*$', body)
+        par = ''
+        if p:
+            par = p[1]
+            body = body[:p.start()].strip()
+        k = re.match('^(.*?)\\s*(?:—|–| - |,|:)?\\s*\\b(to taste.*|optional.*|to season.*|for seasoning.*|to garnish|to serve)$', body, re.I)
+        if k:
+            body, tail = (k[1], k[2])
+        body = re.sub('\\s*(?:—|–|:)\\s*$', '', body).strip(' ,')
+        body = re.sub(',?\\s*\\betc\\.?$', '', body)
+        parts = [x.strip() for x in re.split('\\s*,\\s*(?:and |& |plus )?|\\s+(?:&|\\+|and)\\s+', body) if x.strip()]
+        spice = 'salt|pepper|paprika|garlic|oregano|cumin|herbs|thyme|chilli|chili|onion powder|cinnamon|seasoning|vanilla|sweetener|flakes'
+        if len(parts) > 1 and all((re.search(spice, x, re.I) and len(x.split()) <= 4 for x in parts)):
+            return [x + ' — ' + (', '.join((y for y in [tail, par] if y)) or 'to taste') for x in parts]
+        if m and len(parts) == 1 and re.search(spice, parts[0], re.I):
+            return [parts[0] + ' — ' + (', '.join((y for y in [tail, par] if y)) or 'to taste')]
+        return [line]
+
+    def food(s):
+        """split() result -> preparation words moved from the food to the note"""
+        f = s['f'].lower().replace('’', "'")
+        pre = []
+        f = f.replace('yoghurt', 'yogurt').replace('fibre', 'fiber')
+        f = re.sub('^(?:optional|extra) (?=\\w)', '', f)
+        while True:
+            if any((f.startswith(k) for k in KEEP)):
+                break
+            m = re.match(PREP + '(?:,)?(?:\\s+and)?\\s+(?=\\w)', f)
+            if not m:
+                break
+            pre.append(m[0].strip(' ,'))
+            f = f[m.end():]
+        return (f.strip(), pre)
+    NAMES = {
+        'celery stick': 'celery', 'celery sticks': 'celery', 'spg seasoning': 'SPG seasoning', 'unflavoured yogurt': 'yogurt', 'unflavored yogurt': 'yogurt',
+        'chocolate': 'dark chocolate', 'vanilla or greek high-protein yogurt': 'high-protein greek yogurt', 'chicken thigh': 'chicken thighs',
+        'honey or sugar free maple syrup': 'honey or maple syrup', 'maple syrup or honey': 'honey or maple syrup', 'butternut squash': 'butternut squash',
+        'or soy yogurt': 'yogurt', 'frozen southern-style hash browns': 'southern-style frozen hash browns', 'stevia or sweetener': 'stevia',
+        'granulated sugar or zero-cal sweetener': 'sugar', 'tangerine': 'tangerine', 'apples': 'apple', 'bananas': 'banana', 'egg': 'egg', 'eggs': 'egg',
+        'cucumbers': 'cucumber', 'carrots': 'carrot', 'onions': 'onion', 'lemons': 'lemon', 'limes': 'lime', 'oranges': 'orange', 'tangerines': 'tangerine',
+        'dates': 'dates', 'date': 'dates', 'potatoes': 'potato', 'sweet potatoes': 'sweet potato', 'pecans': 'pecans', 'pecan': 'pecans', 'tomatoes': 'tomato',
+        'red onions': 'red onion', 'figs': 'figs', 'all purpose flour': 'all-purpose flour', 'plain flour': 'all-purpose flour', 'flour': 'all-purpose flour',
+        'self raising flour': 'self-rising flour', 'self-raising flour': 'self-rising flour', 'courgette': 'zucchini', 'courgettes': 'zucchini',
+        'aubergine': 'eggplant', 'eggplant/aubergine': 'eggplant', 'rocket': 'arugula', 'coriander': 'cilantro', 'prawns': 'shrimp', 'swede': 'rutabaga',
+        'spring onion': 'green onion', 'spring onions': 'green onion', 'green onions': 'green onion', 'spring onions / green onions': 'green onion',
+        'spring onions/green onions': 'green onion', 'capsicum': 'bell pepper', 'peppers': 'bell pepper', 'pepper/ capsicums': 'bell pepper',
+        'mixed peppers': 'bell pepper', 'red pepper': 'red bell pepper', 'red peppers': 'red bell pepper', 'red bell peppers': 'red bell pepper',
+        'green pepper': 'green bell pepper', 'pepper': 'black pepper', 'ground pepper': 'black pepper', 'cayenne': 'cayenne pepper',
+        'ground cinnamon': 'cinnamon', 'ground cumin': 'cumin', 'ground ginger': 'ground ginger', 'turmeric powder': 'turmeric', 'paprika powder': 'paprika',
+        'chilli powder': 'chili powder', 'chilli flakes': 'red pepper flakes', 'chili flakes': 'red pepper flakes', 'chilli': 'chili pepper',
+        'chilli oil': 'chili oil', 'chili crisp oil': 'chili crisp', 'chilli flakes or cayenne': 'red pepper flakes or cayenne', 'chilli sauce': 'chili sauce',
+        'garlic clove': 'garlic', 'garlic cloves': 'garlic', 'lazy garlic': 'minced garlic', 'easy garlic': 'minced garlic',
+        'garlic granules': 'granulated garlic', 'corn kernels': 'corn', 'sweetcorn': 'corn', 'cornflour': 'cornstarch',
+        'potato starch or cornflour / cornstarch': 'potato starch or cornstarch', 'icing sugar': 'powdered sugar', 'powdered gelatine': 'gelatin powder',
+        'digestives or nice biscuits': 'digestive biscuits or graham crackers', 'mixed herbs': 'dried mixed herbs', 'mixed dried herbs': 'dried mixed herbs',
+        'baby tomatoes': 'cherry tomatoes', 'cherry tomato': 'cherry tomatoes', 'sundried tomatoes': 'sun-dried tomatoes',
+        'sun dried tomatoes': 'sun-dried tomatoes', 'chopped tomatoes': 'diced tomatoes',
+        'italian crushed tomatoes with herbs': 'canned crushed tomatoes with herbs', 'passata': 'tomato passata', 'passata / tomato sauce': 'tomato passata',
+        'tomato pasta sauce': 'marinara sauce', 'reduced salt tomato sauce': 'low-sodium tomato sauce', 'parm': 'parmesan', 'parmesan cheese': 'parmesan',
+        'parmigiano reggiano': 'parmesan', 'mozzarella cheese': 'mozzarella', 'feta cheese': 'feta', 'feta/cheese': 'feta', 'cheddar cheese': 'cheddar',
+        'sharp cheddar cheese': 'sharp cheddar', 'camembert': 'camembert', 'dill pickles': 'dill pickles', 'gherkins': 'pickles',
+        'gherkins/pickles': 'pickles', 'pickle juice': 'pickle brine', 'vanilla': 'vanilla extract', 'vanilla essence': 'vanilla extract',
+        'cocoa powder': 'unsweetened cocoa powder', 'baking cocoa': 'unsweetened cocoa powder', 'cocoa or cacao powder': 'unsweetened cocoa powder',
+        'cacao powder': 'cacao powder', 'baking chocolate/cocoa': 'baking chocolate', 'milled chia seeds': 'chia seeds', 'ground flax': 'ground flaxseed',
+        'flaxseed': 'ground flaxseed', 'porridge oats': 'rolled oats', 'oats': 'rolled oats', 'rolled or instant oats': 'rolled or instant oats',
+        'choc chips': 'chocolate chips', 'choc baking chips': 'chocolate chips', 'sugar free choc chips': 'sugar-free chocolate chips',
+        'sugar free chocolate chips': 'sugar-free chocolate chips', 'dark chocolate bits': 'dark chocolate chips',
+        'semi sweet chocolate chips': 'semisweet chocolate chips', 'low sugar milk chocolate chips': 'low-sugar milk chocolate chips',
+        'choc protein powder': 'chocolate protein powder', 'chocolate whey protein powder': 'chocolate protein powder',
+        'vanilla whey protein powder': 'vanilla protein powder', 'whey protein': 'whey protein powder', 'or vanilla greek yogurt': 'greek yogurt',
+        'pbfit powder': 'peanut butter powder', 'powdered peanut butter': 'peanut butter powder', 'smooth peanut butter': 'peanut butter',
+        'creamy peanut butter': 'peanut butter', 'almonds': 'almonds', 'almond': 'almonds', 'tortilla wrap': 'tortilla', 'tortilla wraps': 'tortilla',
+        'wrap': 'tortilla', 'wraps': 'tortilla', 'mini wrap': 'mini tortilla', 'low cal tortilla': 'low-calorie tortilla',
+        'low-carb tortillas': 'low-carb tortilla', 'wrap/flatbread or pita': 'tortilla or flatbread', 'rice paper sheets': 'rice paper',
+        'rice paper roll': 'rice paper', 'egg whites': 'egg whites', 'egg white': 'egg whites', 'liquid egg whites': 'liquid egg whites',
+        'stevia sweetener': 'stevia', 'stevia drops': 'liquid stevia', 'monkfruit sweetener': 'monk fruit sweetener',
+        'powdered monk fruit sweetener': 'powdered monk fruit sweetener', 'powdered monkfruit sweetener': 'powdered monk fruit sweetener',
+        'powdered monk fruit blend': 'powdered monk fruit sweetener', 'monk fruit drops': 'liquid monk fruit sweetener', 'allulose sweetener': 'allulose',
+        'granular sweetener': 'sweetener', 'zero cal sweetener': 'sweetener', '0-cal sweetener': 'sweetener', 'sweetener of choice': 'sweetener',
+        'sweetener sprinkle': 'sweetener', 'liquid or powdered sweetener': 'sweetener', 'sugar free maple syrup': 'sugar-free maple syrup',
+        'zero sugar maple syrup': 'sugar-free maple syrup', 'zero-calorie maple syrup': 'sugar-free maple syrup',
+        'sugar free caramel topping': 'sugar-free caramel sauce', 'sugar-free caramel topping': 'sugar-free caramel sauce',
+        'sugar free jelly powder': 'sugar-free Jell-O mix', 'sugar-free jelly/jello gelatin': 'sugar-free Jell-O mix', 'oil spray': 'cooking spray',
+        'spray oil': 'cooking spray', '0-calorie cooking spray': 'cooking spray', 'zero-calorie cooking spray': 'cooking spray',
+        'virgin olive oil': 'extra-virgin olive oil', 'oil': 'cooking oil', 'light mayonnaise': 'light mayo', 'low fat mayo': 'light mayo',
+        'wholegrain mustard': 'whole-grain mustard', 'light soy sauce': 'soy sauce', 'veggie bouillon seasoning': 'vegetable bouillon powder',
+        'stock': 'chicken or vegetable stock', 'broth': 'chicken or vegetable broth', 'bacon medallions': 'canadian bacon',
+        'bacon medallions / canadian bacon': 'canadian bacon', 'bacon medallion': 'canadian bacon', 'ham/pepperoni': 'ham or pepperoni', 'lean ham': 'ham',
+        'chicken breasts': 'chicken breast', 'skinless chicken breast': 'chicken breast', 'chicken': 'chicken breast', 'chicken chunks': 'chicken breast',
+        'ground chicken breast': 'ground chicken', 'lean chicken breast mince / ground chicken': 'ground chicken', '5% beef mince': 'lean ground beef',
+        '5% lean beef mince': 'lean ground beef', '5% lean cooked mince': 'lean ground beef',
+        '95% lean ground beef mince / approx. 1.3 lb': 'lean ground beef', 'extra-lean ground beef': 'lean ground beef', 'lean ground turkey': 'ground turkey',
+        'lamb or beef mince': 'ground lamb or beef', 'salmon fillet': 'salmon', 'salmon fillets': 'salmon', 'salmon filet': 'salmon',
+        'prosciutto crudo': 'prosciutto', 'crab meat': 'crab meat', 'pepperoni slices': 'pepperoni', 'tuna': 'tuna', 'tuna in spring water': 'tuna',
+        'tuna in spring water/own juice': 'tuna', 'tuna in springwater': 'tuna', 'tuna in water': 'tuna', 'risoni / orzo': 'orzo', 'orzo pasta': 'orzo',
+        'macaroni pasta': 'macaroni', 'protein pasta elbows': 'protein elbow pasta', 'pasta of choice': 'pasta', 'bowtie pasta': 'bow-tie pasta',
+        'potato gnocchi': 'gnocchi', 'sourdough bread': 'sourdough bread', 'chicken stock & gravy': 'chicken gravy',
+        'berries + sugar free maple syrup': 'berries and sugar-free maple syrup', 'arboria rice': 'arborio rice', 'date': 'dates',
+        'head of cabbage': 'cabbage', 'head of cauliflower': 'cauliflower', 'broccoli florets': 'broccoli', 'basil leaves': 'basil',
+        'desiccated coconut': 'shredded coconut', 'coconut': 'shredded coconut', 'coconut shavings': 'shredded coconut', 'shelled walnuts': 'walnuts',
+        'mini round potatoes': 'baby potatoes', 'runner beans': 'green beans', 'canned peaches or fresh peaches': 'canned peaches',
+        'plum tomatoes': 'plum tomatoes', 'cherry or plum tomatoes': 'cherry tomatoes', 'plum or cherry tomatoes': 'cherry tomatoes',
+        'biscoff biscuit': 'Biscoff cookie', 'biscoff spread': 'Biscoff spread', 'caster sugar': 'sugar', 'single cream': 'light cream',
+        'light coconut milk': 'light coconut milk', 'lite coconut milk': 'light coconut milk', 'semi-skimmed milk': '2% milk', 'light milk': 'low-fat milk',
+        'light skim milk': 'skim milk', 'milk of choice': 'milk', 'full-fat almond milk': 'almond milk', 'touch of salt': 'salt',
+        'flaky salt': 'flaky sea salt', 'fleur de sel / fancy salt / rock salt lol': 'flaky sea salt', 'pink salt': 'salt', 'pink himalayan salt': 'salt',
+        'coffee': 'coffee', 'coffee powder': 'instant coffee', 'instant espresso': 'instant espresso powder', 'seasoning of choice': 'seasoning of choice',
+        'seasonings of choice': 'seasoning of choice', 'seasonings': 'seasoning of choice', "seasoning's of your choice": 'seasoning of choice',
+        'any seasonings you want': 'seasoning of choice', 'spices': 'seasoning of choice', 'spices of choice': 'seasoning of choice',
+        'topping of choice': 'topping of choice', 'toppings': 'topping of choice', 'fruit of choice': 'fruit of choice', 'berry of choice': 'berries',
+        'fruit or berries of choice': 'fruit of choice', 'sauce': '', 'dash ground cinnamon': 'cinnamon', 'bbq seasoning packet': 'BBQ seasoning',
+        'bbq seasoning': 'BBQ seasoning', 'bbq sauce': 'BBQ sauce', 'fajita seasoning packet': 'fajita seasoning',
+        'peri-peri seasoning packet': 'peri-peri seasoning', 'taco recipe base seasoning': 'taco seasoning', 'ice': 'ice cubes',
+        'squeeze of lemon': 'lemon juice', 'fresh lemon': 'lemon juice', 'tabasco': 'hot sauce', 'the special burger sauce': 'burger sauce',
+        'butternut squash': 'butternut squash', 'canned pumpkin puree': 'pumpkin puree', 'canned pumpkin': 'pumpkin puree', 'pumpkin purée': 'pumpkin puree',
+        'strawberries & mini dark chocolate chips': 'strawberries and mini dark chocolate chips', 'rapeseed oil': 'canola oil',
+        'salad greens / lettuce': 'salad greens', 'black/white sesame seeds': 'sesame seeds', 'sesame seed': 'sesame seeds', 'cheese slice': 'cheese',
+        'reduced fat american plastic cheese': 'reduced-fat american cheese', 'eat lean shredded cheese': 'low-fat shredded cheese',
+        'light cheese': 'light shredded cheese', 'low fat grated cheese': 'low-fat shredded cheese', 'reduced-fat cheese': 'reduced-fat shredded cheese',
+        'light shredded cheddar': 'light cheddar', 'reduced-fat sharp cheddar cheese': 'reduced-fat sharp cheddar',
+        'reduced-fat extra mature / extra sharp cheddar': 'reduced-fat sharp cheddar', 'reduced-fat mozzarella cheese': 'light mozzarella',
+        'low fat mozzarella': 'light mozzarella', 'low-moisture light mozzarella': 'light mozzarella', 'fat-free mozzarella': 'fat-free mozzarella',
+        'dark chocolate / 70%+': 'dark chocolate', '70%+ dark chocolate': 'dark chocolate', 'milk/dark chocolate': 'dark or milk chocolate',
+        'applesauce': 'unsweetened applesauce', 'green grapes': 'grapes', 'whole dry oats': 'rolled oats', 'honey or sweetener': 'honey',
+        'white cheddar cheese': 'white cheddar', 'greek yogurt': 'greek yogurt', 'cocoa': 'unsweetened cocoa powder', 'juice': '', 'dairy milk': 'milk',
+        'lettuce': 'lettuce', 'raw honey': 'honey', 'cooking oil': 'cooking oil', 'salted butter': 'salted butter', 'nori': 'nori',
+        'frozen berries': 'frozen mixed berries', 'frozen summer berries': 'frozen mixed berries', 'mixed berries': 'mixed berries',
+        'frozen bananas': 'frozen banana', 'avocado oil or cooking oil of choice': 'avocado oil', 'flavoring extract': 'flavoring extract', 'tomato': 'tomato',
+        'broccoli': 'broccoli', 'reduced fat puff pastry': 'reduced-fat puff pastry', 'reduced fat green pesto': 'reduced-fat green pesto',}
+    N0 = 'nonfat greek yogurt'
+
+    def canon(f):
+        n = ''
+        f = f.strip()
+        if f in NAMES:
+            return (NAMES[f], n)
+        if 'greek yogurt' in f:
+            if re.search('high[- ]protein', f):
+                return ('high-protein greek yogurt', '' if 'vanilla' not in f else 'plain or vanilla')
+            if re.search('vanilla', f):
+                return ('vanilla greek yogurt', '')
+            if re.search('\\b0%|fat[- ]free|non-?fat', f):
+                return (N0, '')
+            if re.search('low[- ]fat|\\blight\\b', f):
+                return ('low-fat greek yogurt', '')
+            if '5%' in f:
+                return ('full-fat greek yogurt', '5% fat')
+            return ('greek yogurt', '')
+        if 'cottage cheese' in f:
+            if re.search('high[- ]protein', f):
+                return ('high-protein cottage cheese', '')
+            if re.search('\\b0%|fat[- ]free', f):
+                return ('fat-free cottage cheese', '')
+            if re.search('low[- ]fat|1%', f):
+                return ('low-fat cottage cheese', '')
+            return ('cottage cheese', '')
+        if 'cream cheese' in f and f != 'cream cheese':
+            return ('light cream cheese', '')
+        if f in ('vanilla protein yogurt', 'protein yogurt'):
+            return (f, '')
+        return (f, n)
+    D = [
+        ('almond flour', 100), ('almond meal', 100), ('oat flour', 100), ('flour', 125), ('protein powder', 0), ('peanut butter powder', 112), ('cocoa', 85),
+        ('cacao', 85), ('yogurt', 240), ('cottage cheese', 225), ('cream cheese', 240), ('sour cream', 230), ('light cream', 240), ('honey', 340),
+        ('syrup', 320), ('peanut butter', 256), ('tahini', 240), ('oats', 90), ('chia', 165), ('flaxseed', 110), ('powdered sugar', 120),
+        ('powdered monk', 130), ('monk fruit', 200), ('allulose', 200), ('erythritol', 200), ('sweetener', 200), ('sugar', 200), ('cornstarch', 128),
+        ('starch', 128), ('baking powder', 200), ('baking soda', 240), ('mayo', 235), ('mustard', 245), ('ketchup', 245), ('applesauce', 245),
+        ('pumpkin puree', 245), ('pumpkin seeds', 130), ('chocolate chips', 170), ('sesame seeds', 145), ('walnut', 117), ('pecan', 110), ('almond milk', 240),
+        ('almond', 140), ('hazelnut', 135), ('peanuts', 145), ('mixed nuts', 140), ('cranberries', 120), ('shredded coconut', 80), ('coconut milk', 240),
+        ('coconut oil', 218), ('oil', 216), ('salted butter', 227), ('milk', 240), ('stock', 240), ('broth', 240), ('espresso', 240), ('coke', 240),
+        ('bbq sauce', 270), ('pesto', 240), ('peri-peri sauce', 250), ('pizza sauce', 250), ('marinara', 250), ('passata', 245), ('tomato sauce', 245),
+        ('tomato paste', 262), ('caramel', 300), ('jam', 320), ('spread', 256), ('nutritional yeast', 70), ('psyllium', 80), ('gelatin powder', 150),
+        ('breadcrumbs', 60), ('soy sauce', 255), ('garlic paste', 240), ('minced garlic', 240), ('blueberr', 148), ('raspberr', 123), ('strawberr', 150),
+        ('berries', 140), ('cherries', 150), ('spinach', 30), ('arugula', 20), ('peas', 140), ('corn', 160), ('rice paper', 0), ('egg whites', 243),
+        ('sriracha', 250), ('burger sauce', 240), ('hot sauce', 240), ('worcestershire', 275), ('stevia', 200), ('balsamic', 300), ('chickpeas', 165),
+        ('edamame', 155), ('seasoning', 130), ('granola', 110), ('instant coffee', 48), ('jalape', 90), ('capers', 140), ('pickle', 150), ('salt', 280),
+        ('cinnamon', 125), ('vanilla extract', 208), ('lemon juice', 240), ('lime juice', 240), ('vinegar', 240),]
+
+    def dens(f):
+        f = f.lower().replace('greek high', 'greek')
+        if f in ('water', 'hot water'):
+            return 240
+        if f == 'butter':
+            return 227
+        if re.search('rice paper|jell-o|cake|butternut|watermelon|bread|peanut butter cup', f):
+            return 0
+        for k, d in D:
+            if k in f:
+                return d
+        return 0
+
+    def near(x, opts):
+        return min(opts, key=lambda o: abs(o - x))
+    CUPF = [0, 0.25, 1 / 3, 0.5, 2 / 3, 0.75, 1]
+
+    def cups(c):
+        """amount in cups -> (qty, unit)"""
+        if c >= 0.23:
+            w = int(c)
+            q = w + near(c - w, CUPF)
+            t = c * 16
+            if c < 1 and abs(q - c) / c > 0.15:
+                return (round(t * 2) / 2, 'tbsp')
+            return (round(q, 3), 'cup')
+        t = c * 16
+        if t >= 0.9:
+            return (max(1, round(t * 2) / 2), 'tbsp')
+        s = t * 3
+        return (near(s, [0.125, 0.25, 0.5, 0.75, 1, 1.5, 2, 2.5]), 'tsp')
+
+    def ounces(g):
+        """grams -> ounces or pounds"""
+        oz = g / 28.35
+        if oz >= 15.5:
+            lb = oz / 16
+            q = round(lb * 4) / 4
+            if abs(q - lb) / lb <= 0.03:
+                return (q, 'lb')
+            if oz > 30:
+                return (round(lb * 4) / 4, 'lb')
+            return (float(round(oz)), 'oz')
+        if oz >= 6:
+            return (round(oz * 2) / 2, 'oz')
+        if oz >= 1:
+            return (near(oz, [i / 4 for i in range(4, 26)]), 'oz')
+        return (round(near(oz, [0.125, 0.25, 1 / 3, 0.5, 2 / 3, 0.75, 1]), 3), 'oz')
+
+    def tidyq(q, u):
+        """an odd decimal from a caption -> something a measuring cup has"""
+        if u == 'cup':
+            w = int(q)
+            return round(w + near(q - w, CUPF), 3) if q >= 0.23 else q
+        if u == 'tbsp':
+            return max(0.5, round(q * 2) / 2)
+        if u == 'tsp':
+            return near(q, [i / 8 for i in (1, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22, 24, 28, 32, 36, 40)]) if q < 5 else round(q)
+        if u == 'lb':
+            a, b = ounces(q * 453.6)
+            return (a, b)
+        return q
+
+    def to_us(q, u, food):
+        """-> qty, unit, weight note"""
+        d = dens(food)
+        if u == 'kg':
+            q, u = (q * 1000, 'g')
+        if u == 'l':
+            q, u = (q * 1000, 'ml')
+        if u == 'ml':
+            a, b = cups(q / 240)
+            return (a, b, '')
+        if u == 'g':
+            if food == 'garlic':
+                return (max(1, round(q / 4)), 'clove', '')
+            if food == 'parmesan' and q < 28:
+                return cups(q / 90) + ('',)
+            if 'protein powder' in food and q <= 130:
+                s = q / 30
+                r = round(s * 2) / 2
+                if r and abs(r - s) <= 0.1:
+                    return (r, 'scoop', '%s oz' % ('%g' % ounces(q)[0]))
+                return cups(q / 125) + ('%g oz' % ounces(q)[0] if q >= 28 else '',)
+            if d:
+                a, b = cups(q / d)
+                w = ounces(q)
+                return (a, b, '%g %s' % w if b == 'tbsp' and a >= 5 and ('milk' not in food) and ('water' not in food) or (b == 'cup' and d not in (240,)) or (b == 'cup' and 'yogurt' in food) or (b == 'cup' and 'cheese' in food) else '')
+            return ounces(q) + ('',)
+        return (q, u, '')
+    FT = {
+        74: 165, 150: 300, 157: 315, 160: 325, 165: 325, 170: 340, 175: 350, 180: 350, 185: 365, 190: 375, 195: 385, 200: 400, 205: 400, 210: 410, 218: 425,
+        220: 425, 230: 450, 240: 475,}
+
+    def f_of(c):
+        return FT.get(c) or int(round((c * 9 / 5 + 32) / 5) * 5)
+    FRS = {0.125: '⅛', 0.25: '¼', 1 / 3: '⅓', 0.333: '⅓', 0.5: '½', 2 / 3: '⅔', 0.667: '⅔', 0.75: '¾'}
+
+    def show(q):
+        w = int(q)
+        r = q - w
+        for k, v in FRS.items():
+            if abs(r - k) < 0.02:
+                return (str(w) if w else '') + v
+        return '%g' % round(q, 2)
+
+    def us_text(s, foods=()):
+        """temperatures and amounts in running text"""
+        s = s.replace('º', '°')
+        s = re.sub('(\\d+)\\s*degrees celsius', '\\1°C', s, flags=re.I)
+        s = re.sub('(\\d+)\\s*degrees fahrenheit', '\\1°F', s, flags=re.I)
+        T = '\\d{2,3}(?:\\s*[–-]\\s*\\d{2,3})?\\s*°?\\s*'
+        F = '(?:approx\\.?|~|about)?\\s*(' + T + 'F\\b(?:\\s*fan)?(?:\\s*/\\s*' + T + 'F\\b(?:\\s*conventional)?)?)\\s*'
+        C = '(?:approx\\.?|~|about)?\\s*' + T + 'C\\b(?:\\s*fan(?:-forced)?)?(?:\\s*/\\s*' + T + 'C\\b)?\\s*'
+        s = re.sub('(' + T + 'F\\b(?:\\s*fan)?)\\s*\\(\\s*' + C + '\\)', '\\1', s)
+        s = re.sub('(' + T + 'F\\b(?:\\s*fan)?)\\s*/\\s*' + C.rstrip('\\s*') + '(?=\\W|$)', '\\1', s)
+        s = re.sub(T + 'C\\b(?:\\s*fan(?:-forced)?)?\\s*\\(\\s*' + F + '\\)', '\\1', s)
+        s = re.sub(T + 'C\\b(?:\\s*fan(?:-forced)?)?\\s*/\\s*' + F.rstrip('\\s*'), '\\1 ', s)
+
+        def t(m):
+            a = f_of(int(m[1]))
+            b = f_of(int(m[2])) if m[2] else None
+            return '%d%s°F' % (a, '–%d' % b if b else '')
+        s = re.sub('(\\d{2,3})(?:\\s*[–-]\\s*(\\d{2,3}))?\\s*°\\s*C\\b', t, s)
+        s = re.sub('(\\d{2,3})\\s*C\\b(?=[ ,./)]|$)', lambda m: '%d°F' % f_of(int(m[1])) if int(m[1]) >= 100 else m[0], s)
+        s = re.sub('(\\d+)\\s*°?\\s*F\\b', '\\1°F', s)
+        s = re.sub('\\s*\\(~?\\d+x\\d+\\s?cm\\)', '', s)
+        M = '\\d+(?:[.,]\\d+)?(?:\\s*[–-]\\s*\\d+(?:[.,]\\d+)?)?\\s?(?:g|kg|ml|cl|l|litres?|liters?|cm|mm)\\b'
+        I = '(?:approx\\.?|~|about)?\\s*(?:\\d+|[¼½¾⅓⅔⅛])[\\d.,/ ¼½¾⅓⅔⅛–-]*\\s?(?:fl\\.? oz|oz|lbs?|cups?|tbsp|tsp|tablespoons?|teaspoons?|inch(?:es)?|in)\\b[^()]*'
+        s = re.sub('\\(\\s*~?\\s*%s\\s*\\)' % M, '', s) if re.search('(?:cups?|tbsp|oz|lbs?|tablespoons?|teaspoons?|inch|tin)\\s*\\(\\s*~?\\s*%s\\s*\\)' % M, s) else s
+
+        def g(m):
+            a = m[0]
+            nums = [float(x.replace(',', '.')) for x in re.findall('\\d+(?:[.,]\\d+)?', a)]
+            u = re.search('[a-zA-Z]+$', a)[0].lower()
+            rest = m.string[m.end():m.end() + 45].lower()
+            if u == 'g' and re.match('\\s*(?:of )?(?:protein|carb|fat\\b|fibre|fiber|sugar)', rest) and (not re.match('\\s*(?:of )?protein (?:powder|yog)', rest)):
+                return a
+            if u in ('cm', 'mm'):
+                v = [n / (2.54 if u == 'cm' else 25.4) for n in nums]
+                return '–'.join(('%s' % show(near(x, [i / 4 for i in range(1, 80)])) for x in v)) + ' in'
+            if u.startswith('lit'):
+                u = 'l'
+            if u == 'l' and nums[0] >= 1:
+                return '–'.join((show(round(n * 1.057 * 2) / 2) for n in nums)) + ' quart'
+            r = [to_us(n, u, re.split(',|\\.| and | with |\\)', rest)[0]) for n in nums]
+            if len(r) == 2 and r[0][1] != r[1][1]:
+                return a
+            un = r[0][1]
+            many = max((x[0] for x in r)) > 1 and un in ('cup', 'scoop')
+            return '–'.join((show(x[0]) for x in r)) + ' ' + un + ('s' if many else '')
+        s = re.sub('%s\\s*\\(\\s*(%s)\\)' % (M, I), lambda m: re.sub('^\\s*(?:approx\\.?|~)\\s*', '', m[1]).strip(), s)
+        s = re.sub(M, g, s)
+        s = re.sub('\\b3\\.4 fl oz\\b', '6½ tbsp', s)
+        s = re.sub('\\b(?:356|360)°F', '350°F', s)
+        s = s.replace('392°F', '400°F').replace('320°F', '325°F')
+        s = re.sub('([\\d⅓⅔½¼¾]+) cups?\\s*/\\s*24 ?oz', '\\1-cup (24 oz)', s)
+        s = re.sub('\\b([\\d⅓⅔½¼¾]+) cups (container|bowl|meal prep|oven-safe|Pyrex)', '\\1-cup \\2', s).replace('bowl size: 3-cup (24 oz)', 'bowl size: 3 cups / 24 oz').replace('such as an 3', 'such as a 3')
+        s = re.sub('(?<=[a-zF])\\((?=or\\b)', ' (', s)
+        return re.sub('\\s+([,.;)])', '\\1', re.sub(' {2,}', ' ', s)).strip()
+    KC = [
+        ('nonfat greek', 57), ('low-fat greek', 75), ('high-protein greek', 65), ('vanilla greek', 80), ('greek yogurt', 75), ('protein yogurt', 60),
+        ('yogurt', 65), ('fat-free cottage', 62), ('low-fat cottage', 75), ('cottage', 85), ('light cream cheese', 150), ('cream cheese', 300),
+        ('boursin', 400), ('light mozz', 220), ('fat-free mozz', 150), ('mozzarella', 290), ('parmesan', 400), ('feta', 265), ('reduced-fat', 270),
+        ('light cheddar', 290), ('light shredded', 280), ('low-fat shredded', 270), ('camembert', 300), ('cheddar', 405), ('cheese', 300),
+        ('protein powder', 385), ('peanut butter powder', 400), ('peanut butter', 600), ('tahini', 600), ('cocoa', 300), ('cacao', 350),
+        ('sugar-free maple', 40), ('maple', 262), ('honey', 304), ('sugar-free cara', 80), ('sugar-free choc', 420), ('chocolate', 560), ('almond milk', 15),
+        ('coconut milk', 70), ('skim', 35), ('2% milk', 48), ('soy milk', 45), ('milk', 50), ('light cream', 200), ('sour cream', 190), ('oat flour', 380),
+        ('almond flour', 600), ('almond meal', 600), ('flour', 350), ('starch', 350), ('breadcrumbs', 370), ('oats', 375), ('orzo', 355), ('pasta', 355),
+        ('macaroni', 355), ('lasagna sh', 355), ('gnocchi', 165), ('rice cakes', 385), ('rice paper', 340), ('rice vinegar', 20), ('rice', 355),
+        ('sourdough', 250), ('bread', 250), ('puff pastry', 330), ('tortilla', 290), ('ground chicken', 125), ('chicken breast', 115), ('chicken thigh', 125),
+        ('rotisserie', 165), ('chicken sausage', 180), ('ground turkey', 130), ('turkey bacon', 150), ('turkey', 110), ('ground beef', 135), ('lamb', 200),
+        ('canadian bacon', 130), ('ham', 110), ('prosciutto', 240), ('pepperoni', 300), ('chorizo', 330), ('salmon', 200), ('shrimp', 85), ('tuna', 105),
+        ('imitation crab', 90), ('egg whites', 50), ('egg yolk', 320), ('egg', 143), ('sweet potato', 86), ('potato', 77), ('avocado oil', 884), ('oil', 884),
+        ('butternut', 45), ('butter', 720), ('avocado', 160), ('banana', 89), ('apple cider', 0), ('unsweetened applesauce', 42), ('apple', 52),
+        ('dates', 280), ('date', 280), ('strawberr', 33), ('raspberr', 52), ('blueberr', 57), ('berries', 50), ('cherries', 55), ('mango', 60),
+        ('watermelon', 30), ('grapes', 69), ('orange', 47), ('fig', 74), ('peaches', 45), ('chia', 486), ('flax', 530), ('walnut', 654), ('pecan', 690),
+        ('hazelnut', 628), ('almond', 580), ('peanuts', 567), ('mixed nuts', 600), ('pumpkin seeds', 560), ('sesame seeds', 570), ('pumpkin', 34),
+        ('shredded coconut', 600), ('light mayo', 280), ('mayo', 680), ('pesto', 330), ('bbq sauce', 150), ('peri-peri sauce', 80), ('marinara', 50),
+        ('pizza sauce', 50), ('tomato paste', 82), ('sun-dried', 200), ('chickpeas', 130), ('beans', 95), ('tofu', 85), ('edamame', 120), ('peas', 80),
+        ('corn', 90), ('psyllium', 200), ('gelatin powder', 340), ('biscoff spread', 584), ('jam', 250), ('nutritional yeast', 350), ('seasoning', 250),
+        ('spinach', 23), ('onion', 40), ('carrot', 41), ('pepper', 30), ('tomato', 20), ('broccoli', 34), ('cauliflower', 25), ('cucumber', 15),
+        ('zucchini', 17), ('cabbage', 25), ('celery', 15), ('mushroom', 22), ('eggplant', 25), ('lettuce', 15), ('garlic', 140), ('sweetener', 0),
+        ('stock', 3), ('broth', 5), ('bone broth', 15),]
+    EACH = {
+        'dates': 12, 'figs': 50, 'pecans': 1.5, 'mushrooms': 15, 'baby potatoes': 30, 'egg': 50, 'egg whites': 33, 'egg yolk': 18, 'banana': 110,
+        'frozen banana': 110, 'apple': 150, 'onion': 150, 'red onion': 150, 'white onion': 150, 'yellow onion': 150, 'cucumber': 300, 'carrot': 60,
+        'bell pepper': 120, 'red bell pepper': 120, 'green bell pepper': 120, 'avocado': 140, 'tortilla': 50, 'mini tortilla': 25, 'low-calorie tortilla': 40,
+        'low-carb tortilla': 45, 'date': 8, 'chicken breast': 175, 'lemon': 0, 'lime': 0, 'orange': 130, 'zucchini': 150, 'sweet potato': 200, 'potato': 170,
+        'tomato': 100, 'canadian bacon': 25, 'chicken sausage': 65, 'rice paper': 10, 'tangerine': 75, 'shallot': 40, 'garlic': 4, 'green onion': 15,
+        'eggplant': 400, 'mushroom': 15, 'rice cakes': 9, 'ladyfingers': 11, 'pecan': 1.5, 'baby potatoes': 30, 'Biscoff cookie': 8, 'oreo thins': 7,}
+    UG = {'tbsp': 15, 'tsp': 5, 'cup': 240, 'oz': 28.35, 'lb': 454, 'scoop': 30, 'clove': 4, 'slice': 25, 'sheet': 10, 'can': 400, 'tin': 400}
+
+    def metric(notes):
+        """notes -> (grams, ml, cup/tbsp text, imperial weight text, notes without any of them)"""
+        g = ml = None
+        vol = []
+        wt = []
+        keep = []
+        for part in [x.strip() for x in re.split(',\\s*(?![^()]*\\))|;\\s*', notes) if x.strip()]:
+            segs = [y.strip() for y in re.split('\\s+/\\s+|(?<=[a-z])/(?=~?\\d)', part)]
+            left = []
+            for y in segs:
+                z = re.sub('^(?:~|approx\\.?|about|roughly|around|nearly|just under|slightly under)\\s*', '', y, flags=re.I).strip()
+                m = re.match('^(%s)(?:\\s*(?:-|–|to)\\s*(%s))?\\s*(?:packed\\s+)?(g|kg|ml|mL|oz|fl oz|lbs?|scoops?|cups?|tbsps?|tsps?|teaspoons?|tablespoons?)\\b\\s*(.*)$' % (N, N), z.replace(',', '') if re.match('^\\d,\\d{3}', z) else z, re.I)
+                if m:
+                    q = num(m[1])
+                    q = (q + num(m[2])) / 2 if m[2] and num(m[2]) > q else q
+                    u = m[3].lower()
+                    t = m[4].strip()
+                    if u == 'g':
+                        g = q
+                        left += [t] if t and t not in ('each', 'total') else []
+                        continue
+                    if u == 'kg':
+                        g = q * 1000
+                        continue
+                    if u == 'ml':
+                        ml = q
+                        left += [t] if t else []
+                        continue
+                    if u in ('oz', 'lb', 'lbs'):
+                        wt.append((q, u.rstrip('s'), t))
+                        left += [t] if t and t != 'total' else []
+                        continue
+                    if u in ('fl oz', 'scoop', 'scoops'):
+                        continue
+                    vol.append((q, {'cups': 'cup', 'tablespoon': 'tbsp', 'tablespoons': 'tbsp', 'tbsps': 'tbsp', 'teaspoon': 'tsp', 'teaspoons': 'tsp', 'tsps': 'tsp'}.get(u, u), t, z))
+                    continue
+                left.append(y)
+            if left:
+                keep.append(' / '.join(left))
+        return (g, ml, vol, wt, keep)
+
+    def usnote(s):
+        s = us_text(s)
+        s = re.sub('\\bfibre\\b', 'fiber', s)
+        s = s.replace('yoghurt', 'yogurt').replace('favourite', 'favorite').replace('unflavoured', 'unflavored')
+        return s
+
+    def line(t, ctx):
+        t = re.sub('(\\d),(\\d{3})(?=\\s?ml)', '\\1\\2', t, flags=re.I)
+        t = re.sub('(\\d+(?:\\.\\d+)?)\\s?(g|ml|oz)\\s?[–-]\\s?(\\d+(?:\\.\\d+)?)\\s?\\2\\b', '\\1-\\3\\2', t)
+        s = split(t)
+        f0, pre = food(s)
+        f, xn = canon(f0)
+        if f is None or f == '':
+            return None
+        notes = s['n']
+        if xn:
+            notes = ', '.join((x for x in (xn, notes) if x))
+        q, u = (s['q'], s['u'])
+        if f0.startswith('celery stick'):
+            u = 'stalk'
+        if f == 'canadian bacon' and q and (not u):
+            u = 'slice'
+        if u == 'stalk' and 'butter' in f:
+            q, u = (q / 2, 'cup')
+        if u == 'serving' and 'protein powder' in f:
+            u = 'scoop'
+        if q and u == '' and re.match('^\\d+$', str(int(q))) and False:
+            pass
+        g, ml, vol, wt, keep = metric(notes)
+        drop = {'sun-dried', 'dry', 'dried', 'plain', 'natural', 'pure', 'unsweetened', 'generous', 'uncooked', 'raw', 'fresh', 'canned', 'very', 'ripe'}
+        P = []
+        for p in pre:
+            p = re.sub('\\bunsweetened\\b', '', p).strip(' ,')
+            if not p or p in ('plain', 'natural', 'pure'):
+                if 'unsweetened' in p or 'unsweetened' in pre:
+                    pass
+                continue
+            if p == 'boiled' and f == 'egg':
+                p = 'boiled'
+            if p in f:
+                continue
+            P.append(p)
+        if 'unsweetened' in pre and 'unsweetened' not in f and ('almond milk' in f or 'milk' in f):
+            f = 'unsweetened ' + f
+        keep = P + [k for k in keep if k.lower() not in (x.lower() for x in P)]
+        G = None
+        if u == 'g':
+            G = q
+        elif u == 'kg':
+            G = q * 1000
+        elif u == 'ml':
+            G = q * (1.35 if 'honey' in f else 1.3 if 'syrup' in f else 0.92 if 'oil' in f else 1)
+        elif g and (not u or u in ('tin', 'can', 'cup', 'tbsp', 'tsp', 'packet', 'scoop', 'container', 'block', 'jar', 'head', 'serving')):
+            G = g
+        elif g and u in ('slice', 'sheet'):
+            G = g
+        elif u == 'cup':
+            G = q * (dens(f) or 150)
+        elif u in ('tbsp', 'tsp'):
+            G = q * (dens(f) or 150) / (16 if u == 'tbsp' else 48)
+        elif u in UG:
+            G = q * UG[u] * (1.75 if u == 'can' and False else 1)
+        elif q and (not u):
+            G = q * EACH.get(f, 0) or None
+        hi = re.search('\\b(\\d+(?:\\.\\d+)?)-(\\d+(?:\\.\\d+)?)\\b', ', '.join(keep))
+        if u in ('g', 'kg', 'ml', 'l'):
+            cap = [v for v in vol if v[1] in ('cup', 'tbsp', 'tsp')]
+            w = [x for x in wt if x[1] in ('oz', 'lb')]
+            d = dens(f)
+            oq, ou = (q, u)
+            if (u == 'ml' or d or (oq < 20 and cap and (cap[0][1] != 'cup'))) and cap and (oq < 20 or not cap[0][2].startswith(('dice', 'slice', 'chop', 'grat', 'shred', 'floret', 'pack', 'crumb'))):
+                v = cap[0]
+                q, u = (tidyq(round(v[0], 3), v[1]), v[1])
+                vol = [x for x in vol if x is not v]
+                if u == 'cup' and q > 0.2 and (ou == 'g'):
+                    keep.append('%s %s' % ('%g' % ounces(oq)[0], ounces(oq)[1]))
+            elif True:
+                q, u, n = to_us(q, u, f)
+                if n:
+                    keep.append(n)
+            if hi and hi[1] != hi[2]:
+                a, b = (float(hi[1]), float(hi[2]))
+                x, y = (to_us(a, ou, f), to_us(b, ou, f))
+                if x[1] == y[1] and x[1] == u and (x[0] != y[0]):
+                    keep = [k.replace(hi[0], '%s–%s' % (show(x[0]), show(y[0]))) for k in keep]
+                else:
+                    keep = [k for k in keep if k != hi[0]]
+            for v in vol:
+                if v[2]:
+                    keep.append('about ' + v[3])
+                elif u in ('oz', 'lb'):
+                    keep.append('about ' + v[3])
+        else:
+            if hi:
+                keep = [k.replace('-', '–') if re.fullmatch('[\\d.]+-[\\d.]+', k) else k for k in keep]
+            if vol:
+                for v in vol:
+                    if v[1] != u:
+                        keep.append('about ' + v[3])
+            elif wt and u not in ('cup', 'tbsp', 'tsp', 'oz', 'lb'):
+                keep.append('%s%g %s' % ('' if u in ('can', 'tin', 'jar', 'packet', 'container', 'bag', 'block') else 'about ', wt[0][0], wt[0][1]))
+            elif g and (not wt):
+                if u in ('tin', 'jar', 'packet', 'container', 'bag', 'block', 'head', 'can'):
+                    a = ounces(g)
+                    keep.append('%g %s' % a)
+                elif not u and g >= 50 and (f not in ('egg',)):
+                    a = ounces(g)
+                    keep.append('about %g %s' % a)
+                elif u == 'cup' and g >= 60:
+                    a = ounces(g)
+                    keep.append('%g %s' % a)
+            elif wt and u == 'cup':
+                a = ounces(g) if g else wt[0]
+                keep.append('%g %s' % (a[0], a[1]))
+        if u == 'tin':
+            u = 'can'
+        if not u and q:
+            q = round(near(q, [w + p for w in range(int(q), int(q) + 2) for p in (0, 0.25, 1 / 3, 0.5, 2 / 3, 0.75) if w + p > 0]), 3) if q < 20 else round(q)
+        if u == 'can':
+            keep = [k for k in keep if k.lower() != 'canned']
+        if f == 'rice paper' and (not u) and q:
+            u = 'sheet'
+        if f == 'garlic' and (not u) and q:
+            u = 'clove'
+        keep = [usnote(k) for k in keep]
+        seen = []
+        fw = set(words(f))
+        for k in keep:
+            k = k.strip(' ,;/')
+            k = re.sub('^(?:used|adjusted|approx|total|dry weight|whole|of your choosing|raw equivalent|flesh|pinch of salt|total;?)$', '', k, flags=re.I)
+            k = re.sub('^[.\\s–-]+(?=\\D)', '', k)
+            if '@' in k:
+                continue
+            if any((a != k and re.search('\\b%s$' % re.escape(k), a) and re.match('about \\S', a) for a in keep)):
+                continue
+            if len(fw) > 1 and fw <= set(words(k)) and (not re.search('\\d|\\bor\\b', k)):
+                k = re.sub('\\s+', ' ', re.sub(re.escape(f) + 's?', '', k, flags=re.I)).strip(' ,')
+            me = re.fullmatch('(?:about|approx\\.?|~)?\\s*(%s)\\s*(cup|tbsp|tsp|oz|lb|can|clove)s?\\b\\s*(.*)' % N, k, re.I)
+            if me and q and (me[2].lower() == u) and (abs(num(me[1]) - q) <= 0.07 * q):
+                k = me[3].strip(' ,')
+            if not k or k.lower() in (x.lower() for x in seen):
+                continue
+            w = set(words(k)) - {'or', 'and', 'of', 'the'}
+            if w and w <= fw and (not re.search('\\d', k)):
+                continue
+            seen.append(k)
+        n = ', '.join(seen)
+        n = re.sub('\\s+', ' ', n)
+        n = re.sub('(\\d) (?=[¼½¾⅓⅔⅛])', '\\1', n)
+        n = re.sub('(?<=, )A(?= )', 'a', n)
+        n = re.sub('\\b(\\d*\\.\\d+)(?=\\s?(?:cups?|oz|fl oz|tbsp|tsp|lbs?)\\b)', lambda m: show(near(float(m[1]), [w + p for w in range(int(float(m[1])), int(float(m[1])) + 2) for p in (0, 0.125, 0.25, 1 / 3, 0.5, 2 / 3, 0.75) if w + p > 0])), n)
+        n = re.sub('\\b(\\d+ )?([1-3])\\s?[/⁄]\\s?([2348])(?=\\s?(?:cups?|oz|tbsp|tsp|lbs?|an?|medium|large|small)\\b)', lambda m: (m[1] or '').strip() + show(int(m[2]) / int(m[3])), n)
+        if n[:1].isupper() and (not re.match("[A-Z]{2}|I\\b|I'|Granny|Frank|Philad|Loughn|PBfit|PBFit|Forno|Leggos|Biscoff", n)):
+            n = n[0].lower() + n[1:]
+        f = re.sub('\\bgreek\\b', 'Greek', f)
+        f = re.sub('\\bdijon\\b', 'Dijon', f)
+        f = re.sub('\\bitalian\\b', 'Italian', f)
+        f = re.sub('\\bworcestershire\\b', 'Worcestershire', f)
+        f = re.sub('\\bmsg\\b', 'MSG', f)
+        f = re.sub("\\bnando's\\b", "Nando's", f)
+        f = re.sub('\\boreo\\b', 'Oreo', f)
+        f = re.sub('\\bcoke zero\\b', 'Coke Zero', f)
+        f = re.sub('\\bboursin\\b', 'Boursin', f)
+        f = re.sub('\\bamerican\\b', 'American', f)
+        f = re.sub('\\bcanadian\\b', 'Canadian', f)
+        f = re.sub('\\bcajun\\b', 'Cajun', f)
+        f = re.sub('\\bkewpie\\b', 'Kewpie', f)
+        k = next((v for a, v in KC if a in f.lower()), None)
+        kc = G * k / 100 if G and k is not None else None if q and u not in ('tsp',) and (G is None) and (k is None) else 0
+        return {'q': round(q or 0, 3), 'u': u, 'f': f, 'n': n, 'o': t, 'kc': kc, 'G': G}
+    NOTFOOD = re.compile('^(?:~?\\d+(?:\\.\\d+)?\\s*g?\\s*)?(?:calories|protein|carbs|fat|freeze|full recipe|get creative|chocolate shell|sauce)$', re.I)
+
+    WORDS = [("yoghurt", "yogurt"), ("flavour", "flavor"), ("favourite", "favorite"), ("colour", "color"), ("centre", "center"), ("fibre", "fiber"), ("caramelis", "carameliz"),
+             ("aluminium", "aluminum"), ("courgette", "zucchini"), ("prawn", "shrimp"), ("shrimps", "shrimp"), ("cornflour", "cornstarch"), ("coriander", "cilantro"), ("rocket", "arugula"),
+             ("spring onion", "green onion"), ("tin foil", "foil"), ("jacket potato", "baked potato"), ("savoury", "savory"), ("mould", "mold"), ("chilli", "chili"), ("gelatine", "gelatin"),
+             ("beef mince", "ground beef"), ("chicken mince", "ground chicken"), ("turkey mince", "ground turkey"), ("the mince", "the ground meat"), ("baking tin", "baking pan"),
+             ("loaf tin", "loaf pan"), ("cake tin", "cake pan"), ("muffin tin", "muffin pan"), ("tomato tin", "tomato can"), ("the tin of", "the can of"), ("tin of", "can of"), ("sweetcorn", "corn"),
+             ("baking paper", "parchment paper"), ("greaseproof paper", "parchment paper"), ("aubergine", "eggplant"), ("choc chips", "chocolate chips"), ("gherkin", "pickle"),
+             ("bacon medallion", "Canadian bacon"), ("capsicum", "bell pepper"), ("icing sugar", "powdered sugar"), ("greek yogurt", "Greek yogurt")]
+    WORDS = [(re.compile(r"\b" + re.escape(a) if a != "flavour" else a, re.I), b) for a, b in WORDS]
+    PLURAL = {"can": "cans", "jar": "jars", "packet": "packets", "scoop": "scoops", "slice": "slices", "sheet": "sheets", "clove": "cloves", "stalk": "stalks", "head": "heads", "block": "blocks",
+              "container": "containers", "bag": "bags", "strip": "strips", "piece": "pieces", "fillet": "fillets", "sprig": "sprigs", "handful": "handfuls", "cup": "cups", "bunch": "bunches"}
+
+    def us_words(s):
+        for a, b in WORDS:
+            s = a.sub(lambda m: b[0].upper() + b[1:] if m[0][0].isupper() else b, s)
+        return s
+
+    def rows(text, us=True):
+        """One line of a caption -> the ingredients in it ('Salt, pepper & garlic' are three)"""
+        out = []
+        for one in lists(" ".join(text.split())):
+            if us:
+                x = line(one, None)
+                if not x:
+                    continue
+                x["n"] = us_words(x["n"]).replace("~", "about ")
+            else:
+                x = split(one)
+                f, pre = food(x)
+                pre = [p for p in pre if p not in ("plain", "natural", "pure", "generous")]
+                x = {"q": x["q"], "u": x["u"], "f": x["f"][-len(f):] if f else "", "n": ", ".join(t for t in pre + [x["n"]] if t).replace("~", "about "), "kc": None}
+            out.append(x)
+        return out
+
+    def clear(x, text=""):
+        """Is this really an ingredient? Anything else stays plain text"""
+        return bool(x["f"]) and len(x["f"]) <= 60 and len(x["f"].split()) <= 7 and not re.search(r"[\d:;+(@]|\bmixed with\b|\bplus\b", re.sub(r"\d+\s?%", "", x["f"])) and x["q"] < 10000
+
+    def written(x):
+        """-> '¾ cup light cream cheese (7 oz)', which splits into the same parts again"""
+        many = x["q"] > 1 and x["u"] in PLURAL
+        food = plural_food(x["f"]) if x["q"] > 1 and not x["u"] and plural_food(x["f"]) else x["f"]
+        return " ".join(t for t in (show(x["q"]) if x["q"] else "", PLURAL[x["u"]] if many else x["u"], food, "(%s)" % x["n"].replace("(", "[").replace(")", "]") if x["n"] else "") if t)
+
+    def read(text):
+        """The way back, for a line someone may have edited"""
+        x = split(text)
+        x["n"] = x["n"].replace("[", "(").replace("]", ")").replace("~", "about ")
+        x["f"] = ONE.get(x["f"].lower(), x["f"]) if not x["u"] else x["f"]
+        return x
+
+    def plural_food(name):
+        """'bell pepper' -> 'bell peppers', for things that are counted"""
+        return (re.sub(r"(?<=[^aeiou])y$", "ie", name) + ("es" if re.search(r"(?:tomato|potato|mango)$", name) else "s")) if name in EACH and not name.endswith("s") and name != "garlic" else None
+
+    ONE = {plural_food(n): n for n in EACH if plural_food(n)}
+    return types.SimpleNamespace(rows=rows, clear=clear, written=written, read=read, text=lambda s: us_words(us_text(s)), words=us_words, plural=plural_food, plurals=PLURAL, units=frozenset(UN) | {"packet"})
+
+
+KITCHEN = make_kitchen()
+
+
+# ---------------------------------------------------------------------------
+# INGREDIENTS AS AMOUNT, UNIT, FOOD AND NOTE  (split by KITCHEN; this links them to foods and units in Mealie)
 # ---------------------------------------------------------------------------
 SAME_WORD = {"cookies": "cookie", "brownies": "brownie", "smoothies": "smoothie", "pies": "pie", "leaves": "leaf", "halves": "half", "loaves": "loaf",
              "knives": "knife", "calves": "calf", "leaf": "leaf", "potatoes": "potato", "tomatoes": "tomato", "mangoes": "mango", "avocadoes": "avocado",
@@ -4056,89 +4961,67 @@ def mealie_known(token, kind):
     return KNOWN[token, kind][1]
 
 
-def mealie_item(token, kind, name, qty=0, has_unit=False):
-    """The food or unit with this name; made when Mealie does not have it"""
+def mealie_item(token, kind, name, exact=False):
+    """The food or unit with this name; made when Mealie does not have it. exact: a food that is only written differently ('Onions') gets this name"""
     name = " ".join(name.split())[:128]
     index, key = mealie_known(token, kind), (food_key if kind == "foods" else unit_key)(name) or name.lower()
+    if kind == "units":
+        new = {"name": singular(name.lower()), "pluralName": KITCHEN.plurals.get(singular(name.lower()))}
+        if key in STD_UNITS:
+            pl, ab, short, frac, _ = STD_UNITS[key]
+            new = {"name": key, "pluralName": pl, "abbreviation": ab, "useAbbreviation": short, "fraction": frac}
+    else:
+        new = {"name": name, "pluralName": KITCHEN.plural(name)}
     if key not in index:
-        if kind == "units":
-            new = {"name": singular(name.lower())}
-            new["pluralName"] = name.lower() if new["name"] != name.lower() else None
-            if key in STD_UNITS:
-                pl, ab, short, frac, _ = STD_UNITS[key]
-                new = {"name": key, "pluralName": pl, "abbreviation": ab, "useAbbreviation": short, "fraction": frac}
-        else:
-            first, _, last = name.rpartition(" ")
-            one = singular(last) if last == last.lower() else last
-            new = {"name": name}
-            if qty > 1 and not has_unit and one != last:     # "3 gherkins"
-                new = {"name": (first + " " + one).strip(), "pluralName": name}
         _, index[key] = api("mealie", token, "POST", "/api/" + kind, new)
+    elif exact and ((index[key]["name"], index[key].get("pluralName")) != (name, new["pluralName"]) if kind == "foods" else new["pluralName"] and not index[key].get("pluralName") and (key not in STD_UNITS or index[key]["name"] == key)):
+        try:
+            _, index[key] = api("mealie", token, "PUT", "/api/%s/%s" % (kind, index[key]["id"]), dict(index[key], **(new if kind == "foods" else {"pluralName": new["pluralName"]})))
+        except (Expired, Busy):
+            raise
+        except Problem:                                  # another food has exactly this name; merging duplicates is a step of its own
+            pass
     return index[key]
 
 
-def judge(text, p, foods_by_id):
-    """One answer of Mealie's parser -> {quantity, unit, food, note, sure}. Sure means: the parser is, and no word or number went missing."""
-    g = p.get("ingredient") or {}
-    out = {"quantity": round(g.get("quantity") or 0, 3), "unit": (g.get("unit") or {}).get("name") or "", "food": (g.get("food") or {}).get("name") or "",
-           "note": " ".join((g.get("note") or "").split())}
-    said = [UNIT_KEYS[w] for w in re.findall(r"[^\W\d_]+", fold(re.sub(r"\([^)]*\)", " ", text))) if w in UNIT_KEYS]
-    if said and unit_key(out["unit"]) in STD_UNITS and unit_key(out["unit"]) not in said:       # Mealie takes the most similar unit it has: tbsp for tsp
-        out["unit"] = said[0]
-    other = []
-    for s in g.get("substitutions") or []:
-        n = s.get("note") or (s.get("substituteFood") or {}).get("name") or (foods_by_id.get(s.get("substituteFoodId")) or {}).get("name")
-        if n:
-            other.append(n)
-    if other and re.search(r"\bor\b|\w/\w", text, re.I) and "+" not in text:                # "gherkins/pickles", "cream cheese or cottage cheese"
-        out["note"] = ", ".join(x for x in ["or " + " or ".join(other), out["note"]] if x)
-        other = []
-    conf = (p.get("confidence") or {}).get("average") or 0
-    if not numbers(text) and not out["unit"] and (other or conf < 0.8) and len(text) <= 60 and not re.search(r"[:,;]", text):
-        name, _, note = text.partition("(")                  # "Salt + pepper": nothing to split
-        out.update(quantity=0, food=name.strip(), note=note.strip(" )"))
-        conf, other = 1, []
-    lost = [n for n in numbers(text) if abs(n - out["quantity"]) > 0.006 and not any(abs(n - k) < 0.006 for k in numbers(out["note"] + " ; " + out["food"]))]
-    rng = re.search(r"(\d+)\s*(?:-|–|to)\s*(\d+)", text)
-    if rng and len(lost) == 1 and float(rng.group(2)) == lost[0] and float(rng.group(1)) == out["quantity"]:      # "2-3 tomatoes"
-        out["note"] = ", ".join(x for x in ["%s-%s" % rng.groups(), out["note"]] if x)
-        lost = []
-    have = set(word_list(out["food"] + " " + out["note"] + " " + out["unit"])) | SMALL_WORDS
-    unit = unit_key(out["unit"]) if out["unit"] else ""
-    for w in word_list(re.sub(r"(?<=\d)(?=[^\W\d_])", " ", text)):
-        if w not in have and not (unit and unit_key(w) == unit) and not (UNIT_KEYS.get(w) and any(unit_key(h) == unit_key(w) for h in have)):
-            lost.append(w)
-    strange = [w for w in word_list(out["food"]) if w not in word_list(text)]        # Mealie matched a food that is only similar
-    if out["quantity"] and re.search(r"\bplus\b|\+", text, re.I):                       # "1/2 cup plus 1 tbsp sugar": two amounts or two foods
-        lost.append("plus")
-    out["sure"] = bool(out["food"]) and conf >= 0.8 and not lost and not strange and not other and len(out["food"]) <= 60 and ":" not in text
+def mealie_row(token, i, text, title="", exact=False):
+    """{q, u, f, n} -> an ingredient of a Mealie recipe"""
+    unit = mealie_item(token, "units", i["u"], exact) if i["u"] and i["q"] else None
+    return {"quantity": i["q"], "unit": unit, "food": mealie_item(token, "foods", i["f"], exact), "note": i["n"] if unit or not i["u"] else " ".join([i["u"], i["n"]]).strip(),
+            "title": title, "originalText": text, "display": "", "referenceId": str(uuid.uuid4())}
+
+
+def mealie_rows(token, lines):
+    """Lines as they stand in the editor -> ingredients for Mealie"""
+    out, title = [], ""
+    for ln in lines:
+        if is_heading(ln):
+            title = ln[:-1].strip()
+            continue
+        i = KITCHEN.read(ln)
+        if KITCHEN.clear(i):
+            out.append(mealie_row(token, i, ln, title))
+        else:
+            out.append({"quantity": 0, "unit": None, "food": None, "note": ln, "title": title, "originalText": ln, "display": "", "referenceId": str(uuid.uuid4())})
+        title = ""
     return out
-
-
-def set_line(token, x, text, new):
-    """Write a split line into an ingredient of a Mealie recipe; the original text stays in originalText"""
-    unit = mealie_item(token, "units", new["unit"]) if new["unit"] and new["quantity"] else None
-    note = new["note"] if unit or not new["unit"] else " ".join([new["unit"], new["note"]]).strip()
-    food = mealie_item(token, "foods", new["food"], new["quantity"], bool(unit))
-    x.update(quantity=new["quantity"], unit=unit, food=food, note=note, originalText=x.get("originalText") or text, display="")
 
 
 def split_lines(token, rows):
     """Split the plain lines of a Mealie ingredient list, in place -> (number done, [doubtful ones])"""
-    todo = [x for x in rows if is_plain(x)]
-    if not todo:
-        return 0, []
-    _, answers = api("mealie", token, "POST", "/api/parser/ingredients", {"parser": "nlp", "ingredients": [line_text(x) for x in todo]}, timeout=120)
-    by_id = {f["id"]: f for f in mealie_known(token, "foods").values()}
     done, doubt = 0, []
-    for x, p in zip(todo, answers or []):
+    for x in [x for x in rows if is_plain(x)]:
         text = line_text(x)
-        new = judge(text, p, by_id)
-        if new.pop("sure"):
-            set_line(token, x, text, new)
+        found = KITCHEN.rows(text, us=False)
+        if found and all(KITCHEN.clear(i) for i in found):
+            new = [mealie_row(token, i, x.get("originalText") or text) for i in found]             # "salt + pepper" are two
+            x.update({k: v for k, v in new[0].items() if k not in ("title", "referenceId")})
+            at = next(k for k, y in enumerate(rows) if y is x) + 1
+            rows[at:at] = new[1:]
             done += 1
         else:
-            doubt.append(dict(new, ref=x["referenceId"], text=text))
+            i = found[0] if len(found) == 1 else {"q": 0, "u": "", "f": text, "n": ""}
+            doubt.append({"quantity": i["q"], "unit": i["u"], "food": i["f"], "note": i["n"], "ref": x["referenceId"], "text": text})
     return done, doubt
 
 
@@ -4222,17 +5105,20 @@ def clean_lines(token, slug, lines):
             raise Problem("Enter a food for '%s', or choose Leave as text." % l["text"][:60])
         if new["unit"] and not new["quantity"]:
             raise Problem("'%s' has a unit but no amount." % l["text"][:60])
-        set_line(token, x, l["text"], new)
+        i = {"q": new["quantity"], "u": new["unit"], "f": new["food"], "n": new["note"]}
+        x.update({k: v for k, v in mealie_row(token, i, x.get("originalText") or l["text"]).items() if k not in ("title", "referenceId")})
         n += 1
     api("mealie", token, "PATCH", mealie_path(slug), {"recipeIngredient": d["recipeIngredient"]})
     return {"done": n}
 
 
-def best(items):
-    return min(items, key=lambda x: (x["name"] not in STD_UNITS, food_key(x["name"]) != " ".join(fold(x["name"]).split()), x["name"] != x["name"].lower(), len(x["name"]), str(x["id"])))
+def best(items, prefer=()):
+    """Of names that mean the same, the one to keep: a standard one, singular, lower case, with its hyphen"""
+    plain_name = lambda n: " ".join(fold(n).replace("-", " ").split())
+    return min(items, key=lambda x: (x["name"] not in prefer, x["name"] not in STD_UNITS, food_key(x["name"]) != plain_name(x["name"]), sum(c.isupper() for c in x["name"]), -x["name"].count("-"), len(x["name"]), str(x["id"])))
 
 
-def twins(items, key):
+def twins(items, key, prefer=()):
     """Foods or units with the same name but for case, accents, plural or short form"""
     groups = {}
     for x in items:
@@ -4242,7 +5128,7 @@ def twins(items, key):
     out = []
     for g in groups.values():
         if len(g) > 1:
-            to = best(g)
+            to = best(g, prefer)
             out.append({"to": {"id": to["id"], "name": to["name"]}, "from": [{"id": x["id"], "name": x["name"]} for x in g if x is not to]})
     return sorted(out, key=lambda x: x["to"]["name"].lower())
 
@@ -4371,7 +5257,7 @@ def find_twins(token, app, kind):
         items = (d or {}).get("items") or []
     else:
         items = pages(token, "/api/%s/" % kind[:-1])
-    return twins(items, food_key if kind == "foods" else unit_key)
+    return twins(items, food_key if kind == "foods" else unit_key, KITCHEN.units if app == "tandoor" and kind == "units" else ())
 
 
 def all_recipes(tokens, seen=None):
@@ -4380,7 +5266,7 @@ def all_recipes(tokens, seen=None):
     if "mealie" in tokens:
         _, me = api("mealie", tokens["mealie"], "GET", "/api/users/self")
         _, d = api("mealie", tokens["mealie"], "GET", "/api/recipes?perPage=-1")
-        out += [{"app": "mealie", "id": x["slug"], "name": x["name"], "source": x.get("orgURL") or "", "date": (x.get("createdAt") or "")[:10],
+        out += [{"app": "mealie", "id": x["slug"], "uid": x["id"], "name": x["name"], "source": x.get("orgURL") or "", "date": (x.get("createdAt") or "")[:10],
                  "url": "%s/g/%s/r/%s" % (PUBLIC["mealie"], (me or {}).get("groupSlug") or "home", x["slug"])} for x in (d or {}).get("items") or []]
     if "tandoor" in tokens:
         for x in pages(tokens["tandoor"], "/api/recipe/"):
@@ -4462,6 +5348,149 @@ def clean_copies(tokens, keep, seen):
     return {"done": done, "errors": errors[:20]}
 
 
+# --- a file with recipes that were cleaned up elsewhere: {"format": "recipe-cleanup", "recipes": [...]}
+def apply_plan(tokens, rows, seen):
+    """Which recipes the file means. A recipe that is to be dropped is only deleted from an app that has the one to keep."""
+    live, jobs, missing = all_recipes(tokens, seen), [], []
+    uid = {r["uid"]: r for r in live if r["app"] == "mealie"}
+    post = {}
+    for r in sorted(live, key=lambda r: r["date"]):
+        if r["source"]:
+            post.setdefault((r["app"], post_key(r["source"])), []).append(r)
+    info = {x["id"]: x for x in rows}
+
+    def find(app, x):
+        found = post.get((app, post_key(x["source"])), [])
+        if app == "mealie":
+            r = uid.get(x["id"])
+            if r and post_key(r["source"]) == post_key(x["source"]):
+                return [r]
+            return [] if x.get("drop") or len(found) != 1 else found
+        k = info.get(x.get("drop"))
+        if k and post_key(k["source"]) == post_key(x["source"]):          # two recipes from one post: the first is the one to keep
+            return found[1:]
+        return found[:1] if not k else found
+    for x in rows:
+        k = info.get(x.get("drop"))
+        for app in tokens:
+            mine = find(app, x)
+            stays = [r for r in find(app, k) if r not in mine] if k else []
+            if not mine and not k:
+                missing.append({"app": app, "name": x["name"]})
+            for r in mine:
+                jobs.append({"recipe": x["id"], "app": app, "id": r["id"], "name": r["name"], "url": r["url"], "do": "delete" if stays else "update", "keep": k["name"] if stays else ""})
+    return {"jobs": sorted(jobs, key=lambda j: j["do"] != "delete"), "missing": missing}
+
+
+def fingerprint(name, description, rows, steps):
+    """To notice changes made since the export. Names of foods and units are left out, because merging duplicates changes them."""
+    flat = lambda t: " ".join((t or "").split())
+    return hashlib.sha256(json.dumps([flat(name), flat(description), [["%g" % round(q or 0, 2), flat(n)] for q, n in rows], [flat(t) for t in steps]], ensure_ascii=False).encode()).hexdigest()[:16]
+
+
+def apply_job(tokens, job, x, force):
+    need_backup()
+    app, do = job["app"], job["do"]
+    token = tokens[app]
+    path = mealie_path(job["id"]) if app == "mealie" else "/api/recipe/%d/" % int(job["id"])
+    code, d = api(app, token, "GET", path, ok=(200, 404))
+    if code == 404:
+        return {"gone": True}
+    if post_key(d.get("orgURL") if app == "mealie" else d.get("source_url")) != post_key(x["source"]):
+        raise Problem("This is not the recipe the file means, so it was left alone.")
+    if do == "delete":
+        api(app, token, "DELETE", path)
+        return {"deleted": True}
+    rows = [{"q": float(i.get("quantity") or 0), "u": str(i.get("unit") or "")[:60], "f": str(i.get("food") or "")[:128], "n": str(i.get("note") or "")[:500],
+             "title": str(i.get("title") or "")[:200], "text": str(i.get("original") or "")[:500]} for i in x["ingredients"][:200]]
+    steps = [{"title": str(t.get("title") or "")[:200], "text": str(t["text"])[:5000]} for t in x["steps"][:200]]
+    n = {k: str(v) for k, v in (x.get("nutrition") or {}).items() if v}
+    name, desc, servings = str(x["name"])[:128], str(x.get("description") or "")[:5000], max(0, float(x.get("servings") or 0))
+    label, notes = str(x.get("yield") or "")[:32], [{"title": str(t.get("title") or "")[:200], "text": str(t["text"])[:5000]} for t in (x.get("notes") or [])[:20]]
+    if app == "mealie":
+        now = fingerprint(d["name"], d.get("description"), [(i.get("quantity"), i.get("note")) for i in d.get("recipeIngredient") or []], [t["text"] for t in d.get("recipeInstructions") or []])
+        if now == fingerprint(name, desc, [(i["q"], i["n"]) for i in rows], [t["text"] for t in steps]):
+            return {"same": True}
+        if now != x.get("before") and not force:
+            return {"changed": True}
+        old = links(d.get("recipeIngredient"))
+        new = [mealie_row(token, i, i["text"], i["title"], exact=True) for i in rows]
+        patch = {"name": name, "description": desc, "recipeIngredient": new, "recipeInstructions": [dict(t, summary="", ingredientReferences=[]) for t in steps], "recipeServings": servings,
+                 "recipeYieldQuantity": servings if label else 0, "recipeYield": label,
+                 "nutrition": dict(d.get("nutrition") or {}, **{{"calories": "calories", "protein": "proteinContent", "carbs": "carbohydrateContent", "fat": "fatContent", "fiber": "fiberContent"}[k]: v for k, v in n.items()})}
+        if notes:
+            patch["notes"] = notes
+        if name == d["name"]:
+            patch.pop("name")
+        try:
+            api(app, token, "PATCH", path, patch)
+        except (Expired, Busy):
+            raise
+        except Problem as e:
+            if "exist" in str(e).lower() and "name" in patch:
+                return {"taken": name}
+            raise
+        return {"done": True, "old": sorted(old - links(new))}
+    # Tandoor keeps steps and ingredients that are merely left out, and their foods with them. So the old ones are written over, and what is left is deleted.
+    spare = [t["id"] for t in d.get("steps") or []]
+    mine = [i["id"] for t in d.get("steps") or [] for i in t.get("ingredients") or []]
+    old = links(i for t in d.get("steps") or [] for i in t.get("ingredients") or [])
+    new = []
+    for i in rows:
+        base = {"food": None, "unit": None, "amount": 0, "note": "", "is_header": False, "no_amount": False, "original_text": i["text"]}
+        if i["title"]:
+            new.append(dict(base, note=i["title"][:256], is_header=True, no_amount=True, original_text=""))
+        new.append(dict(base, **tandoor_row(i)))
+    want = [(i["food"] or {}).get("name") for i in new]
+    text = [{"title": "", "text": "\n\n".join("**%s**\n\n%s" % (t["title"], t["text"]) if t["title"] else t["text"] for t in notes)}] if notes and not steps else steps
+    todo = [{"name": t["title"][:128], "instruction": t["text"], "ingredients": [] if k else new, "time": 0, "order": k, "show_as_header": False, "show_ingredients_table": True} for k, t in enumerate(text)]
+    blank = {"food": None, "unit": None, "amount": 0, "note": "", "is_header": True, "no_amount": True, "original_text": ""}
+    more_rows, more_steps = mine[len(new):], spare[len(todo):]
+    new += [dict(blank) for _ in more_rows]
+    for k, i in enumerate(new):
+        i.update({"order": k}, **({"id": mine[k]} if k < len(mine) else {}))
+    todo += [{"name": "", "instruction": "", "ingredients": [], "time": 0, "order": len(todo) + k} for k in range(len(more_steps))]
+    for k, t in enumerate(todo[:len(spare)]):
+        t["id"] = spare[k]
+    _, d = api(app, token, "PATCH", path, {"name": name, "description": facts_line(desc, n), "servings": max(1, round(servings)), "servings_text": label, "steps": todo})
+    for kind, ids in (("ingredient", more_rows), ("step", more_steps)):
+        for i in ids:
+            api(app, token, "DELETE", "/api/%s/%d/" % (kind, i))
+    got = [i for t in d["steps"] for i in t["ingredients"]]
+    for i, w in zip(sorted(got, key=lambda i: i["order"]), want):         # Tandoor finds "Chia seeds" for "chia seeds"
+        if w and i["food"]["name"] != w and i["food"]["name"].lower() == w.lower():
+            api(app, token, "PATCH", "/api/food/%d/" % i["food"]["id"], {"name": w, "plural_name": KITCHEN.plural(w)}, ok=None)
+    return {"done": True, "old": sorted(old - links(got))}
+
+
+def links(rows):
+    """The foods and units some ingredients use: 'foods ID', 'units ID'"""
+    return {"%s %s" % (kind, i[one]["id"]) for i in rows or [] for kind, one in (("foods", "food"), ("units", "unit")) if i.get(one)}
+
+
+def clean_unused(tokens, app, items):
+    """Foods and units the replaced ingredients used: delete those that no recipe and no shopping list uses any more"""
+    need_backup()
+    gone, token, listed = 0, tokens[app], set()
+    if app == "mealie":
+        _, d = api(app, token, "GET", "/api/households/shopping/items?perPage=-1")
+        listed = {x.get(k) for x in (d or {}).get("items") or [] for k in ("foodId", "unitId")}
+    for x in items[:50]:
+        kind, i = str(x).split()
+        if kind not in ("foods", "units"):
+            continue
+        if app == "tandoor":
+            gone += drop_unused(token, kind[:-1], int(i))
+            continue
+        i = str(uuid.UUID(i))
+        rule = urllib.parse.quote('recipeIngredient.%sId = "%s"' % (kind[:-1], i))
+        _, d = api(app, token, "GET", "/api/recipes?perPage=1&queryFilter=" + rule)
+        if i not in listed and (d or {}).get("total") == 0:
+            gone += int(api(app, token, "DELETE", "/api/%s/%s" % (kind, i), ok=None)[0] == 200)
+    KNOWN.clear()
+    return {"gone": gone}
+
+
 def clean(path, s, data):
     t, seen = s["tokens"], s.setdefault("sources", {})
     if path == "state":
@@ -4484,6 +5513,14 @@ def clean(path, s, data):
         return clean_names(t, data["items"])
     if path == "copies":
         return clean_copies(t, data["keep"], seen)
+    if path == "plan":
+        need_backup()
+        seen.clear()
+        return apply_plan(t, data["recipes"][:5000], seen)
+    if path == "apply":
+        return apply_job(t, data["job"], data["recipe"], data.get("force") is True)
+    if path == "unused" and data["app"] in t:
+        return clean_unused(t, data["app"], data["ids"])
     raise Problem("Not found")
 
 
@@ -4711,7 +5748,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     copies = saved_copies(wanted, post_url(m.group(0)))
                     if {c["app"] for c in copies} >= set(wanted):
                         return self.send(200, {"known": describe(copies)})
-                r, photo = read_input(text, s["tokens"])
+                r, photo = read_input(text, s["tokens"], data.get("units") != "caption")
                 r["photo"] = "data:image/%s;base64,%s" % (sniff(photo), base64.b64encode(photo).decode()) if photo else ""
                 copies = saved_copies(s["tokens"], r["source"])
                 r["problems"], r["duplicates"] = to_check(r), describe(copies)
@@ -4795,13 +5832,16 @@ PAGE = """<!doctype html>
 <div class="row"><button>Sign in</button><button id="loginCancel" class="quiet" type="button" hidden>Cancel</button></div></form></section>
 <section id="paste" hidden><h2>Instagram links or a caption</h2>
 <form id="readForm"><textarea id="text" rows="5" aria-label="Instagram links or a caption" placeholder="https://www.instagram.com/reel/..."></textarea>
-<div class="row"><button>Read recipe</button><span class="hint">Several links: one per line. If a link alone does not work, paste its caption below it.</span></div></form></section>
+<div class="row"><button>Read recipe</button><span class="hint">Several links: one per line. If a link alone does not work, paste its caption below it.</span></div>
+<label class="inline">Amounts <select id="units"><option value="us">US: cups, ounces, °F</option><option value="caption">As in the caption</option></select></label></form></section>
 <section id="toClean" hidden><h2>Recipes you already have</h2><p class="hint">Split ingredients into amount, unit and food, and fix duplicates, wrong units and bad names.</p><div class="row"><button id="openClean" class="quiet" type="button">Clean up recipes</button></div></section>
 <div id="clean" hidden>
 <section><h2>Clean up recipes</h2><p id="backup" class="bar"></p>
 <p id="cleanHelp" class="hint">Splits every Mealie ingredient that is still plain text. Clear lines are saved at once; you check the doubtful ones. After that it lists duplicates, wrong units and bad names, and changes those only when you say so.</p>
 <progress id="cleanBar" value="0" max="1" aria-label="Recipes done" hidden></progress><p id="cleanStatus" role="status"></p>
 <div class="row"><button id="cleanStart" type="button">Start</button><button id="cleanStop" class="quiet" type="button" hidden>Stop</button><button id="cleanEnd" class="quiet" type="button">Back to import</button></div></section>
+<section id="fileBox"><h2>Apply a cleaned-up recipe file</h2><p class="hint">Changes the recipes named in the file in place: photos, tags, ratings and meal plans stay. You see what will happen before anything changes. Recipes you edited in Mealie since the export are left alone; in Tandoor, edits to these recipes are replaced.</p>
+<div class="row"><label class="file">Choose file<input id="cleanFile" type="file" accept=".json,application/json"></label></div><div id="plan"></div></section>
 <div id="parts"></div></div>
 <section id="batch" hidden><h2 id="batchTitle" role="status"></h2><progress id="bar" value="0" max="1" aria-label="Links done"></progress>
 <fieldset id="batchTargets"><legend>Save to</legend></fieldset><fieldset id="batchMode"><legend>Recipes I already have</legend><label><input type="radio" name="mode" value="skip" checked> Skip</label><label><input type="radio" name="mode" value="replace"> Replace</label></fieldset><p id="batchHelp" class="hint"></p>
@@ -4855,6 +5895,7 @@ progress{display:block;width:100%;height:.6rem;accent-color:var(--main);margin:.
 #dups{margin:0 0 .35rem}#dupBox label{display:flex;gap:.5rem;align-items:center;margin:0;min-height:2.5rem;font-weight:400}#dupBox input{width:1.15rem;height:1.15rem;margin:0;flex:none}
 #parts section{max-width:none}#parts ul{margin:.5rem 0;padding:0;list-style:none}#parts li{border-top:1px solid var(--line);padding:.6rem 0;overflow-wrap:anywhere}#parts .was{margin:0 0 .35rem;font-weight:600}#parts .sub{color:var(--dim);font-size:.9rem;font-weight:400}
 .line{display:grid;grid-template-columns:6rem 8rem minmax(0,2fr) minmax(0,3fr) auto;gap:0 .6rem;align-items:end}.line label{margin:0;font-weight:400}.pick{display:flex;gap:.55rem;align-items:flex-start;margin:0;font-weight:400;min-height:2.25rem}.pick input{width:1.15rem;height:1.15rem;margin:.2rem 0 0;flex:none}.off{opacity:.55}
+select{font:inherit;color:var(--ink);background:var(--card);border:1px solid var(--line);border-radius:6px;padding:.5rem .65rem;min-height:2.75rem}.inline{display:flex;flex-wrap:wrap;gap:.35rem .75rem;align-items:center;margin:.75rem 0 0}details{margin:.35rem 0 .75rem}summary{cursor:pointer;min-height:2rem;color:var(--main)}#plan ul{margin:.5rem 0;padding-left:1.25rem}#plan li{overflow-wrap:anywhere}
 a{color:var(--main)}footer{text-align:center;color:var(--dim);font-size:.85rem;padding:1rem}
 @media(max-width:48rem){.line{grid-template-columns:1fr 1fr}.line label:nth-child(n+3){grid-column:1/-1}.cols{grid-template-columns:minmax(0,1fr)}}"""
 
@@ -4891,7 +5932,8 @@ function setPhoto(p){photo=p;show('photo',!!p);show('noPhoto',!!p);if(p)$('photo
 const F=['name','servings','description','source'];
 $('readForm').onsubmit=e=>{e.preventDefault();work(e.submitter||e.target.querySelector('button'),'Reading...',async()=>{const text=$('text').value,s=await post('/api/split',{text});
  if(s.items.length>1){openBatch(s.items);return}
- fill(await post('/api/read',{text}))})};
+ fill(await post('/api/read',{text,units:units()}))})};
+const units=()=>$('units').value;$('units').onchange=()=>{try{localStorage.setItem('units',units())}catch(e){}};try{$('units').value=localStorage.getItem('units')==='caption'?'caption':'us'}catch(e){}
 function fill(r){F.forEach(k=>$(k).value=r[k]||'');['prep','cook'].forEach(k=>$(k).value=r[k]||'');['calories','protein','carbs','fat','fiber'].forEach(k=>$(k).value=(r.nutrition||{})[k]||'');
  $('ingredients').value=r.ingredients.join('\n');$('steps').value=r.steps.join('\n');$('tags').value='';
  const u=$('useTags');show('useTags',r.tags.length>0);u.textContent='Use the hashtags: '+r.tags.join(', ');u.onclick=()=>{$('tags').value=r.tags.join(', ');show('useTags',false)};
@@ -4915,7 +5957,7 @@ $('edit').onsubmit=e=>{e.preventDefault();const targets=chosen('targets'),dup=do
 let halt=false;const plural=(n,w)=>n+' '+w+(n===1?'':'s');
 async function backupLine(){const b=(await post('/api/clean/state')).backup,p=$('backup'),ok=b!==null&&b<86400;p.className='bar '+(ok?'good':'warn');
  p.textContent=ok?'Last backup: '+(b<120?'just now':b<7200?Math.round(b/60)+' minutes ago':Math.round(b/3600)+' hours ago')+'. You can go back to it.':'Make a backup first. On the host, run: sudo mealie-tandoor --clean-recipes';$('cleanStart').disabled=!ok;return ok}
-function openClean(){cleaning=true;show('edit',false);show('done',false);$('parts').textContent='';$('cleanStatus').textContent='';show('cleanBar',false);$('cleanStart').textContent='Start';view();window.scrollTo(0,0);backupLine().catch(e=>msg('error',e.message))}
+function openClean(){cleaning=true;show('edit',false);show('done',false);$('parts').textContent='';$('plan').textContent='';$('cleanStatus').textContent='';show('cleanBar',false);$('cleanStart').textContent='Start';view();window.scrollTo(0,0);backupLine().catch(e=>msg('error',e.message))}
 $('openClean').onclick=openClean;$('cleanEnd').onclick=()=>{cleaning=false;msg('error','');history.replaceState(null,'','/');view();window.scrollTo(0,0)};$('cleanStop').onclick=()=>{halt=true};
 document.addEventListener('visibilitychange',()=>{if(!document.hidden&&cleaning&&!busy&&st.user)backupLine().catch(()=>{})});
 function part(title,help){const s=el('section');s.append(el('h2',title));if(help)s.append(el('p',help,'hint'));$('parts').append(s);return s}
@@ -4931,6 +5973,30 @@ $('cleanStart').onclick=()=>work($('cleanStart'),'Working...',async()=>{if(!awai
   say(sum+' Looking for duplicates, wrong units and bad names...');const c=await post('/api/clean/check');rest(c);
   say(sum+(c.twins.length+c.units.length+c.names.length+c.copies.length?'':' No duplicates, wrong units or bad names found.'))
  }catch(e){say('Stopped after '+at+' recipes. '+plural(done,'ingredient')+' split so far.');throw e}finally{show('cleanStop',false);show('cleanEnd',true);backupLine().catch(()=>{})}}).then(()=>{$('cleanStart').textContent='Check again'});
+// ---- a file with cleaned-up recipes: plan first, then one recipe after the other
+function details(parent,label,items){if(!items.length)return;const d=el('details'),u=el('ul');d.append(el('summary',label));items.forEach(t=>u.append(el('li',t)));d.append(u);parent.append(d)}
+$('cleanFile').onchange=()=>{const f=$('cleanFile').files[0],box=$('plan');if(!f)return;work($('cleanStart'),'Working...',async()=>{box.textContent='';let F;try{F=JSON.parse(await f.text())}catch(e){F={}}$('cleanFile').value='';
+ if(F.format!=='recipe-cleanup'||!Array.isArray(F.recipes))throw new Error('This is not a cleaned-up recipe file.');if(!await backupLine())throw new Error('Make a backup first. On the host, run: sudo mealie-tandoor --clean-recipes');
+ const say=el('p','Looking up '+plural(F.recipes.length,'recipe')+'. This can take a minute.');say.setAttribute('role','status');box.append(say);
+ let P;try{P=await post('/api/clean/plan',{recipes:F.recipes.map(r=>({id:r.id,source:r.source,name:r.name,drop:r.drop}))})}catch(e){say.remove();throw e}
+ say.remove();const u=el('ul');st.apps.filter(a=>a.on).forEach(a=>{const n=d=>P.jobs.filter(j=>j.app===a.id&&j.do===d).length,m=P.missing.filter(x=>x.app===a.id).length;u.append(el('li',a.title+': '+n('update')+' to change, '+n('delete')+' to delete'+(m?', '+m+' not found':'')+'.'))});box.append(u);
+ st.apps.filter(a=>!a.on).forEach(a=>box.append(el('p','Not signed in to '+a.title+', so nothing changes there. To include it, sign in at the top and choose the file again.','bar warn')));
+ details(box,'Recipes to delete',P.jobs.filter(j=>j.do==='delete').map(j=>title(j.app)+': '+j.name+' (stays: '+j.keep+')'));details(box,'Not found',P.missing.map(x=>title(x.app)+': '+x.name));
+ if(P.jobs.length)runner(box,F,P.jobs)})};
+function runner(box,F,jobs){const by=Object.fromEntries(F.recipes.map(r=>[r.id,r])),bar=el('progress'),s=el('p'),row=el('div','','row'),D=jobs.filter(j=>j.do==='delete').length,go=el('button','Change '+plural(jobs.length-D,'recipe')+(D?' and delete '+D:'')),stop=el('button','Stop','quiet');go.type=stop.type='button';s.setAttribute('role','status');bar.setAttribute('aria-label','Recipes done');bar.hidden=stop.hidden=true;row.append(go,stop);box.append(bar,s,row);
+ let left=jobs,quit=false,force=false;const n={done:0,deleted:0,same:0,gone:0},old={},changed=[],bad=[];stop.onclick=()=>{quit=true};
+ go.onclick=()=>work(go,'Working...',async()=>{quit=false;stop.hidden=bar.hidden=false;$('cleanEnd').hidden=true;$('cleanFile').disabled=true;let lock=null;try{lock=await navigator.wakeLock.request('screen')}catch(e){}
+  bar.max=left.length;let at=0;const taken=[];
+  const one=async(j,last)=>{const d=await post('/api/clean/apply',{job:j,recipe:by[j.recipe],force});if(d.taken&&!last){taken.push(j);return}if(d.taken){bad.push(title(j.app)+': '+j.name+': another recipe is already called '+d.taken);return}if(d.changed){changed.push(j);return}
+   Object.keys(n).forEach(k=>{if(d[k])n[k]++});(d.old||[]).forEach(f=>(old[j.app]=old[j.app]||new Set()).add(f))};
+  const sum=()=>n.done+' changed, '+n.deleted+' deleted'+(n.same?', '+n.same+' were already done':'')+(n.gone?', '+n.gone+' no longer there':'')+'.';
+  const all=async(L,last)=>{while(L.length&&!quit){const j=L[0];s.textContent='Recipe '+Math.min(at+1,bar.max)+' of '+bar.max+': '+j.name+' ('+title(j.app)+')';try{await one(j,last)}catch(e){if(e.signin||e.pause)throw e;bad.push(title(j.app)+': '+j.name+': '+e.message)}L.shift();bar.value=++at}};
+  try{await all(left,false);if(!quit){at-=taken.length;await all(taken,true)}else left.push(...taken);
+   if(quit){s.textContent='Stopped. '+sum()+' '+left.length+' left.';return}
+   for(const [app,ids] of Object.entries(old)){const I=[...ids];let g=0;for(let i=0;i<I.length;i+=20){s.textContent='Removing foods and units nothing uses any more in '+title(app)+': '+i+' of '+I.length;g+=(await post('/api/clean/unused',{app,ids:I.slice(i,i+20)})).gone}n[app]=g;delete old[app]}
+   s.textContent='Finished. '+sum()+Object.keys(n).filter(k=>k==='mealie'||k==='tandoor').map(k=>' '+n[k]+' unused foods and units removed from '+title(k)+'.').join('');details(box,plural(bad.length,'recipe')+' with a problem',bad);
+   go.hidden=true;if(changed.length&&!force){const L=changed.splice(0),q=el('div','','bar warn');q.append(el('p',plural(L.length,'recipe')+' changed in Mealie since the export and left alone.'));details(q,'Show them',L.map(j=>j.name));const b=el('button','Apply to these as well, replacing the changes');b.type='button';b.onclick=()=>{q.remove();left=L;force=true;go.hidden=false;go.click()};q.append(b);box.append(q)}
+  }catch(e){s.textContent='Stopped. '+sum()+' Choose Apply again to go on.';throw e}finally{stop.hidden=true;$('cleanEnd').hidden=false;$('cleanFile').disabled=false;if(lock)lock.release().catch(()=>{});backupLine().catch(()=>{})}}).then(()=>{if(left.length)go.textContent='Go on with '+plural(left.length,'recipe')})}
 function field(row,name,value,label){const l=el('label',label),i=el('input');i.name=name;i.value=value||'';if(name==='quantity')i.inputMode='decimal';l.append(i);row.append(l);return i}
 function doubtful(list,total){const s=part(plural(total,'ingredient line')+' to check','These stay plain text until you save them. Correct the fields, or choose Leave as text.'),ul=el('ul');s.append(ul);const rows=[];
  list.forEach(({r,lines})=>lines.forEach(l=>{const li=el('li'),was=el('p',l.text,'was');was.append(el('span',' '+r.name,'sub'));const g=el('div','','line'),f={quantity:field(g,'quantity',l.quantity||'','Amount'),unit:field(g,'unit',l.unit,'Unit'),food:field(g,'food',l.food,'Food'),note:field(g,'note',l.note,'Note')};
@@ -4976,7 +6042,7 @@ function draw(){if(!batch)return;const I=batch.items,n=s=>I.filter(i=>i.status==
    if(it.status==='error'){b('Paste caption',()=>{row.hidden=true;const t=el('textarea');t.rows=6;t.setAttribute('aria-label','Caption of link '+(k+1));const r2=el('div','','row'),ok=el('button','Read caption');ok.type='button';ok.onclick=()=>{if(!t.value.trim())return;it.caption=t.value;go([it])};r2.append(ok);li.append(t,r2);t.focus()})}
    li.append(row)}ol.append(li)})}
 async function one(it,to,mode){it.status='read';it.msg='';if(mode!=='skip')it.links=[];batch.mode=mode;draw();
- const text=it.caption?it.url+'\n'+it.caption:it.text,r=await post('/api/read',{text,batch:to,mode});
+ const text=it.caption?it.url+'\n'+it.caption:it.text,r=await post('/api/read',{text,batch:to,mode,units:units()});
  if(r.known){it.status=it.links.length?'saved':'known';it.msg='Skipped, you already have it: '+r.known.join(', ')+'.';return false}
  const targets=r.targets;it.name=r.name;it.notes=[];
  it.status='fix';batch.now=it;draw();fill(r);document.querySelectorAll('#dupBox label').forEach(l=>l.hidden=true);if(mode==='replace'&&r.duplicates.length)$('dups').textContent+='. Saving replaces it, including any changes made to it.';$('targets').querySelectorAll('input[data-on]').forEach(i=>i.checked=targets.includes(i.value));
@@ -5093,10 +6159,12 @@ self_test() {
     if command -v python3 >/dev/null 2>&1; then
         emit_importer >"$t/importer.py"
         st "importer: reads a caption"      "cd $t && python3 -c 'import importer as m; r=m.parse_caption(\"Quick soup\\n\\nBase:\\n- 1 onion\\n- 2 cups stock\\n\\nMethod:\\n1. Fry the onion.\\n2. Simmer at 90°C.\"); assert r[\"name\"]==\"Quick soup\" and r[\"ingredients\"]==[\"Base:\",\"1 onion\",\"2 cups stock\"] and r[\"steps\"][1]==\"Simmer at 90°C.\"'"
-        st "importer: rating, series, amounts" "cd $t && python3 -c 'import importer as m; r=m.parse_caption(\"Hype or Hoax | Episode 296\\n✅ Worth the Hype (9.31/10)\\n• Broth — 960ml / 4 cups\\n• Beans — 1 tin (16 oz)\\n1. Pour the broth.\\n2. Add the beans.\"); assert r[\"ingredients\"]==[\"960ml Broth (4 cups)\",\"1 tin Beans (16 oz)\"] and len(r[\"steps\"])==2 and r[\"doubts\"]'"
+        st "importer: rating, series, amounts" "cd $t && python3 -c 'import importer as m; r=m.parse_caption(\"Hype or Hoax | Episode 296\\n✅ Worth the Hype (9.31/10)\\n• Broth — 960ml / 4 cups\\n• Beans — 1 tin (16 oz)\\n1. Pour the broth.\\n2. Add the beans.\"); m.us_kitchen(r); assert r[\"ingredients\"]==[\"4 cups chicken or vegetable broth\",\"1 can Beans (16 oz)\".lower()] and len(r[\"steps\"])==2 and r[\"doubts\"]'"
         st "importer: macros, verdict, credit" "cd $t && python3 -c 'import importer as m; r=m.parse_caption(\"Bean Soup — So good.\\n\\nFull Recipe (Makes 5 Servings)\\n* Broth — 1 cup\\n\\nMethod:\\n1. Pour it.\\n2. Heat it.\\n\\nMacros & Fibre (Per Serving — 1 of 5)\\n* Calories: ~178 cals\\n* Fibre: ~7g\\n\\nVerdict\\n9/10 — Thick.\\n\\nFull credit to @someone for the idea — go.\"); assert r[\"steps\"]==[\"Pour it.\",\"Heat it.\"] and r[\"nutrition\"]=={\"calories\":\"178\",\"fiber\":\"7\"} and r[\"name\"]==\"Bean Soup\" and r[\"description\"].endswith(\"@someone for the idea.\") and not r[\"leftover\"]'"
         st "importer: bullets without spaces" "cd $t && python3 -c 'import importer as m; r=m.parse_caption(\"330 calories. 50g protein. Quick.\\n\\nIngredients (1 bowl):• 1 tin tuna, drained• 2 celery stick, diced\\nDressing:• 1 tbsp brine• Salt\\n\\nMethod:\\n1. Dice.\\n2. Mix.\"); assert r[\"name\"]==\"\" and r[\"servings\"]==\"1 bowl\" and r[\"ingredients\"]==[\"1 tin tuna, drained\",\"2 celery stick, diced\",\"Dressing:\",\"1 tbsp brine\",\"Salt\"] and len(r[\"steps\"])==2, r'"
-        st "importer: clear and doubtful lines" "cd $t && python3 -c 'import importer as m; g=lambda q,u,f,n=\"\": {\"ingredient\":{\"quantity\":q,\"unit\":{\"name\":u},\"food\":{\"name\":f},\"note\":n},\"confidence\":{\"average\":0.99}}; j=lambda t,p: m.judge(t,p,{}); assert j(\"2 cups flour\",g(2,\"cup\",\"flour\"))[\"sure\"] and not j(\"2 cups flour, sifted\",g(2,\"cup\",\"flour\"))[\"sure\"] and j(\"1 tsp salt\",g(1,\"tablespoon\",\"salt\"))[\"unit\"]==\"teaspoon\" and m.amount(\"1 1/2\")==1.5 and m.food_key(\"Onions\")==m.food_key(\"onion\") and m.unit_key(\"tbsp\")==\"tablespoon\" and m.bad_name(\"330 calories\") and not m.bad_name(\"Tuna salad\")'"
+        st "importer: amount, unit, food, note" "cd $t && python3 -c 'import importer as m; K=m.KITCHEN; w=lambda t: [K.written(x) for x in K.rows(t)]; assert w(\"200g light cream cheese\")==[\"¾ cup light cream cheese (7 oz)\"] and w(\"2 Courgettes, diced\")==[\"2 zucchinis (diced)\"] and len(w(\"Salt, pepper & garlic powder — to taste\"))==3 and not K.clear(K.rows(\"egg yolk + sesame seeds\")[0]) and K.read(\"1½ tsp cumin (ground)\")[\"q\"]==1.5'"
+        st "importer: metric to US in steps"  "cd $t && python3 -c 'import importer as m; T=m.KITCHEN.text; assert T(\"Bake at 180°C for 20 min\")==\"Bake at 350°F for 20 min\" and T(\"200°C / 400°F\")==\"400°F\" and T(\"Over 40g protein\")==\"Over 40g protein\"'"
+        st "importer: names, keys, file check" "cd $t && python3 -c 'import importer as m; assert m.amount(\"1 1/2\")==1.5 and m.food_key(\"Onions\")==m.food_key(\"onion\") and m.unit_key(\"tbsp\")==\"tablespoon\" and m.bad_name(\"330 calories\") and not m.bad_name(\"Tuna salad\") and m.fingerprint(\"a  b\",\"\",[(0.333,\"x\")],[])==m.fingerprint(\"a b\",None,[(0.33,\"x\")],[])'"
         st "importer: several links"        "cd $t && python3 -c 'import importer as m; a,b=[\"https://www.instagram.com/reel/\"+x*6+\"/\" for x in \"AB\"]; f=lambda t:[i[\"source\"] for i in m.split_input(t)]; assert f(a+\"?x=1 \"+b+\"\\n\"+a)==[a,b] and f(a+\"\\n\"+\"word \"*40+b)==[a] and f(\"just text\")==[\"\"]'"
         st "importer: only Instagram hosts" "cd $t && python3 -c 'import importer as m; assert m.host_ok(\"https://www.instagram.com/reel/x\",\"instagram.com\") and not m.host_ok(\"https://instagram.com.evil.com/\",\"instagram.com\") and not m.host_ok(\"https://192.168.0.1/\",\"instagram.com\") and not m.LINK.search(\"http://127.0.0.1/reel/abcdef\")'"
     fi
@@ -5128,7 +6196,8 @@ Actions (default: interactive menu)
                           One link: you can correct the recipe before it is saved. Several: one after the other,
                           each recipe is shown before it is saved, and ones you have are skipped
   --clean-recipes         Make a backup, then open the way for the importer's Clean up page: split ingredients in
-                          Mealie, merge duplicate foods and units, fix wrong units, bad names and double recipes
+                          Mealie, merge duplicate foods and units, fix wrong units, bad names and double recipes,
+                          or apply a file with cleaned-up recipes
   --check-updates         Compare with the newest releases
   --update [APP [VER]]    Update both apps or one, optionally to a given version. Makes a safety copy first and
                           rolls back by itself when the new version does not come up
