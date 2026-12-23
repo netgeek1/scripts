@@ -3,6 +3,32 @@
 All notable changes to mealie-tandoor-installer are documented here.
 Author: netgeek1 & Claude (Anthropic). Format follows Keep a Changelog; versions follow Semantic Versioning.
 
+## [1.6.0] - 2026-12-23
+
+### Added
+- Clean up page: apply a file with cleaned-up recipes. It changes them in place in Mealie and Tandoor, shows a plan first, leaves recipes alone that were edited in Mealie since the export, and removes foods and units nothing uses afterwards.
+- Importer: ingredients in cups, spoons, ounces and pounds, temperatures in °F, and US names for foods. "As in the caption" keeps the original amounts.
+- Importer: servings are estimated from the calories when the caption does not give them, and calories that do not fit the servings are pointed out.
+
+### Changed
+- Importer: ingredients are split by its own rules, the same for both apps, instead of by Mealie's and Tandoor's parsers. One name per food: "0% Greek yoghurt" and "fat-free Greek yogurt" are both "nonfat Greek yogurt".
+- Lists such as "Salt, pepper & garlic powder, to taste" and "1 tsp each: cumin, paprika" become one ingredient each.
+
+### Fixed
+- Importer: amounts written behind the food could be cut or doubled ("1 onion Onion", "3 to Lean ham slices", "2 low Tortilla wraps (-carb wraps").
+- Importer: calories, macros, verdicts, joined hashtags and lines such as "Full Recipe" ended up between the ingredients and steps.
+- Clean up page: "shot" was listed as a wrong unit in Tandoor.
+
+## [1.5.0] - 2026-12-23
+
+### Added
+- Clean up page in the importer, and `--clean-recipes` (menu C), which makes a backup first. It splits ingredients of existing Mealie recipes into amount, unit, food and note; fixes wrong units and remarks in food names in Tandoor; merges duplicate foods and units; and lists names that are not a dish and recipes saved twice.
+
+### Fixed
+- Importer: ingredients were saved in Mealie as plain text. They are now split into amount, unit, food and note. Lines that are not clear are kept as text and named in the result.
+- Importer: "Juice of 1 lime" became the unit "lime" in Tandoor.
+- The help text of `--import` still said that complete recipes are saved without review.
+
 ## [1.4.3] - 2026-12-22
 
 ### Fixed
