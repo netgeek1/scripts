@@ -1,7 +1,7 @@
 # Mealie + Tandoor installer
 
 **Author:** netgeek1 & Claude (Anthropic)
-**Version:** 1.4.3
+**Version:** 1.5.0
 **License:** MIT (this script)
 
 One self-contained menu script that installs and manages two self-hosted recipe managers on any Docker host (Ubuntu or Debian, amd64 or arm64). Install either one or both. It includes a page that imports recipes from Instagram into them.
@@ -119,6 +119,24 @@ More about the importer:
 - **From an Android phone:** with HTTPS your browser trusts, install the page as an app and use Share > Importer in Instagram.
 - **Other sites:** a pasted caption or recipe text from anywhere works. Links only work for Instagram.
 - **Limits:** accounts that sign in only through single sign-on, or with two-factor sign-in in Tandoor, cannot be used here. You stay signed in for up to 14 days, until the app ends the session or the importer restarts.
+
+### Clean up recipes you already have
+
+```bash
+sudo mealie-tandoor --clean-recipes      # or menu C
+```
+
+This makes a backup and then points you to the importer's **Clean up** page (`http://<host>:9927/#cleanup`). Choose **Start** there. It works through all recipes in both apps:
+
+1. **Ingredients in Mealie:** every line that is still plain text is split into amount, unit, food and note, by Mealie's own parser. Clear lines are saved by themselves. A line is doubtful when the parser is unsure or when a word or number of the original would be lost, such as "1 tsp each: paprika, cumin". You correct those, or leave them as text. Mealie keeps the original line with each ingredient.
+2. **Wrong units in Tandoor**, such as "celery", and remarks in food names, such as "apple, diced".
+3. **Duplicate foods and units** in both apps, such as onion and Onions, or tbsp and tablespoon.
+4. **Names** that are not the name of a dish, such as "330 calories".
+5. **Recipes saved twice** from the same post. You choose which one to keep.
+
+Points 2 to 5 change nothing until you press the button of that part. The page refuses to change anything without a backup from the last 24 hours. To undo everything, restore that backup with `--restore FILE`; that also undoes whatever else you changed since. You can stop at any time and start again later: lines that are done are skipped.
+
+New recipes from the importer are split in the same way when you save them. Doubtful lines are kept as text and named in the result.
 
 The importer stores no passwords and no recipes, and contacts only Instagram, Mealie and Tandoor. To turn it off: `--set IMPORTER_ENABLED no`, then `--apply`.
 
