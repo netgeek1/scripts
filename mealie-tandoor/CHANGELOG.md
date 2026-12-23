@@ -3,6 +3,16 @@
 All notable changes to mealie-tandoor-installer are documented here.
 Author: netgeek1 & Claude (Anthropic). Format follows Keep a Changelog; versions follow Semantic Versioning.
 
+## [1.6.1] - 2026-12-23
+
+### Fixed
+- Importer: a measured amount behind a loose one was left in the note or lost. "Spinach, a generous handful (approx. 30g / 1 cup)" is now 1 cup.
+- Importer: "a pinch", "a splash", "a squeeze" and "a handful" count as an amount (1 pinch) instead of a note.
+- Importer: when the cups in a caption contradict its grams, the grams are used.
+
+### Changed
+- Clean up page: a second cleaned-up file for the same recipes works whether or not the first one was applied.
+
 ## [1.6.0] - 2026-12-23
 
 ### Added
