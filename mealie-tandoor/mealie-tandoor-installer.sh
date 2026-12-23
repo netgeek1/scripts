@@ -24,7 +24,7 @@
 set -Eeuo pipefail
 umask 022
 
-readonly SCRIPT_VERSION="1.4.3"
+readonly SCRIPT_VERSION="1.5.0"
 readonly SCRIPT_NAME="mealie-tandoor-installer"
 SCRIPT_PATH="$(readlink -f "${BASH_SOURCE[0]}")"
 readonly SCRIPT_PATH
@@ -2236,6 +2236,8 @@ do_backup() {
         [[ "$(secrets_file_backend)" == systemd-creds ]] && log_warn "Its vault opens on THIS host only. For another host use --backup --portable."
     fi
     prune_backups
+    # the importer's Clean up page changes nothing without a recent backup
+    if app_on importer && [[ -d "$(importer_dir)" ]]; then date +%s | write_file "$(importer_dir)/backup.txt" 644 root:root; fi
 }
 
 do_restore() {
@@ -2344,7 +2346,7 @@ uninstall_stack() {
         if [[ -f "$f" ]] && grep -qx '# mealie-tandoor-managed' "$f"; then run rm -f -- "$f"; run rmdir --ignore-fail-on-non-empty "$(dirname "$f")"; fi
     done
 
-    run rm -f -- "$(importer_dir)/importer.py" "$(importer_dir)/notice.txt"
+    run rm -f -- "$(importer_dir)/importer.py" "$(importer_dir)/notice.txt" "$(importer_dir)/backup.txt"
     [[ ! -d "$(importer_dir)" ]] || run rmdir --ignore-fail-on-non-empty "$(importer_dir)"
     run rm -f -- "$(compose_file)" "$(caddy_file)" "$(nginx_template)" "$CRON_FILE" "$MT_INSTALL_BIN" "$(images_file)"
     log_ok "Mealie and Tandoor removed"
@@ -2494,6 +2496,20 @@ IMPORT_TOKENS="" IMPORT_NOTE=""
 importer_run() { { printf '@tokens\n%s\n%s\n' "$IMPORT_TOKENS" "$2"; cat; } | docker exec -i "${CFG[IMPORTER_CONTAINER]}" python3 /app/importer.py "$1"; }
 
 # import_login TARGETS  -- once per run: Tandoor allows only a few sign-ins a minute
+# Split ingredients, merge duplicates, fix units and names of recipes the apps already have: a backup here, the rest on the page
+clean_recipes() {
+    require_installed
+    app_on importer || die "The importer is turned off (--set IMPORTER_ENABLED yes, then --apply)."
+    docker_up && [[ "$(container_state "${CFG[IMPORTER_CONTAINER]}")" == running ]] || die "The importer is not running (menu 5 / --start)."
+    log_step "Clean up recipes"
+    log_info "First a backup, so you can go back. The apps are away for up to a minute."
+    do_backup
+    (( ! DRY_RUN )) || return 0
+    # shellcheck disable=SC2046
+    wait_ready $(enabled_apps) || log_warn "Wait until both apps answer before you start."
+    log_ok "Now open $(app_url importer)/#cleanup, sign in and choose Start."
+    log_info "To undo everything later: sudo mealie-tandoor --restore FILE, with the backup file named above."
+}
 import_login() {
     local user=${CFG[ADMIN_USER]} pw rc err="$WORK_TMP/login"
     load_secrets; pw=${SECRETS[ADMIN_PASSWORD]:-}
@@ -2892,7 +2908,7 @@ main_menu() {
         printf '   3) Apply (settings -> containers)  4) Updates...\n'
         printf '   5) Start   6) Stop   7) Restart    8) Status   9) Logs\n'
         printf '   A) Addresses (IP, port, names)     P) New admin password\n'
-        printf '   I) Import recipes from Instagram\n'
+        printf '   I) Import recipes from Instagram   C) Clean up recipes\n'
         printf '  %sMaintenance%s\n' "$B" "$NC"
         printf '   B) Backup   R) Restore...   K) Disk use and cleanup   U) Uninstall...\n'
         printf '   F) Pull images again               T) Toggle dry-run   S) Self-test   0) Quit\n\n'
@@ -2910,6 +2926,7 @@ main_menu() {
             a) menu_addresses ;;
             p) menu_action set_admin_password ;;
             i) menu_action import_recipe ;;
+            c) menu_action clean_recipes ;;
             b) ask f "Backup type: 1 = this host only, 2 = portable (passphrase, any host)" "$([[ ${CFG[BACKUP_FORMAT]} == portable ]] && echo 2 || echo 1)"
                if [[ "$f" == 2 ]]; then BACKUP_FORMAT_OPT=portable; else BACKUP_FORMAT_OPT=host; fi
                menu_action do_backup; BACKUP_FORMAT_OPT="" ;;
@@ -3625,13 +3642,22 @@ def save_mealie(token, r, photo, old=None):
         _, slug = api("mealie", token, "POST", "/api/recipes/create/html-or-json", {"data": json.dumps(schema_org(r)), "includeTags": bool(r.get("tags"))})
     path = "/api/recipes/" + urllib.parse.quote(slug)
     hi, hs = headings(r["ingredients"]), headings(r["steps"])
-    if hi or hs:
-        _, d = api("mealie", token, "GET", path)
-        patch = {}
-        if hi:
-            for i, t in hi.items():
-                if i < len(d["recipeIngredient"]):
-                    d["recipeIngredient"][i]["title"] = t
+    _, d = api("mealie", token, "GET", path)
+    patch = {}
+    for i, t in hi.items():
+        if i < len(d["recipeIngredient"]):
+            d["recipeIngredient"][i]["title"] = t
+    try:
+        done, doubt = split_lines(token, d["recipeIngredient"])
+        if doubt:
+            warn.append("kept as plain text, because the amount or food is not clear: %s. Clean up lets you split them" % "; ".join("'%s'" % x["text"][:60] for x in doubt[:5]))
+    except Expired:
+        raise
+    except Problem as e:
+        done = 0
+        warn.append("the ingredients were not split into amount, unit and food (%s)" % e)
+    if hi or hs or done:
+        if hi or done:
             patch["recipeIngredient"] = d["recipeIngredient"]
         if hs:
             for i, t in hs.items():
@@ -3643,7 +3669,7 @@ def save_mealie(token, r, photo, old=None):
         except Expired:
             raise
         except Problem as e:
-            warn.append("section headings were not kept (%s)" % e)
+            warn.append("the headings and split ingredients were not kept (%s)" % e)
     if photo:
         body, ctype = multipart({"extension": "jpg" if sniff(photo) == "jpeg" else sniff(photo)}, "image", photo)
         try:
@@ -3671,6 +3697,10 @@ def fix_tandoor(x):
         return
     unit = (x.get("unit") or {}).get("name", "") if isinstance(x.get("unit"), dict) else ""
     name, note = food["name"], []
+    m = re.match(r"((?:juice|zest|zest and juice|juice and zest|rind) of)$", name, re.I)
+    if m and unit:                                       # "Juice of 1 lime"
+        name, x["unit"], unit = unit, None, ""
+        note.append(m.group(1).lower())
     if unit and not any(u in UNITS for u in re.split(r"[/.\s]+", unit.lower()) if u):
         name, x["unit"], unit = unit + " " + name, None, ""
     m = re.match(r"^([^()]+?)\s*\(([^()]*)\)$", name)
@@ -3927,6 +3957,537 @@ def save_all(tokens, targets, r, photo, replace=False):
 
 
 # ---------------------------------------------------------------------------
+# INGREDIENTS AS AMOUNT, UNIT, FOOD AND NOTE  (Mealie's own parser does the splitting; this checks it and links foods and units)
+# ---------------------------------------------------------------------------
+SAME_WORD = {"cookies": "cookie", "brownies": "brownie", "smoothies": "smoothie", "pies": "pie", "leaves": "leaf", "halves": "half", "loaves": "loaf",
+             "knives": "knife", "calves": "calf", "leaf": "leaf", "potatoes": "potato", "tomatoes": "tomato", "mangoes": "mango", "avocadoes": "avocado",
+             "swiss": "swiss", "brussels": "brussels", "molasses": "molasses", "veggies": "veggie", "chillies": "chilli", "chilies": "chili"}
+# canonical name: (plural, short form, show the short form, use fractions, other spellings)
+STD_UNITS = {
+    "gram": ("grams", "g", True, False, "gr gm gms grammes gramme"), "kilogram": ("kilograms", "kg", True, False, "kilo kilos kgs"),
+    "milligram": ("milligrams", "mg", True, False, ""), "milliliter": ("milliliters", "ml", True, False, "millilitre millilitres mls"),
+    "centiliter": ("centiliters", "cl", True, False, "centilitre centilitres"), "deciliter": ("deciliters", "dl", True, False, "decilitre decilitres"),
+    "liter": ("liters", "l", True, False, "litre litres ltr"), "teaspoon": ("teaspoons", "tsp", True, True, "tsps teasp"),
+    "tablespoon": ("tablespoons", "tbsp", True, True, "tbsps tbs tblsp tablesp"), "cup": ("cups", "", False, True, "c"),
+    "ounce": ("ounces", "oz", True, True, "ozs"), "pound": ("pounds", "lb", True, True, "lbs"), "fluid ounce": ("fluid ounces", "fl oz", True, True, "floz"),
+    "pint": ("pints", "", False, True, "pt"), "quart": ("quarts", "", False, True, "qt"), "gallon": ("gallons", "", False, True, "gal")}
+UNIT_KEYS = {x: k for k, (pl, ab, _, _, more) in STD_UNITS.items() for x in [k, pl, ab] + more.split() if x}
+FRACTION = {c: unicodedata.numeric(c) for c in "¼½¾⅐⅑⅒⅓⅔⅕⅖⅗⅘⅙⅚⅛⅜⅝⅞"}
+ANY_NUMBER = re.compile(r"(\d+)\s+(\d+)\s*[/⁄]\s*(\d+)|(\d+)\s*[/⁄]\s*(\d+)|(\d+)?\s*([%s])|(\d+(?:[.,]\d+)?)" % "".join(FRACTION))
+SMALL_WORDS = set("a an of the and or x plus with into to for each about approx".split())
+BACKUP_NOTE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "backup.txt")
+KNOWN = {}                                               # (token, kind) -> (time, {key: food or unit})
+
+
+def singular(w):
+    if w in SAME_WORD:
+        return SAME_WORD[w]
+    if len(w) <= 3 or not w.endswith("s") or w.endswith(("ss", "us", "is")):
+        return w
+    if w.endswith("ies"):
+        return w[:-3] + "y"
+    if w.endswith(("ches", "shes", "xes", "sses")):
+        return w[:-2]
+    return w[:-1]
+
+
+def fold(s):
+    return "".join(c for c in unicodedata.normalize("NFKD", s or "") if not unicodedata.combining(c)).lower()
+
+
+def word_list(s):
+    return [singular(w) for w in re.findall(r"[^\W\d_]+", fold(s))]
+
+
+def food_key(name):
+    return " ".join(singular(w) for w in re.findall(r"[^\W_]+%?", fold(name)))
+
+
+def unit_key(name):
+    k = " ".join(fold(name).replace(".", " ").split())
+    return UNIT_KEYS.get(k) or UNIT_KEYS.get(singular(k)) or food_key(name)
+
+
+def numbers(s):
+    out = []
+    for m in ANY_NUMBER.finditer(s or ""):
+        w, n, d, n2, d2, w3, f, plainly = m.groups()
+        if d and int(d):
+            out.append(int(w) + int(n) / int(d))
+        elif d2 and int(d2):
+            out.append(int(n2) / int(d2))
+        elif f:
+            out.append(int(w3 or 0) + FRACTION[f])
+        elif plainly:
+            out.append(float(plainly.replace(",", ".")))
+    return out
+
+
+def amount(s):
+    """What someone typed as an amount: 2, 0.5, 1/2, 1 1/2, ½ -> number; empty -> 0"""
+    s = str(s or "").strip()
+    n = numbers(s)
+    if s and (len(n) != 1 or ANY_NUMBER.sub("", s).strip()):
+        raise Problem("'%s' is not an amount. Use a number such as 2, 0.5 or 1 1/2." % s[:30])
+    return round(n[0], 3) if n else 0
+
+
+def is_plain(x):
+    return not x.get("food") and not x.get("unit") and not x.get("referencedRecipe") and bool(line_text(x))
+
+
+def line_text(x):
+    return (x.get("note") or x.get("originalText") or x.get("display") or "").strip()
+
+
+def mealie_known(token, kind):
+    """{key: food or unit}, from names, plurals, short forms and aliases"""
+    if (token, kind) not in KNOWN or time.time() - KNOWN[token, kind][0] > 30:
+        _, d = api("mealie", token, "GET", "/api/%s?perPage=-1" % kind)
+        index, key = {}, food_key if kind == "foods" else unit_key
+        for x in (d or {}).get("items") or []:
+            for n in [x["name"], x.get("pluralName"), x.get("abbreviation"), x.get("pluralAbbreviation")] + [a["name"] for a in x.get("aliases") or []]:
+                if n:
+                    k = key(n)
+                    index[k] = best([index[k], x]) if k in index else x          # of "onion" and "Onions" the first
+        for k in [k for k, v in list(KNOWN.items()) if time.time() - v[0] > 600]:
+            KNOWN.pop(k, None)
+        KNOWN[token, kind] = time.time(), index
+    return KNOWN[token, kind][1]
+
+
+def mealie_item(token, kind, name, qty=0, has_unit=False):
+    """The food or unit with this name; made when Mealie does not have it"""
+    name = " ".join(name.split())[:128]
+    index, key = mealie_known(token, kind), (food_key if kind == "foods" else unit_key)(name) or name.lower()
+    if key not in index:
+        if kind == "units":
+            new = {"name": singular(name.lower())}
+            new["pluralName"] = name.lower() if new["name"] != name.lower() else None
+            if key in STD_UNITS:
+                pl, ab, short, frac, _ = STD_UNITS[key]
+                new = {"name": key, "pluralName": pl, "abbreviation": ab, "useAbbreviation": short, "fraction": frac}
+        else:
+            first, _, last = name.rpartition(" ")
+            one = singular(last) if last == last.lower() else last
+            new = {"name": name}
+            if qty > 1 and not has_unit and one != last:     # "3 gherkins"
+                new = {"name": (first + " " + one).strip(), "pluralName": name}
+        _, index[key] = api("mealie", token, "POST", "/api/" + kind, new)
+    return index[key]
+
+
+def judge(text, p, foods_by_id):
+    """One answer of Mealie's parser -> {quantity, unit, food, note, sure}. Sure means: the parser is, and no word or number went missing."""
+    g = p.get("ingredient") or {}
+    out = {"quantity": round(g.get("quantity") or 0, 3), "unit": (g.get("unit") or {}).get("name") or "", "food": (g.get("food") or {}).get("name") or "",
+           "note": " ".join((g.get("note") or "").split())}
+    said = [UNIT_KEYS[w] for w in re.findall(r"[^\W\d_]+", fold(re.sub(r"\([^)]*\)", " ", text))) if w in UNIT_KEYS]
+    if said and unit_key(out["unit"]) in STD_UNITS and unit_key(out["unit"]) not in said:       # Mealie takes the most similar unit it has: tbsp for tsp
+        out["unit"] = said[0]
+    other = []
+    for s in g.get("substitutions") or []:
+        n = s.get("note") or (s.get("substituteFood") or {}).get("name") or (foods_by_id.get(s.get("substituteFoodId")) or {}).get("name")
+        if n:
+            other.append(n)
+    if other and re.search(r"\bor\b|\w/\w", text, re.I) and "+" not in text:                # "gherkins/pickles", "cream cheese or cottage cheese"
+        out["note"] = ", ".join(x for x in ["or " + " or ".join(other), out["note"]] if x)
+        other = []
+    conf = (p.get("confidence") or {}).get("average") or 0
+    if not numbers(text) and not out["unit"] and (other or conf < 0.8) and len(text) <= 60 and not re.search(r"[:,;]", text):
+        name, _, note = text.partition("(")                  # "Salt + pepper": nothing to split
+        out.update(quantity=0, food=name.strip(), note=note.strip(" )"))
+        conf, other = 1, []
+    lost = [n for n in numbers(text) if abs(n - out["quantity"]) > 0.006 and not any(abs(n - k) < 0.006 for k in numbers(out["note"] + " ; " + out["food"]))]
+    rng = re.search(r"(\d+)\s*(?:-|–|to)\s*(\d+)", text)
+    if rng and len(lost) == 1 and float(rng.group(2)) == lost[0] and float(rng.group(1)) == out["quantity"]:      # "2-3 tomatoes"
+        out["note"] = ", ".join(x for x in ["%s-%s" % rng.groups(), out["note"]] if x)
+        lost = []
+    have = set(word_list(out["food"] + " " + out["note"] + " " + out["unit"])) | SMALL_WORDS
+    unit = unit_key(out["unit"]) if out["unit"] else ""
+    for w in word_list(re.sub(r"(?<=\d)(?=[^\W\d_])", " ", text)):
+        if w not in have and not (unit and unit_key(w) == unit) and not (UNIT_KEYS.get(w) and any(unit_key(h) == unit_key(w) for h in have)):
+            lost.append(w)
+    strange = [w for w in word_list(out["food"]) if w not in word_list(text)]        # Mealie matched a food that is only similar
+    if out["quantity"] and re.search(r"\bplus\b|\+", text, re.I):                       # "1/2 cup plus 1 tbsp sugar": two amounts or two foods
+        lost.append("plus")
+    out["sure"] = bool(out["food"]) and conf >= 0.8 and not lost and not strange and not other and len(out["food"]) <= 60 and ":" not in text
+    return out
+
+
+def set_line(token, x, text, new):
+    """Write a split line into an ingredient of a Mealie recipe; the original text stays in originalText"""
+    unit = mealie_item(token, "units", new["unit"]) if new["unit"] and new["quantity"] else None
+    note = new["note"] if unit or not new["unit"] else " ".join([new["unit"], new["note"]]).strip()
+    food = mealie_item(token, "foods", new["food"], new["quantity"], bool(unit))
+    x.update(quantity=new["quantity"], unit=unit, food=food, note=note, originalText=x.get("originalText") or text, display="")
+
+
+def split_lines(token, rows):
+    """Split the plain lines of a Mealie ingredient list, in place -> (number done, [doubtful ones])"""
+    todo = [x for x in rows if is_plain(x)]
+    if not todo:
+        return 0, []
+    _, answers = api("mealie", token, "POST", "/api/parser/ingredients", {"parser": "nlp", "ingredients": [line_text(x) for x in todo]}, timeout=120)
+    by_id = {f["id"]: f for f in mealie_known(token, "foods").values()}
+    done, doubt = 0, []
+    for x, p in zip(todo, answers or []):
+        text = line_text(x)
+        new = judge(text, p, by_id)
+        if new.pop("sure"):
+            set_line(token, x, text, new)
+            done += 1
+        else:
+            doubt.append(dict(new, ref=x["referenceId"], text=text))
+    return done, doubt
+
+
+# ---------------------------------------------------------------------------
+# CLEAN UP  (what is already in Mealie and Tandoor)
+# ---------------------------------------------------------------------------
+def backup_age():
+    """Seconds since the installer's last backup, or None"""
+    try:
+        with open(BACKUP_NOTE, encoding="ascii") as f:
+            return max(0, int(time.time() - int(f.read(20).strip())))
+    except (OSError, ValueError):
+        return None
+
+
+def need_backup():
+    age = backup_age()
+    if age is None or age > 86400:
+        raise Problem("There is no backup from the last 24 hours, so nothing was changed. On the host, run: sudo mealie-tandoor --clean-recipes")
+
+
+def pages(token, path):
+    """Every item of a Tandoor list"""
+    out, n = [], 1
+    while n < 500:
+        _, d = api("tandoor", token, "GET", "%s%spage_size=100&page=%d" % (path, "&" if "?" in path else "?", n))
+        out += (d or {}).get("results") or []
+        if not (d or {}).get("next"):
+            return out
+        n += 1
+    return out
+
+
+def post_key(url):
+    m = re.search(r"instagram\.com/(?:[\w.]+/)?(?:reels?|p|tv)/([\w-]{5,40})", url or "", re.I)
+    return m.group(1) if m else (url or "").strip().rstrip("/")
+
+
+def bad_name(n):
+    return bool(info_only(n) or len(n) > 90 or re.match(r"\s*(?:[@#]|https?:|\d+ ?(?:k?cals?|calories)\b)", n, re.I) or "instagram" in n.lower()
+                or re.search(r"\b(?:episode|ep\.?|part|day)\s*#?\s*\d+", n, re.I) or n.strip().lower() in ("recipe", "full recipe", "untitled", "new recipe"))
+
+
+def clean_list(tokens):
+    out = {"mealie": [], "tandoor": []}
+    if "mealie" in tokens:
+        _, d = api("mealie", tokens["mealie"], "GET", "/api/recipes?perPage=-1&orderBy=name&orderDirection=asc")
+        out["mealie"] = [{"id": x["slug"], "name": x["name"]} for x in (d or {}).get("items") or []]
+    if "tandoor" in tokens:
+        out["tandoor"] = [{"id": x["id"], "name": x["name"]} for x in pages(tokens["tandoor"], "/api/recipe/")]
+    return out
+
+
+def mealie_path(slug):
+    return "/api/recipes/" + urllib.parse.quote(str(slug), safe="")
+
+
+def clean_split(token, slug):
+    """Split one Mealie recipe: what is clear is saved, the rest is returned"""
+    need_backup()
+    code, d = api("mealie", token, "GET", mealie_path(slug), ok=(200, 404))
+    if code == 404:
+        return {"done": 0, "doubt": []}
+    done, doubt = split_lines(token, d.get("recipeIngredient") or [])
+    if done:
+        api("mealie", token, "PATCH", mealie_path(slug), {"recipeIngredient": d["recipeIngredient"]})
+    return {"done": done, "doubt": doubt}
+
+
+def clean_lines(token, slug, lines):
+    """Save the lines someone corrected"""
+    need_backup()
+    _, d = api("mealie", token, "GET", mealie_path(slug))
+    rows, n = {x["referenceId"]: x for x in d.get("recipeIngredient") or []}, 0
+    for l in lines[:200]:
+        x = rows.get(l.get("ref"))
+        if not x or not is_plain(x) or line_text(x) != l.get("text"):
+            raise Problem("'%s' was changed in Mealie in the meantime. Check the recipes again." % str(l.get("text"))[:60])
+        new = {"quantity": amount(l.get("quantity")), **{k: tidy(str(l.get(k) or "")).replace("\n", " ")[:n] for k, n in (("unit", 60), ("food", 128), ("note", 500))}}
+        if not new["food"]:
+            raise Problem("Enter a food for '%s', or choose Leave as text." % l["text"][:60])
+        if new["unit"] and not new["quantity"]:
+            raise Problem("'%s' has a unit but no amount." % l["text"][:60])
+        set_line(token, x, l["text"], new)
+        n += 1
+    api("mealie", token, "PATCH", mealie_path(slug), {"recipeIngredient": d["recipeIngredient"]})
+    return {"done": n}
+
+
+def best(items):
+    return min(items, key=lambda x: (x["name"] not in STD_UNITS, food_key(x["name"]) != " ".join(fold(x["name"]).split()), x["name"] != x["name"].lower(), len(x["name"]), str(x["id"])))
+
+
+def twins(items, key):
+    """Foods or units with the same name but for case, accents, plural or short form"""
+    groups = {}
+    for x in items:
+        k = key(x["name"])
+        if k:
+            groups.setdefault(k, []).append(x)
+    out = []
+    for g in groups.values():
+        if len(g) > 1:
+            to = best(g)
+            out.append({"to": {"id": to["id"], "name": to["name"]}, "from": [{"id": x["id"], "name": x["name"]} for x in g if x is not to]})
+    return sorted(out, key=lambda x: x["to"]["name"].lower())
+
+
+def known_unit(name):
+    return unit_key(name) in STD_UNITS or any(u in UNITS or singular(u) in UNITS for u in re.split(r"[/.\s]+", name.lower()) if u)
+
+
+def tandoor_line(x):
+    unit, food = (x.get("unit") or {}).get("name") or "", (x.get("food") or {}).get("name") or ""
+    n = float(x.get("amount") or 0)
+    return " ".join(t for t in ("%g" % round(n, 2) if n else "", "[%s]" % unit if unit else "", food, "(%s)" % x["note"] if x.get("note") else "") if t)
+
+
+REMARK = re.compile(r", |\(|^(?:juice|zest|rind) of$", re.I)
+OPEN = ("food", "unit", "note")
+
+
+def remarks(token):
+    """Ingredients in Tandoor with a remark in the name of the food ("apple, diced"), and a unit that is one or none"""
+    out = []
+    for f in pages(token, "/api/food/"):
+        if REMARK.search(f["name"]):
+            for x in pages(token, "/api/ingredient/?food=%d" % f["id"]):
+                new = dict(x)
+                if x.get("unit") and not known_unit(x["unit"]["name"]):
+                    continue
+                fix_tandoor(new)
+                if tandoor_line(new) != tandoor_line(x):
+                    out.append((x, new))
+    return out
+
+
+def drop_unused(token, kind, i):
+    """Delete a Tandoor food or unit that nothing uses any more"""
+    _, d = api("tandoor", token, "GET", "/api/ingredient/?%s=%d&page_size=1" % (kind, i))
+    if (d or {}).get("results") != []:
+        return 0
+    for what in ("cascading", "nulling", "protecting"):
+        code, d = api("tandoor", token, "GET", "/api/%s/%d/%s/?cache=false" % (kind, i, what), ok=None)
+        if code != 200 or not isinstance(d, dict) or d.get("results") != []:
+            return 0
+    return int(api("tandoor", token, "DELETE", "/api/%s/%d/" % (kind, i), ok=None)[0] == 204)
+
+
+def wrong_units(token):
+    """Units in Tandoor that are not units ("celery"), with what their lines would become"""
+    out = []
+    for u in pages(token, "/api/unit/"):
+        if known_unit(u["name"]):
+            continue
+        lines = pages(token, "/api/ingredient/?unit=%d" % u["id"])
+        show = []
+        for x in lines[:3]:
+            new = dict(x)
+            fix_tandoor(new)
+            show.append({"old": tandoor_line(x), "new": tandoor_line(new)})
+        out.append({"id": u["id"], "name": u["name"], "count": len(lines), "lines": show})
+    more = remarks(token)
+    if more:
+        out.append({"id": "remarks", "name": "Remarks in food names, moved to the note", "count": len(more), "lines": [{"old": tandoor_line(a), "new": tandoor_line(b)} for a, b in more[:3]]})
+    return out
+
+
+def clean_units(token, ids):
+    need_backup()
+    done, gone = 0, 0
+    if "remarks" in ids:
+        foods = set()
+        for x, new in remarks(token):
+            foods.add(x["food"]["id"])
+            api("tandoor", token, "PATCH", "/api/ingredient/%d/" % x["id"], {k: new[k] for k in OPEN})
+            done += 1
+        for f in foods:
+            drop_unused(token, "food", f)
+    for i in [i for i in ids if i != "remarks"][:500]:
+        i = int(i)
+        code, u = api("tandoor", token, "GET", "/api/unit/%d/" % i, ok=(200, 404))
+        if code == 404 or known_unit(u["name"]):
+            continue
+        foods = set()
+        for x in pages(token, "/api/ingredient/?unit=%d" % i):
+            if x.get("food"):
+                foods.add(x["food"]["id"])
+            fix_tandoor(x)
+            if not x.get("food"):                        # nothing but an amount and this word: it is the food
+                x["food"], x["unit"] = {"name": u["name"]}, None
+            api("tandoor", token, "PATCH", "/api/ingredient/%d/" % x["id"], {k: x[k] for k in OPEN})
+            done += 1
+        gone += drop_unused(token, "unit", i)
+        for f in foods:
+            drop_unused(token, "food", f)
+    return {"done": done, "gone": gone}
+
+
+def clean_merge(tokens, sets):
+    """Merge foods or units; checked against a fresh list, so only real twins are merged"""
+    need_backup()
+    done, errors, now = 0, [], {}
+    for s in sets[:2000]:
+        app, kind, to = s.get("app"), s.get("kind"), str(s.get("to"))
+        if app not in tokens or kind not in ("foods", "units"):
+            continue
+        if (app, kind) not in now:
+            now[app, kind] = {str(x["to"]["id"]): x for x in find_twins(tokens[app], app, kind)}
+        g = now[app, kind].get(to)
+        for x in g["from"] if g else []:
+            try:
+                if app == "mealie":
+                    word = kind[:-1].capitalize()
+                    api(app, tokens[app], "PUT", "/api/%s/merge" % kind, {"from" + word: x["id"], "to" + word: to})
+                else:
+                    api(app, tokens[app], "PUT", "/api/%s/%d/merge/%d/" % (kind[:-1], int(x["id"]), int(to)), {})
+                done += 1
+            except (Expired, Busy):
+                raise
+            except Problem as e:
+                errors.append("%s: %s" % (x["name"], e))
+    KNOWN.clear()
+    return {"done": done, "errors": errors[:20]}
+
+
+def find_twins(token, app, kind):
+    if app == "mealie":
+        _, d = api(app, token, "GET", "/api/%s?perPage=-1" % kind)
+        items = (d or {}).get("items") or []
+    else:
+        items = pages(token, "/api/%s/" % kind[:-1])
+    return twins(items, food_key if kind == "foods" else unit_key)
+
+
+def all_recipes(tokens, seen=None):
+    """[{app, id, name, source, url, date}]; Tandoor lists no source, so its recipes are opened one by one"""
+    out = []
+    if "mealie" in tokens:
+        _, me = api("mealie", tokens["mealie"], "GET", "/api/users/self")
+        _, d = api("mealie", tokens["mealie"], "GET", "/api/recipes?perPage=-1")
+        out += [{"app": "mealie", "id": x["slug"], "name": x["name"], "source": x.get("orgURL") or "", "date": (x.get("createdAt") or "")[:10],
+                 "url": "%s/g/%s/r/%s" % (PUBLIC["mealie"], (me or {}).get("groupSlug") or "home", x["slug"])} for x in (d or {}).get("items") or []]
+    if "tandoor" in tokens:
+        for x in pages(tokens["tandoor"], "/api/recipe/"):
+            if seen is None or x["id"] not in seen:
+                code, d = api("tandoor", tokens["tandoor"], "GET", "/api/recipe/%d/" % x["id"], ok=(200, 403, 404))
+                if code != 200:
+                    continue
+                if seen is not None:
+                    seen[x["id"]] = d.get("source_url") or ""
+                source = d.get("source_url") or ""
+            else:
+                source = seen[x["id"]]
+            out.append({"app": "tandoor", "id": x["id"], "name": x["name"], "source": source, "date": (x.get("created_at") or "")[:10], "url": "%s/recipe/%d" % (PUBLIC["tandoor"], x["id"])})
+    return out
+
+
+def same_posts(recipes):
+    groups = {}
+    for r in recipes:
+        if r["source"]:
+            groups.setdefault((r["app"], post_key(r["source"])), []).append(r)
+    return [sorted(g, key=lambda r: r["date"]) for g in groups.values() if len(g) > 1]
+
+
+def clean_check(tokens, seen):
+    """Everything besides the ingredients"""
+    recipes = all_recipes(tokens, seen)
+    names = {}
+    for r in recipes:
+        if bad_name(r["name"]):
+            names.setdefault((post_key(r["source"]) or "%s %s" % (r["app"], r["id"])), []).append(r)
+    return {"twins": [dict(g, app=a, kind=k) for a in tokens for k in ("units", "foods") for g in find_twins(tokens[a], a, k)],
+            "units": wrong_units(tokens["tandoor"]) if "tandoor" in tokens else [],
+            "names": [{"name": g[0]["name"], "source": g[0]["source"], "recipes": [{k: r[k] for k in ("app", "id", "url")} for r in g]} for g in names.values()],
+            "copies": same_posts(recipes)}
+
+
+def clean_names(tokens, items):
+    need_backup()
+    done, errors = 0, []
+    for x in items[:500]:
+        name = tidy(str(x.get("name") or "")).replace("\n", " ")[:128]
+        if not name:
+            continue
+        for r in x.get("recipes") or []:
+            try:
+                if r.get("app") == "mealie" and "mealie" in tokens:
+                    api("mealie", tokens["mealie"], "PATCH", mealie_path(r["id"]), {"name": name})
+                elif r.get("app") == "tandoor" and "tandoor" in tokens:
+                    api("tandoor", tokens["tandoor"], "PATCH", "/api/recipe/%d/" % int(r["id"]), {"name": name})
+                else:
+                    continue
+                done += 1
+            except (Expired, Busy):
+                raise
+            except Problem as e:
+                errors.append("%s: %s" % (name, "another recipe already has this name" if "exist" in str(e).lower() else e))
+    return {"done": done, "errors": errors[:20]}
+
+
+def clean_copies(tokens, keep, seen):
+    """Of recipes from the same post, delete all but the chosen one. The groups are looked up again, so nothing else can be deleted."""
+    need_backup()
+    done, errors = 0, []
+    chosen = {(k.get("app"), str(k.get("id"))) for k in keep}
+    for g in same_posts(all_recipes(tokens, seen)):
+        if len([r for r in g if (r["app"], str(r["id"])) in chosen]) != 1:
+            continue
+        for r in g:
+            if (r["app"], str(r["id"])) in chosen:
+                continue
+            try:
+                api(r["app"], tokens[r["app"]], "DELETE", mealie_path(r["id"]) if r["app"] == "mealie" else "/api/recipe/%d/" % r["id"])
+                done += 1
+            except (Expired, Busy):
+                raise
+            except Problem as e:
+                errors.append("%s: %s" % (r["name"], e))
+    return {"done": done, "errors": errors[:20]}
+
+
+def clean(path, s, data):
+    t, seen = s["tokens"], s.setdefault("sources", {})
+    if path == "state":
+        return {"backup": backup_age()}
+    if path == "list":
+        need_backup()
+        seen.clear()
+        return clean_list(t)
+    if path == "check":
+        return clean_check(t, seen)
+    if path in ("split", "lines"):
+        if "mealie" not in t:
+            raise Problem("Sign in to Mealie first.")
+        return clean_split(t["mealie"], data["slug"]) if path == "split" else clean_lines(t["mealie"], data["slug"], data["lines"])
+    if path == "merge":
+        return clean_merge(t, data["sets"])
+    if path == "units" and "tandoor" in t:
+        return clean_units(t["tandoor"], data["ids"])
+    if path == "names":
+        return clean_names(t, data["items"])
+    if path == "copies":
+        return clean_copies(t, data["keep"], seen)
+    raise Problem("Not found")
+
+
+# ---------------------------------------------------------------------------
 # TERMINAL MODE  (the installer's menu runs this inside the container)
 # stdin: user, password, target apps (one per line), then the text. After "login", user is @tokens and password its answer.
 # ---------------------------------------------------------------------------
@@ -4160,6 +4721,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     if not r["targets"]:
                         return self.send(200, {"known": describe([c for c in copies if c["app"] in wanted])})
                 return self.send(200, r)
+            if path.startswith("/api/clean/"):
+                return self.send(200, clean(path[11:], s, data))
             if path == "/api/save":
                 targets = [a for a in APPS if a in (data.get("targets") or [])]
                 if not targets:
@@ -4233,6 +4796,13 @@ PAGE = """<!doctype html>
 <section id="paste" hidden><h2>Instagram links or a caption</h2>
 <form id="readForm"><textarea id="text" rows="5" aria-label="Instagram links or a caption" placeholder="https://www.instagram.com/reel/..."></textarea>
 <div class="row"><button>Read recipe</button><span class="hint">Several links: one per line. If a link alone does not work, paste its caption below it.</span></div></form></section>
+<section id="toClean" hidden><h2>Recipes you already have</h2><p class="hint">Split ingredients into amount, unit and food, and fix duplicates, wrong units and bad names.</p><div class="row"><button id="openClean" class="quiet" type="button">Clean up recipes</button></div></section>
+<div id="clean" hidden>
+<section><h2>Clean up recipes</h2><p id="backup" class="bar"></p>
+<p id="cleanHelp" class="hint">Splits every Mealie ingredient that is still plain text. Clear lines are saved at once; you check the doubtful ones. After that it lists duplicates, wrong units and bad names, and changes those only when you say so.</p>
+<progress id="cleanBar" value="0" max="1" aria-label="Recipes done" hidden></progress><p id="cleanStatus" role="status"></p>
+<div class="row"><button id="cleanStart" type="button">Start</button><button id="cleanStop" class="quiet" type="button" hidden>Stop</button><button id="cleanEnd" class="quiet" type="button">Back to import</button></div></section>
+<div id="parts"></div></div>
 <section id="batch" hidden><h2 id="batchTitle" role="status"></h2><progress id="bar" value="0" max="1" aria-label="Links done"></progress>
 <fieldset id="batchTargets"><legend>Save to</legend></fieldset><fieldset id="batchMode"><legend>Recipes I already have</legend><label><input type="radio" name="mode" value="skip" checked> Skip</label><label><input type="radio" name="mode" value="replace"> Replace</label></fieldset><p id="batchHelp" class="hint"></p>
 <div class="row"><button id="start" type="button">Start</button><button id="retry" class="quiet" type="button" hidden>Retry failed links</button><button id="stop" class="quiet" type="button" hidden>Stop</button><button id="batchEnd" class="quiet" type="button">Start over</button></div>
@@ -4258,8 +4828,8 @@ PAGE = """<!doctype html>
 </form>
 </main><footer id="foot"></footer><script src="/app.js"></script></body></html>"""
 
-CSS = """:root{--bg:#f4f6f4;--card:#fff;--ink:#1c2522;--dim:#5b6863;--line:#cfd8d3;--main:#1f5c4d;--on:#fff;--warn:#fff1cc;--wi:#5c4300;--bad:#fbdedb;--bi:#7c1c13}
-@media(prefers-color-scheme:dark){:root{--bg:#141a18;--card:#1d2523;--ink:#e6ece9;--dim:#9fada7;--line:#3a4642;--main:#7cc9b3;--on:#10201b;--warn:#4a3a0c;--wi:#ffe6a3;--bad:#51201b;--bi:#ffc9c3}}
+CSS = """:root{--bg:#f4f6f4;--card:#fff;--ink:#1c2522;--dim:#5b6863;--line:#cfd8d3;--main:#1f5c4d;--on:#fff;--warn:#fff1cc;--wi:#5c4300;--bad:#fbdedb;--bi:#7c1c13;--ok:#dcefe5;--oi:#17493a}
+@media(prefers-color-scheme:dark){:root{--bg:#141a18;--card:#1d2523;--ink:#e6ece9;--dim:#9fada7;--line:#3a4642;--main:#7cc9b3;--on:#10201b;--warn:#4a3a0c;--wi:#ffe6a3;--bad:#51201b;--bi:#ffc9c3;--ok:#1f3f34;--oi:#bfe8d8}}
 *{box-sizing:border-box}[hidden]{display:none!important}
 body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,sans-serif}
 header{display:flex;flex-wrap:wrap;gap:.25rem 1rem;align-items:center;justify-content:space-between;padding:.75rem 1rem;background:var(--card);border-bottom:1px solid var(--line)}
@@ -4274,7 +4844,7 @@ button,.file{font:inherit;font-weight:600;min-height:2.75rem;padding:.5rem 1rem;
 button:disabled{opacity:.6;cursor:wait}.quiet,.file{background:transparent;color:var(--main)}.link{background:none;border:0;color:var(--main);padding:.25rem;text-decoration:underline;font-weight:400}
 .file{display:inline-flex;align-items:center;margin:0;position:relative}.file input{position:absolute;inset:0;opacity:0;cursor:pointer;margin:0}.file:focus-within{outline:2px solid var(--main);outline-offset:1px}
 .row{display:flex;flex-wrap:wrap;gap:.5rem .75rem;align-items:center;margin-top:.6rem}.hint{color:var(--dim);font-size:.9rem}
-.bar{padding:.65rem .85rem;border-radius:6px;margin:0 0 1rem}.warn{background:var(--warn);color:var(--wi)}.bad{background:var(--bad);color:var(--bi)}
+.bar{padding:.65rem .85rem;border-radius:6px;margin:0 0 1rem}.warn{background:var(--warn);color:var(--wi)}.bad{background:var(--bad);color:var(--bi)}.good{background:var(--ok);color:var(--oi)}
 .cols{display:grid;grid-template-columns:minmax(0,3fr) minmax(0,2fr);gap:1.5rem}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(7rem,1fr));gap:0 .75rem;align-items:end}
 #photo{display:block;max-width:100%;max-height:20rem;border-radius:6px}.orig{white-space:pre-wrap;overflow-wrap:anywhere;font-size:.9rem;color:var(--dim);margin:0;user-select:text}
 .save{position:sticky;bottom:0;display:flex;flex-wrap:wrap;gap:.5rem 1rem;align-items:center;background:var(--bg);border-top:1px solid var(--line);padding:.75rem 0}
@@ -4283,11 +4853,13 @@ fieldset label{display:flex;gap:.4rem;align-items:center;margin:0;min-height:2.7
 progress{display:block;width:100%;height:.6rem;accent-color:var(--main);margin:.25rem 0 .75rem}
 #items{margin:1rem 0 0;padding:0;list-style:none}#items li{border-top:1px solid var(--line);padding:.6rem 0;overflow-wrap:anywhere}#items .st{display:block;font-size:.9rem;color:var(--dim)}#items li.bad{background:none}#items li.bad .st{color:var(--bi);background:var(--bad);border-radius:6px;padding:.3rem .55rem;margin-top:.25rem}#items .now{font-weight:600;color:var(--main)}#items button{min-height:2.5rem;font-size:.92rem}
 #dups{margin:0 0 .35rem}#dupBox label{display:flex;gap:.5rem;align-items:center;margin:0;min-height:2.5rem;font-weight:400}#dupBox input{width:1.15rem;height:1.15rem;margin:0;flex:none}
+#parts section{max-width:none}#parts ul{margin:.5rem 0;padding:0;list-style:none}#parts li{border-top:1px solid var(--line);padding:.6rem 0;overflow-wrap:anywhere}#parts .was{margin:0 0 .35rem;font-weight:600}#parts .sub{color:var(--dim);font-size:.9rem;font-weight:400}
+.line{display:grid;grid-template-columns:6rem 8rem minmax(0,2fr) minmax(0,3fr) auto;gap:0 .6rem;align-items:end}.line label{margin:0;font-weight:400}.pick{display:flex;gap:.55rem;align-items:flex-start;margin:0;font-weight:400;min-height:2.25rem}.pick input{width:1.15rem;height:1.15rem;margin:.2rem 0 0;flex:none}.off{opacity:.55}
 a{color:var(--main)}footer{text-align:center;color:var(--dim);font-size:.85rem;padding:1rem}
-@media(max-width:48rem){.cols{grid-template-columns:minmax(0,1fr)}}"""
+@media(max-width:48rem){.line{grid-template-columns:1fr 1fr}.line label:nth-child(n+3){grid-column:1/-1}.cols{grid-template-columns:minmax(0,1fr)}}"""
 
 JS = r"""'use strict';
-const $=id=>document.getElementById(id);let st={apps:[]},photo='',loginApp='',busy=false,batch=null,fixing=null;
+const $=id=>document.getElementById(id);let st={apps:[]},photo='',loginApp='',busy=false,batch=null,fixing=null,cleaning=false;
 const show=(id,on)=>{$(id).hidden=!on};
 function msg(id,t){$(id).textContent=t||'';show(id,!!t)}
 async function post(path,data){let r;try{r=await fetch(path,{method:'POST',headers:{'Content-Type':'application/json','X-Requested-With':'recipe-importer'},body:JSON.stringify(data||{})})}
@@ -4298,7 +4870,7 @@ async function post(path,data){let r;try{r=await fetch(path,{method:'POST',heade
 async function work(btn,label,fn){if(busy)return;busy=true;const old=btn.textContent;btn.textContent=label;btn.disabled=true;msg('error','');
  try{await fn()}catch(e){msg('error',e.message);window.scrollTo(0,0)}finally{busy=false;btn.textContent=old;btn.disabled=false}}
 function state(s){st=s;view()}
-function view(){const on=!!st.user;show('who',on);show('login',!on||!!loginApp);show('paste',on&&!batch);show('batch',on&&!!batch);if(!on){show('done',false)}
+function view(){const on=!!st.user;show('who',on);show('login',!on||!!loginApp);show('paste',on&&!batch&&!cleaning);show('toClean',on&&!batch&&!cleaning);show('clean',on&&cleaning);show('batch',on&&!!batch);if(!on){show('done',false)}
  msg('notice',st.notice);$('foot').textContent='Recipe importer '+st.version;
  const names=st.apps.map(a=>a.title);const la=st.apps.find(a=>a.id===loginApp);
  $('loginTitle').textContent=la?'Sign in to '+la.title:'Sign in';
@@ -4339,6 +4911,51 @@ $('edit').onsubmit=e=>{e.preventDefault();const targets=chosen('targets'),dup=do
  const ul=$('results');ul.textContent='';let bad=0;d.results.forEach(x=>{const li=document.createElement('li');if(x.error){bad++;li.textContent=x.error}else{const a=document.createElement('a');a.href=x.url;a.target='_blank';a.rel='noopener';a.textContent='Open in '+x.title;li.append(x.replaced?'Replaced. ':'Saved. ',a);x.warnings.forEach(w=>li.append(' Note: '+w+'.'))}ul.append(li);
   if(!x.error){const i=$('targets').querySelector('input[value='+x.app+']');if(i)i.checked=false}});
  show('done',true);if(!bad){show('edit',false)}window.scrollTo(0,0)})};
+// ---- clean up: ingredients of all recipes first, then the lists that need a decision
+let halt=false;const plural=(n,w)=>n+' '+w+(n===1?'':'s');
+async function backupLine(){const b=(await post('/api/clean/state')).backup,p=$('backup'),ok=b!==null&&b<86400;p.className='bar '+(ok?'good':'warn');
+ p.textContent=ok?'Last backup: '+(b<120?'just now':b<7200?Math.round(b/60)+' minutes ago':Math.round(b/3600)+' hours ago')+'. You can go back to it.':'Make a backup first. On the host, run: sudo mealie-tandoor --clean-recipes';$('cleanStart').disabled=!ok;return ok}
+function openClean(){cleaning=true;show('edit',false);show('done',false);$('parts').textContent='';$('cleanStatus').textContent='';show('cleanBar',false);$('cleanStart').textContent='Start';view();window.scrollTo(0,0);backupLine().catch(e=>msg('error',e.message))}
+$('openClean').onclick=openClean;$('cleanEnd').onclick=()=>{cleaning=false;msg('error','');history.replaceState(null,'','/');view();window.scrollTo(0,0)};$('cleanStop').onclick=()=>{halt=true};
+document.addEventListener('visibilitychange',()=>{if(!document.hidden&&cleaning&&!busy&&st.user)backupLine().catch(()=>{})});
+function part(title,help){const s=el('section');s.append(el('h2',title));if(help)s.append(el('p',help,'hint'));$('parts').append(s);return s}
+function finish(s,btn,fn){const row=el('div','','row'),b=el('button',btn),n=el('span','','hint');b.type='button';n.setAttribute('role','status');row.append(b,n);s.append(row);
+ b.onclick=()=>work(b,'Saving...',async()=>{const d=await fn(n);if(d){s.querySelectorAll('ul').forEach(x=>x.remove());b.remove();n.textContent=d.text;(d.errors||[]).forEach(e=>s.append(el('p',e,'bar bad')))}})}
+$('cleanStart').onclick=()=>work($('cleanStart'),'Working...',async()=>{if(!await backupLine())return;halt=false;$('parts').textContent='';show('cleanStop',true);show('cleanEnd',false);show('cleanBar',true);const bar=$('cleanBar'),say=t=>$('cleanStatus').textContent=t;let done=0,at=0;const doubt=[],failed=[];
+ try{say('Listing your recipes...');const all=await post('/api/clean/list'),M=all.mealie;bar.value=0;bar.max=M.length||1;
+  for(const r of M){if(halt)break;say('Recipe '+(at+1)+' of '+M.length+': '+r.name);
+   try{const d=await post('/api/clean/split',{slug:r.id});done+=d.done;if(d.doubt.length)doubt.push({r,lines:d.doubt})}catch(e){if(e.signin||e.pause)throw e;failed.push(r.name+': '+e.message)}bar.value=++at}
+  const lines=doubt.reduce((n,x)=>n+x.lines.length,0);if(lines)doubtful(doubt,lines);if(failed.length){const s=part(plural(failed.length,'recipe')+' could not be read');const u=el('ul');failed.forEach(f=>u.append(el('li',f)));s.append(u)}
+  const sum=(M.length?plural(done,'ingredient')+' split in '+plural(at,'recipe')+'; '+(lines?plural(lines,'line')+' to check below':'nothing to check')+'.':'');
+  if(halt){say('Stopped after '+at+' of '+M.length+'. '+sum+' Start again to go on: finished lines are skipped.');return}
+  say(sum+' Looking for duplicates, wrong units and bad names...');const c=await post('/api/clean/check');rest(c);
+  say(sum+(c.twins.length+c.units.length+c.names.length+c.copies.length?'':' No duplicates, wrong units or bad names found.'))
+ }catch(e){say('Stopped after '+at+' recipes. '+plural(done,'ingredient')+' split so far.');throw e}finally{show('cleanStop',false);show('cleanEnd',true);backupLine().catch(()=>{})}}).then(()=>{$('cleanStart').textContent='Check again'});
+function field(row,name,value,label){const l=el('label',label),i=el('input');i.name=name;i.value=value||'';if(name==='quantity')i.inputMode='decimal';l.append(i);row.append(l);return i}
+function doubtful(list,total){const s=part(plural(total,'ingredient line')+' to check','These stay plain text until you save them. Correct the fields, or choose Leave as text.'),ul=el('ul');s.append(ul);const rows=[];
+ list.forEach(({r,lines})=>lines.forEach(l=>{const li=el('li'),was=el('p',l.text,'was');was.append(el('span',' '+r.name,'sub'));const g=el('div','','line'),f={quantity:field(g,'quantity',l.quantity||'','Amount'),unit:field(g,'unit',l.unit,'Unit'),food:field(g,'food',l.food,'Food'),note:field(g,'note',l.note,'Note')};
+  const b=el('button','Leave as text','link');b.type='button';const o={li,r,l,f,off:false};b.onclick=()=>{o.off=!o.off;g.classList.toggle('off',o.off);Object.values(f).forEach(i=>i.disabled=o.off);b.textContent=o.off?'Split it':'Leave as text'};g.append(b);li.append(was,g);ul.append(li);rows.push(o)}));
+ finish(s,'Save these lines',async n=>{let ok=0,bad=0;const by=new Map();rows.filter(o=>!o.off&&o.li.isConnected).forEach(o=>by.set(o.r.id,[...(by.get(o.r.id)||[]),o]));
+  for(const [slug,L] of by){L.forEach(o=>o.li.querySelectorAll('.bar').forEach(x=>x.remove()));
+   try{const d=await post('/api/clean/lines',{slug,lines:L.map(o=>({ref:o.l.ref,text:o.l.text,...Object.fromEntries(Object.entries(o.f).map(([k,i])=>[k,i.value]))}))});ok+=d.done;L.forEach(o=>o.li.remove())}
+   catch(e){if(e.signin)throw e;bad+=L.length;L[0].li.append(el('p',e.message,'bar bad'))}}
+  if(bad){n.textContent=ok+' saved, '+bad+' not: see the message at the line.';const x=s.querySelector('.bad');if(x)x.scrollIntoView({block:'center'});return}
+  const left=rows.filter(o=>o.off).length;return{text:plural(ok,'line')+' saved'+(left?', '+left+' left as text':'')+'.'}})}
+function pick(ul,label,sub,on){const li=el('li'),l=el('label','','pick'),i=el('input'),t=el('span',label);i.type='checkbox';i.checked=on;[].concat(sub||[]).forEach(x=>{t.append(el('br'),el('span',x,'sub'))});l.append(i,t);li.append(l);ul.append(li);return i}
+function link(url,text){const a=el('a',text);a.href=url;a.target='_blank';a.rel='noopener';return a}
+function rest(c){
+ if(c.units.length){const s=part('Wrong units in Tandoor','Words that Tandoor took for a unit. Untick any that really is one.'),ul=el('ul');s.append(ul);
+  const P=c.units.map(u=>[u,pick(ul,u.name+' ('+(u.count?plural(u.count,'ingredient'):'not used')+')',u.count?u.lines.map(l=>l.old+'  \u2192  '+l.new):'Will be removed',true)]);
+  finish(s,'Fix the ticked units',async()=>{const d=await post('/api/clean/units',{ids:P.filter(p=>p[1].checked).map(p=>p[0].id)});return{text:plural(d.done,'ingredient')+' fixed, '+plural(d.gone,'unit')+' removed. Choose Check again to look for new duplicates.'}})}
+ if(c.twins.length){const s=part('Duplicate foods and units','All recipes switch to the first name; the others are removed. Untick what should stay apart.'),ul=el('ul');s.append(ul);
+  const P=c.twins.map(g=>[g,pick(ul,g.to.name+'  \u2190  '+g.from.map(x=>x.name).join(', '),title(g.app)+', '+(g.kind==='foods'?'food':'unit'),true)]);
+  finish(s,'Merge the ticked ones',async()=>{const d=await post('/api/clean/merge',{sets:P.filter(p=>p[1].checked).map(([g])=>({app:g.app,kind:g.kind,to:g.to.id}))});return{text:d.done+' merged.',errors:d.errors}})}
+ if(c.names.length){const s=part('Names to check','These do not look like the name of a dish. Leave a name as it is to keep it.'),ul=el('ul');s.append(ul);
+  const P=c.names.map(g=>{const li=el('li'),l=el('label','Name'),i=el('input');i.value=g.name;i.maxLength=128;l.append(i);const p=el('p','','sub');g.recipes.forEach(r=>p.append(link(r.url,'Open in '+title(r.app)),' '));if(/^https?:/.test(g.source))p.append(link(g.source,'Original post'));li.append(l,p);ul.append(li);return[g,i]});
+  finish(s,'Save the names',async()=>{const X=P.filter(([g,i])=>i.value.trim()&&i.value.trim()!==g.name);const d=await post('/api/clean/names',{items:X.map(([g,i])=>({name:i.value,recipes:g.recipes}))});return{text:plural(X.length,'name')+' changed.',errors:d.errors}})}
+ if(c.copies.length){const s=part('Recipes saved twice','From the same post. Choose which one to keep; the others are deleted, also from meal plans. Groups without a choice stay as they are.'),ul=el('ul');s.append(ul);
+  c.copies.forEach((g,k)=>{const li=el('li');li.append(el('p',title(g[0].app),'was'));g.forEach(r=>{const l=el('label','','pick'),i=el('input'),t=el('span','Keep '+r.name+' ');i.type='radio';i.name='copy'+k;i.value=JSON.stringify({app:r.app,id:r.id});t.append(el('span','added '+r.date+' ','sub'),link(r.url,'Open'));l.append(i,t);li.append(l)});ul.append(li)});
+  finish(s,'Delete the others',async()=>{const keep=[...s.querySelectorAll('input:checked')].map(i=>JSON.parse(i.value));if(!keep.length)throw new Error('Choose which recipe to keep first.');const d=await post('/api/clean/copies',{keep});return{text:plural(d.done,'recipe')+' deleted.',errors:d.errors}})}}
 // ---- several links: one after the other; every recipe is shown for review, nothing is saved before that
 const sleep=ms=>new Promise(r=>setTimeout(r,ms)),title=id=>(st.apps.find(a=>a.id===id)||{}).title||id;
 const STATUS={wait:'Waiting',read:'Reading...',fix:'Check it below, then save or skip it'};
@@ -4378,7 +4995,8 @@ async function go(list,how){if(batch.running)return;const to=chosen('batchTarget
 $('start').onclick=()=>go(batch.items.filter(i=>i.status==='wait'));$('retry').onclick=()=>go(batch.items.filter(i=>i.status==='error'));
 $('stop').onclick=()=>{batch.stop=true;$('batchTitle').textContent='Stopping after this one...';if(fixing)fixing('stop')};$('halt').onclick=()=>$('stop').click();$('batchEnd').onclick=()=>{reset();$('text').focus()};
 window.addEventListener('beforeunload',e=>{if(batch&&batch.running)e.preventDefault()});
-function shared(){const q=new URLSearchParams(location.search);const t=[q.get('title'),q.get('text'),q.get('url')].filter(Boolean).join('\n');if(!t||!st.user)return;history.replaceState(null,'','/');$('text').value=t;$('readForm').requestSubmit()}
+window.addEventListener('hashchange',()=>{if(location.hash==='#cleanup'&&st.user&&!batch)openClean()});
+function shared(){if(location.hash==='#cleanup'&&st.user){openClean();return}const q=new URLSearchParams(location.search);const t=[q.get('title'),q.get('text'),q.get('url')].filter(Boolean).join('\n');if(!t||!st.user)return;history.replaceState(null,'','/');$('text').value=t;$('readForm').requestSubmit()}
 fetch('/api/state').then(r=>r.json()).then(s=>{state(s);shared()}).catch(()=>msg('error','The importer does not answer.'));
 """
 
@@ -4478,6 +5096,7 @@ self_test() {
         st "importer: rating, series, amounts" "cd $t && python3 -c 'import importer as m; r=m.parse_caption(\"Hype or Hoax | Episode 296\\n✅ Worth the Hype (9.31/10)\\n• Broth — 960ml / 4 cups\\n• Beans — 1 tin (16 oz)\\n1. Pour the broth.\\n2. Add the beans.\"); assert r[\"ingredients\"]==[\"960ml Broth (4 cups)\",\"1 tin Beans (16 oz)\"] and len(r[\"steps\"])==2 and r[\"doubts\"]'"
         st "importer: macros, verdict, credit" "cd $t && python3 -c 'import importer as m; r=m.parse_caption(\"Bean Soup — So good.\\n\\nFull Recipe (Makes 5 Servings)\\n* Broth — 1 cup\\n\\nMethod:\\n1. Pour it.\\n2. Heat it.\\n\\nMacros & Fibre (Per Serving — 1 of 5)\\n* Calories: ~178 cals\\n* Fibre: ~7g\\n\\nVerdict\\n9/10 — Thick.\\n\\nFull credit to @someone for the idea — go.\"); assert r[\"steps\"]==[\"Pour it.\",\"Heat it.\"] and r[\"nutrition\"]=={\"calories\":\"178\",\"fiber\":\"7\"} and r[\"name\"]==\"Bean Soup\" and r[\"description\"].endswith(\"@someone for the idea.\") and not r[\"leftover\"]'"
         st "importer: bullets without spaces" "cd $t && python3 -c 'import importer as m; r=m.parse_caption(\"330 calories. 50g protein. Quick.\\n\\nIngredients (1 bowl):• 1 tin tuna, drained• 2 celery stick, diced\\nDressing:• 1 tbsp brine• Salt\\n\\nMethod:\\n1. Dice.\\n2. Mix.\"); assert r[\"name\"]==\"\" and r[\"servings\"]==\"1 bowl\" and r[\"ingredients\"]==[\"1 tin tuna, drained\",\"2 celery stick, diced\",\"Dressing:\",\"1 tbsp brine\",\"Salt\"] and len(r[\"steps\"])==2, r'"
+        st "importer: clear and doubtful lines" "cd $t && python3 -c 'import importer as m; g=lambda q,u,f,n=\"\": {\"ingredient\":{\"quantity\":q,\"unit\":{\"name\":u},\"food\":{\"name\":f},\"note\":n},\"confidence\":{\"average\":0.99}}; j=lambda t,p: m.judge(t,p,{}); assert j(\"2 cups flour\",g(2,\"cup\",\"flour\"))[\"sure\"] and not j(\"2 cups flour, sifted\",g(2,\"cup\",\"flour\"))[\"sure\"] and j(\"1 tsp salt\",g(1,\"tablespoon\",\"salt\"))[\"unit\"]==\"teaspoon\" and m.amount(\"1 1/2\")==1.5 and m.food_key(\"Onions\")==m.food_key(\"onion\") and m.unit_key(\"tbsp\")==\"tablespoon\" and m.bad_name(\"330 calories\") and not m.bad_name(\"Tuna salad\")'"
         st "importer: several links"        "cd $t && python3 -c 'import importer as m; a,b=[\"https://www.instagram.com/reel/\"+x*6+\"/\" for x in \"AB\"]; f=lambda t:[i[\"source\"] for i in m.split_input(t)]; assert f(a+\"?x=1 \"+b+\"\\n\"+a)==[a,b] and f(a+\"\\n\"+\"word \"*40+b)==[a] and f(\"just text\")==[\"\"]'"
         st "importer: only Instagram hosts" "cd $t && python3 -c 'import importer as m; assert m.host_ok(\"https://www.instagram.com/reel/x\",\"instagram.com\") and not m.host_ok(\"https://instagram.com.evil.com/\",\"instagram.com\") and not m.host_ok(\"https://192.168.0.1/\",\"instagram.com\") and not m.LINK.search(\"http://127.0.0.1/reel/abcdef\")'"
     fi
@@ -4507,7 +5126,9 @@ Actions (default: interactive menu)
   --logs WHAT [N]         Last N log lines of mealie, tandoor, importer, mealie-db, tandoor-db or proxy (default 100)
   --import [LINK...|-]    Import from one or more Instagram links, or from links or a caption on stdin (-).
                           One link: you can correct the recipe before it is saved. Several: one after the other,
-                          complete recipes are saved, ones you have are skipped, and the rest is listed at the end
+                          each recipe is shown before it is saved, and ones you have are skipped
+  --clean-recipes         Make a backup, then open the way for the importer's Clean up page: split ingredients in
+                          Mealie, merge duplicate foods and units, fix wrong units, bad names and double recipes
   --check-updates         Compare with the newest releases
   --update [APP [VER]]    Update both apps or one, optionally to a given version. Makes a safety copy first and
                           rolls back by itself when the new version does not come up
@@ -4572,6 +5193,7 @@ main() {
                                  if [[ -n "${2:-}" && "$2" != --* ]]; then arg2=${2#v}; shift; fi
                              fi ;;
             --db-upgrade)    action=db-upgrade; need "$1" "${2:-}"; arg1=$2; shift ;;
+            --clean-recipes) action=clean-recipes ;;
             --import)        action=import; while [[ -n "${2:-}" && ( "$2" == - || "$2" != -* ) ]]; do arg1+="${arg1:+$'\n'}$2"; shift; done ;;
             --to)            need "$1" "${2:-}"; in_list "$2" mealie tandoor both || die "--to needs mealie, tandoor or both"; IMPORT_TO=$2; shift ;;
             --replace)       IMPORT_REPLACE=1 ;;
@@ -4624,6 +5246,7 @@ main() {
         update)        require_installed; if [[ -n "$arg1" ]]; then update_app "$arg1" "$arg2"; else update_all; fi ;;
         db-upgrade)    db_upgrade "$arg1" ;;
         import)        import_recipe "$arg1" ;;
+        clean-recipes) clean_recipes ;;
         extra)         edit_extra "$arg1" ;;
         set)           set_conf_value "$set_k" "$set_v"; save_config; log_info "Run --apply to put it into effect." ;;
         password)      set_admin_password ;;
