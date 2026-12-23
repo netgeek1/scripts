@@ -24,7 +24,7 @@
 set -Eeuo pipefail
 umask 022
 
-readonly SCRIPT_VERSION="1.6.0"
+readonly SCRIPT_VERSION="1.6.1"
 readonly SCRIPT_NAME="mealie-tandoor-installer"
 SCRIPT_PATH="$(readlink -f "${BASH_SOURCE[0]}")"
 readonly SCRIPT_PATH
@@ -3659,7 +3659,7 @@ UNITS = set("""g gr gram grams kg kilo kilos mg ml cl dl l liter liters litre li
 teaspoon teaspoons oz ounce ounces floz lb lbs pound pounds pint pints quart quarts gallon can cans tin tins jar jars bottle bottles carton cartons pack packs packet
 packets package packages pkg bag bags box boxes tub tubs pot pots tube tubes sachet sachets container containers block blocks pinch pinches dash dashes handful handfuls
 splash splashes drizzle drizzles squeeze drop drops knob knobs scoop scoops spoon spoons slice slices piece pieces clove cloves stick sticks stalk stalks sprig sprigs
-bunch bunches head heads sheet sheets rasher rashers fillet fillets portion portions serving servings bowl bowls inch cm part parts wedge wedges cube cubes leaf leaves shot shots punnet punnets
+bunch bunches head heads sheet sheets rasher rashers fillet fillets portion portions serving servings bowl bowls inch cm part parts wedge wedges cube cubes leaf leaves shot shots sprinkle sprinkles squirt squirts punnet punnets
 ear ears ball balls strip strips loaf loaves x small medium large el tl prise dose dosen bund zehe zehen stück packung becher glas cucharada cucharadas cucharadita taza""".split())
 COUNTED = re.compile(r"^(.+?) (sticks?|stalks?|cloves?|sprigs?|slices?|rashers?|fillets?)$", re.I)
 
@@ -4010,10 +4010,10 @@ def make_kitchen():
         'oz': 'oz ounce ounces', 'lb': 'lb lbs pound pounds', 'tin': 'tin tins', 'can': 'can cans', 'jar': 'jar jars',
         'packet': 'packet packets pack packs sachet sachets pkt', 'scoop': 'scoop scoops', 'handful': 'handful handfuls', 'slice': 'slice slices',
         'sheet': 'sheet sheets', 'clove': 'clove cloves', 'stalk': 'stalk stalks stick sticks', 'sprig': 'sprig sprigs', 'pinch': 'pinch pinches',
-        'dash': 'dash dashes', 'splash': 'splash splashes', 'squeeze': 'squeeze squeezes', 'drizzle': 'drizzle', 'head': 'head heads', 'block': 'block blocks',
-        'container': 'container containers tub tubs', 'bag': 'bag bags', 'shot': 'shot shots', 'strip': 'strip strips', 'piece': 'piece pieces',
-        'serving': 'serving servings', 'drop': 'drop drops', 'cube': 'cube cubes', 'fillet': 'fillet fillets', 'bunch': 'bunch bunches',
-        'rasher': 'rasher rashers', 'spray': 'spray sprays',}
+        'dash': 'dash dashes', 'splash': 'splash splashes', 'squeeze': 'squeeze squeezes', 'drizzle': 'drizzle drizzles', 'head': 'head heads',
+        'block': 'block blocks', 'container': 'container containers tub tubs', 'bag': 'bag bags', 'shot': 'shot shots', 'strip': 'strip strips',
+        'piece': 'piece pieces', 'serving': 'serving servings', 'drop': 'drop drops', 'cube': 'cube cubes', 'fillet': 'fillet fillets',
+        'bunch': 'bunch bunches', 'rasher': 'rasher rashers', 'spray': 'spray sprays', 'sprinkle': 'sprinkle sprinkles', 'squirt': 'squirt squirts',}
     UK = {w: k for k, v in UN.items() for w in v.split()}
     SIZE = '(?:extra[- ]large|large|medium(?:[- ]sized)?|small|big|heaped|heaping|level|generous|standard|tiny|good|thin|thick|whole)'
     VAGUE = re.compile('^(?:(?:just )?(?:an? )?(?:very |generous |small |light |tiny |big |large |healthy |good |quick |little |couple of |few )*(?:pinch|dash|splash|squeeze|drizzle|sprinkle|touch|handful|squirt|spray|sprays|bit|amount|drop|half a squeeze|few|spoonful|another sprinkle|plenty)\\b|to taste|as desired|as needed|to (?:top|garnish|serve|finish|season)|for (?:topping|serving|garnish|dusting)|optional|of (?:your )?cho|juice (?:of|from)|zest of|your|(?:a )?half|another|on top|plenty|some|enough)', re.I)
@@ -4136,13 +4136,33 @@ def make_kitchen():
                 rest = k[1]
                 notes.append(k[2])
             return fin(q, hi, u, size, rest, notes + ins, opt, src)
-        m = re.match('^(?:an?\\s+)?((?:small|big|large|generous|good|light|tiny)\\s+)?(pinch|dash|splash|squeeze|handful|drizzle|spray|sprinkle|knob)\\s+of\\s+(.+)$', s, re.I)
+        m = re.match('^(?:an?\\s+)?((?:small|big|large|generous|good|light|tiny)\\s+)?(pinch|dash|splash|squeeze|handful|drizzle|spray|sprinkle|knob)\\s+of\\s+(.+)$', s, re.I) or re.match('^()(pinch|dash)\\s+(.+)$', s, re.I)
         if m:
             return fin(0, None, '', [], m[3], [((m[1] or '') + m[2]).strip().lower()] + ins, opt, src)
         m = re.match('^(half|quarter)\\s+(?:an?\\s+|of\\s+an?\\s+)(.+)$', s, re.I)
         if m:
             return fin(0.5 if m[1].lower() == 'half' else 0.25, None, '', [], m[2], ins, opt, src)
         return fin(0, None, '', [], s, ins, opt, src)
+    LOOSE = re.compile('^(?:an?\\s+)?((?:(?:very|tiny|small|little|light|big|large|generous|good|healthy|quick)\\s+)*)(pinch|dash|splash|squeeze|drizzle|handful|sprinkle|squirt)\\b(?! of\\b)[\\s/]*', re.I)
+
+    def loose(x):
+        """'salt (a small pinch)' has an amount as well: 1 pinch"""
+        if x['q'] or x['u']:
+            return x
+        parts = re.split(',\\s*(?![^()]*\\))', x['n'])
+        for k, p in enumerate(parts):
+            m = LOOSE.match(p)
+            if m and (not re.search('spray', x['f'])):
+                left = ' '.join((t for t in ((m[1] or '').strip().lower(), p[m.end():].strip()) if t))
+                parts[k:k + 1] = [left] if left else []
+                x.update(q=1.0, u=m[2].lower(), n=', '.join(parts))
+                break
+        else:
+            m = re.match('^(lemon|lime|orange) zest$', x['f'], re.I)
+            z = re.match('^(?:zest )?(?:from|of) (%s)(?: an?)? (?:lemon|lime|orange)s?\\b,?\\s*' % N, x['n'], re.I)
+            if m and z:
+                x.update(q=num(z[1]), f=m[1].lower(), n=', '.join((t for t in ('zest of', x['n'][z.end():]) if t)))
+        return x
 
     def fin(q, hi, u, size, food, notes, opt, src):
         food = food.strip(' ,;.:')
@@ -4378,19 +4398,19 @@ def make_kitchen():
             return (f, '')
         return (f, n)
     D = [
-        ('almond flour', 100), ('almond meal', 100), ('oat flour', 100), ('flour', 125), ('protein powder', 0), ('peanut butter powder', 112), ('cocoa', 85),
-        ('cacao', 85), ('yogurt', 240), ('cottage cheese', 225), ('cream cheese', 240), ('sour cream', 230), ('light cream', 240), ('honey', 340),
-        ('syrup', 320), ('peanut butter', 256), ('tahini', 240), ('oats', 90), ('chia', 165), ('flaxseed', 110), ('powdered sugar', 120),
-        ('powdered monk', 130), ('monk fruit', 200), ('allulose', 200), ('erythritol', 200), ('sweetener', 200), ('sugar', 200), ('cornstarch', 128),
-        ('starch', 128), ('baking powder', 200), ('baking soda', 240), ('mayo', 235), ('mustard', 245), ('ketchup', 245), ('applesauce', 245),
-        ('pumpkin puree', 245), ('pumpkin seeds', 130), ('chocolate chips', 170), ('sesame seeds', 145), ('walnut', 117), ('pecan', 110), ('almond milk', 240),
-        ('almond', 140), ('hazelnut', 135), ('peanuts', 145), ('mixed nuts', 140), ('cranberries', 120), ('shredded coconut', 80), ('coconut milk', 240),
-        ('coconut oil', 218), ('oil', 216), ('salted butter', 227), ('milk', 240), ('stock', 240), ('broth', 240), ('espresso', 240), ('coke', 240),
-        ('bbq sauce', 270), ('pesto', 240), ('peri-peri sauce', 250), ('pizza sauce', 250), ('marinara', 250), ('passata', 245), ('tomato sauce', 245),
-        ('tomato paste', 262), ('caramel', 300), ('jam', 320), ('spread', 256), ('nutritional yeast', 70), ('psyllium', 80), ('gelatin powder', 150),
-        ('breadcrumbs', 60), ('soy sauce', 255), ('garlic paste', 240), ('minced garlic', 240), ('blueberr', 148), ('raspberr', 123), ('strawberr', 150),
-        ('berries', 140), ('cherries', 150), ('spinach', 30), ('arugula', 20), ('peas', 140), ('corn', 160), ('rice paper', 0), ('egg whites', 243),
-        ('sriracha', 250), ('burger sauce', 240), ('hot sauce', 240), ('worcestershire', 275), ('stevia', 200), ('balsamic', 300), ('chickpeas', 165),
+        ('chickpeas', 165), ('almond flour', 100), ('almond meal', 100), ('oat flour', 100), ('flour', 125), ('protein powder', 0),
+        ('peanut butter powder', 112), ('cocoa', 85), ('cacao', 85), ('yogurt', 240), ('cottage cheese', 225), ('cream cheese', 240), ('sour cream', 230),
+        ('light cream', 240), ('honey', 340), ('syrup', 320), ('peanut butter', 256), ('tahini', 240), ('oats', 90), ('chia', 165), ('flaxseed', 110),
+        ('powdered sugar', 120), ('powdered monk', 130), ('monk fruit', 200), ('allulose', 200), ('erythritol', 200), ('sweetener', 200), ('sugar', 200),
+        ('cornstarch', 128), ('starch', 128), ('baking powder', 200), ('baking soda', 240), ('mayo', 235), ('mustard', 245), ('ketchup', 245),
+        ('applesauce', 245), ('pumpkin puree', 245), ('pumpkin seeds', 130), ('chocolate chips', 170), ('sesame seeds', 145), ('walnut', 117), ('pecan', 110),
+        ('almond milk', 240), ('almond', 140), ('hazelnut', 135), ('peanuts', 145), ('mixed nuts', 140), ('cranberries', 120), ('shredded coconut', 80),
+        ('coconut milk', 240), ('coconut oil', 218), ('oil', 216), ('salted butter', 227), ('milk', 240), ('stock', 240), ('broth', 240), ('espresso', 240),
+        ('coke', 240), ('bbq sauce', 270), ('pesto', 240), ('peri-peri sauce', 250), ('pizza sauce', 250), ('marinara', 250), ('passata', 245),
+        ('tomato sauce', 245), ('tomato paste', 262), ('caramel', 300), ('jam', 320), ('spread', 256), ('nutritional yeast', 70), ('psyllium', 80),
+        ('gelatin powder', 150), ('breadcrumbs', 60), ('soy sauce', 255), ('garlic paste', 240), ('minced garlic', 240), ('blueberr', 148), ('raspberr', 123),
+        ('strawberr', 150), ('berries', 140), ('cherries', 150), ('spinach', 30), ('arugula', 20), ('peas', 140), ('corn', 160), ('rice paper', 0),
+        ('egg whites', 243), ('sriracha', 250), ('burger sauce', 240), ('hot sauce', 240), ('worcestershire', 275), ('stevia', 200), ('balsamic', 300),
         ('edamame', 155), ('seasoning', 130), ('granola', 110), ('instant coffee', 48), ('jalape', 90), ('capers', 140), ('pickle', 150), ('salt', 280),
         ('cinnamon', 125), ('vanilla extract', 208), ('lemon juice', 240), ('lime juice', 240), ('vinegar', 240),]
 
@@ -4582,9 +4602,9 @@ def make_kitchen():
         'dates': 12, 'figs': 50, 'pecans': 1.5, 'mushrooms': 15, 'baby potatoes': 30, 'egg': 50, 'egg whites': 33, 'egg yolk': 18, 'banana': 110,
         'frozen banana': 110, 'apple': 150, 'onion': 150, 'red onion': 150, 'white onion': 150, 'yellow onion': 150, 'cucumber': 300, 'carrot': 60,
         'bell pepper': 120, 'red bell pepper': 120, 'green bell pepper': 120, 'avocado': 140, 'tortilla': 50, 'mini tortilla': 25, 'low-calorie tortilla': 40,
-        'low-carb tortilla': 45, 'date': 8, 'chicken breast': 175, 'lemon': 0, 'lime': 0, 'orange': 130, 'zucchini': 150, 'sweet potato': 200, 'potato': 170,
-        'tomato': 100, 'canadian bacon': 25, 'chicken sausage': 65, 'rice paper': 10, 'tangerine': 75, 'shallot': 40, 'garlic': 4, 'green onion': 15,
-        'eggplant': 400, 'mushroom': 15, 'rice cakes': 9, 'ladyfingers': 11, 'pecan': 1.5, 'baby potatoes': 30, 'Biscoff cookie': 8, 'oreo thins': 7,}
+        'low-carb tortilla': 45, 'chicken breast': 175, 'lemon': 0, 'lime': 0, 'orange': 130, 'zucchini': 150, 'sweet potato': 200, 'potato': 170,
+        'tomato': 100, 'canadian bacon': 25, 'chicken sausages': 65, 'rice paper': 10, 'tangerine': 75, 'shallot': 40, 'garlic': 4, 'green onion': 15,
+        'eggplant': 400, 'rice cakes': 9, 'ladyfingers': 11, 'baby potatoes': 30, 'Biscoff cookie': 8, 'oreo thins': 7,}
     UG = {'tbsp': 15, 'tsp': 5, 'cup': 240, 'oz': 28.35, 'lb': 454, 'scoop': 30, 'clove': 4, 'slice': 25, 'sheet': 10, 'can': 400, 'tin': 400}
 
     def metric(notes):
@@ -4672,6 +4692,24 @@ def make_kitchen():
             P.append(p)
         if 'unsweetened' in pre and 'unsweetened' not in f and ('almond milk' in f or 'milk' in f):
             f = 'unsweetened ' + f
+        if not q and (not u):
+            if vol:
+                v = vol.pop(0)
+                r = re.match('^(%s)\\s*(?:-|–|to)\\s*(%s)' % (N, N), v[3])
+                q, u = (num(r[1]) if r else v[0], v[1])
+                if r:
+                    keep.insert(0, '%s–%s' % (show(num(r[1])), show(num(r[2]))))
+                if v[2] and (not set(words(v[2])) <= set(words(f))):
+                    keep.append(v[2])
+                q = tidyq(round(q, 3), u)
+                wt = []
+                if u in ('tbsp', 'tsp'):
+                    g = None
+            elif g or ml:
+                q, u = (g, 'g') if g else (ml, 'ml')
+            elif wt:
+                q, u = (wt[0][0], wt[0][1])
+                wt = []
         keep = P + [k for k in keep if k.lower() not in (x.lower() for x in P)]
         G = None
         if u == 'g':
@@ -4695,6 +4733,9 @@ def make_kitchen():
         hi = re.search('\\b(\\d+(?:\\.\\d+)?)-(\\d+(?:\\.\\d+)?)\\b', ', '.join(keep))
         if u in ('g', 'kg', 'ml', 'l'):
             cap = [v for v in vol if v[1] in ('cup', 'tbsp', 'tsp')]
+            if cap and u == 'g' and (q >= 20) and dens(f) and (not re.search('seasoning|caper', f)) and (not 0.72 < cap[0][0] * {'cup': 1, 'tbsp': 1 / 16, 'tsp': 1 / 48}[cap[0][1]] * dens(f) / q < 1.38) and (not cap[0][2]):
+                vol = [v for v in vol if v is not cap[0]]
+                cap = []
             w = [x for x in wt if x[1] in ('oz', 'lb')]
             d = dens(f)
             oq, ou = (q, u)
@@ -4776,6 +4817,7 @@ def make_kitchen():
             seen.append(k)
         n = ', '.join(seen)
         n = re.sub('\\s+', ' ', n)
+        n = re.sub('(?<=, )To taste\\b', 'to taste', n)
         n = re.sub('(\\d) (?=[¼½¾⅓⅔⅛])', '\\1', n)
         n = re.sub('(?<=, )A(?= )', 'a', n)
         n = re.sub('\\b(\\d*\\.\\d+)(?=\\s?(?:cups?|oz|fl oz|tbsp|tsp|lbs?)\\b)', lambda m: show(near(float(m[1]), [w + p for w in range(int(float(m[1])), int(float(m[1])) + 2) for p in (0, 0.125, 0.25, 1 / 3, 0.5, 2 / 3, 0.75) if w + p > 0])), n)
@@ -4797,6 +4839,8 @@ def make_kitchen():
         f = re.sub('\\bkewpie\\b', 'Kewpie', f)
         k = next((v for a, v in KC if a in f.lower()), None)
         kc = G * k / 100 if G and k is not None else None if q and u not in ('tsp',) and (G is None) and (k is None) else 0
+        x = loose({'q': q, 'u': u, 'f': f, 'n': n})
+        q, u, f, n = (x['q'], x['u'], x['f'], x['n'])
         return {'q': round(q or 0, 3), 'u': u, 'f': f, 'n': n, 'o': t, 'kc': kc, 'G': G}
     NOTFOOD = re.compile('^(?:~?\\d+(?:\\.\\d+)?\\s*g?\\s*)?(?:calories|protein|carbs|fat|freeze|full recipe|get creative|chocolate shell|sauce)$', re.I)
 
@@ -4809,7 +4853,8 @@ def make_kitchen():
              ("bacon medallion", "Canadian bacon"), ("capsicum", "bell pepper"), ("icing sugar", "powdered sugar"), ("greek yogurt", "Greek yogurt")]
     WORDS = [(re.compile(r"\b" + re.escape(a) if a != "flavour" else a, re.I), b) for a, b in WORDS]
     PLURAL = {"can": "cans", "jar": "jars", "packet": "packets", "scoop": "scoops", "slice": "slices", "sheet": "sheets", "clove": "cloves", "stalk": "stalks", "head": "heads", "block": "blocks",
-              "container": "containers", "bag": "bags", "strip": "strips", "piece": "pieces", "fillet": "fillets", "sprig": "sprigs", "handful": "handfuls", "cup": "cups", "bunch": "bunches"}
+              "container": "containers", "bag": "bags", "strip": "strips", "piece": "pieces", "fillet": "fillets", "sprig": "sprigs", "handful": "handfuls", "cup": "cups", "bunch": "bunches",
+              "pinch": "pinches", "dash": "dashes", "splash": "splashes", "squeeze": "squeezes", "drizzle": "drizzles", "sprinkle": "sprinkles", "shot": "shots"}
 
     def us_words(s):
         for a, b in WORDS:
@@ -4826,7 +4871,7 @@ def make_kitchen():
                     continue
                 x["n"] = us_words(x["n"]).replace("~", "about ")
             else:
-                x = split(one)
+                x = loose(split(one))
                 f, pre = food(x)
                 pre = [p for p in pre if p not in ("plain", "natural", "pure", "generous")]
                 x = {"q": x["q"], "u": x["u"], "f": x["f"][-len(f):] if f else "", "n": ", ".join(t for t in pre + [x["n"]] if t).replace("~", "about "), "kc": None}
@@ -5411,7 +5456,8 @@ def apply_job(tokens, job, x, force):
         now = fingerprint(d["name"], d.get("description"), [(i.get("quantity"), i.get("note")) for i in d.get("recipeIngredient") or []], [t["text"] for t in d.get("recipeInstructions") or []])
         if now == fingerprint(name, desc, [(i["q"], i["n"]) for i in rows], [t["text"] for t in steps]):
             return {"same": True}
-        if now != x.get("before") and not force:
+        before = x.get("before") or []               # as exported, or as an earlier cleanup file left it
+        if now not in ([before] if isinstance(before, str) else before) and not force:
             return {"changed": True}
         old = links(d.get("recipeIngredient"))
         new = [mealie_row(token, i, i["text"], i["title"], exact=True) for i in rows]
@@ -6163,6 +6209,7 @@ self_test() {
         st "importer: macros, verdict, credit" "cd $t && python3 -c 'import importer as m; r=m.parse_caption(\"Bean Soup — So good.\\n\\nFull Recipe (Makes 5 Servings)\\n* Broth — 1 cup\\n\\nMethod:\\n1. Pour it.\\n2. Heat it.\\n\\nMacros & Fibre (Per Serving — 1 of 5)\\n* Calories: ~178 cals\\n* Fibre: ~7g\\n\\nVerdict\\n9/10 — Thick.\\n\\nFull credit to @someone for the idea — go.\"); assert r[\"steps\"]==[\"Pour it.\",\"Heat it.\"] and r[\"nutrition\"]=={\"calories\":\"178\",\"fiber\":\"7\"} and r[\"name\"]==\"Bean Soup\" and r[\"description\"].endswith(\"@someone for the idea.\") and not r[\"leftover\"]'"
         st "importer: bullets without spaces" "cd $t && python3 -c 'import importer as m; r=m.parse_caption(\"330 calories. 50g protein. Quick.\\n\\nIngredients (1 bowl):• 1 tin tuna, drained• 2 celery stick, diced\\nDressing:• 1 tbsp brine• Salt\\n\\nMethod:\\n1. Dice.\\n2. Mix.\"); assert r[\"name\"]==\"\" and r[\"servings\"]==\"1 bowl\" and r[\"ingredients\"]==[\"1 tin tuna, drained\",\"2 celery stick, diced\",\"Dressing:\",\"1 tbsp brine\",\"Salt\"] and len(r[\"steps\"])==2, r'"
         st "importer: amount, unit, food, note" "cd $t && python3 -c 'import importer as m; K=m.KITCHEN; w=lambda t: [K.written(x) for x in K.rows(t)]; assert w(\"200g light cream cheese\")==[\"¾ cup light cream cheese (7 oz)\"] and w(\"2 Courgettes, diced\")==[\"2 zucchinis (diced)\"] and len(w(\"Salt, pepper & garlic powder — to taste\"))==3 and not K.clear(K.rows(\"egg yolk + sesame seeds\")[0]) and K.read(\"1½ tsp cumin (ground)\")[\"q\"]==1.5'"
+        st "importer: loose and measured amounts" "cd $t && python3 -c 'import importer as m; K=m.KITCHEN; w=lambda t: K.written(K.rows(t)[0]); assert w(\"Fresh spinach — A generous handful (approx. 30g / 1 cup)\")==\"1 cup spinach (fresh, a generous handful)\" and w(\"Salt — a small pinch\")==\"1 pinch salt (small)\" and w(\"60g chickpeas (approx. ¼ cup)\")==\"⅓ cup chickpeas (2 oz)\" and w(\"Syrup — a splash (approx. 30ml)\")==\"2 tbsp syrup (a splash)\"'"
         st "importer: metric to US in steps"  "cd $t && python3 -c 'import importer as m; T=m.KITCHEN.text; assert T(\"Bake at 180°C for 20 min\")==\"Bake at 350°F for 20 min\" and T(\"200°C / 400°F\")==\"400°F\" and T(\"Over 40g protein\")==\"Over 40g protein\"'"
         st "importer: names, keys, file check" "cd $t && python3 -c 'import importer as m; assert m.amount(\"1 1/2\")==1.5 and m.food_key(\"Onions\")==m.food_key(\"onion\") and m.unit_key(\"tbsp\")==\"tablespoon\" and m.bad_name(\"330 calories\") and not m.bad_name(\"Tuna salad\") and m.fingerprint(\"a  b\",\"\",[(0.333,\"x\")],[])==m.fingerprint(\"a b\",None,[(0.33,\"x\")],[])'"
         st "importer: several links"        "cd $t && python3 -c 'import importer as m; a,b=[\"https://www.instagram.com/reel/\"+x*6+\"/\" for x in \"AB\"]; f=lambda t:[i[\"source\"] for i in m.split_input(t)]; assert f(a+\"?x=1 \"+b+\"\\n\"+a)==[a,b] and f(a+\"\\n\"+\"word \"*40+b)==[a] and f(\"just text\")==[\"\"]'"
