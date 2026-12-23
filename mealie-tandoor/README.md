@@ -1,10 +1,10 @@
 # Mealie + Tandoor installer
 
 **Author:** netgeek1 & Claude (Anthropic)
-**Version:** 1.6.1
+**Version:** 1.7.0
 **License:** MIT (this script)
 
-One self-contained menu script that installs and manages two self-hosted recipe managers on any Docker host (Ubuntu or Debian, amd64 or arm64). Install either one or both. It includes a page that imports recipes from Instagram into them.
+One self-contained menu script that installs and manages two self-hosted recipe managers on any Docker host (Ubuntu or Debian, amd64 or arm64). Install either one or both. It includes a page that imports recipes from Instagram and exchanges them with Paprika Recipe Manager.
 
 | App | Good at | Needs | Upstream license |
 |---|---|---|---|
@@ -121,6 +121,24 @@ More about the importer:
 - **From an Android phone:** with HTTPS your browser trusts, install the page as an app and use Share > Importer in Instagram.
 - **Other sites:** a pasted caption or recipe text from anywhere works. Links only work for Instagram.
 - **Limits:** accounts that sign in only through single sign-on, or with two-factor sign-in in Tandoor, cannot be used here. You stay signed in for up to 14 days, until the app ends the session or the importer restarts.
+
+### Paprika Recipe Manager
+
+The importer page reads and writes `.paprikarecipes` files, the export format of Paprika 3. Mealie holds the main copy.
+
+**From Paprika:**
+1. In Paprika, export your recipes and choose **Paprika Recipe Format**, not HTML.
+2. On the importer page, use **Choose Paprika file**, then **Start**.
+3. Recipes you already have are skipped. They are recognised by their web address, or by name when one of the two has no address. Clear recipes are saved with photo, categories (as tags) and rating (Mealie only). The rest are shown at the end for you to check. **Amounts** decides between US units and the original ones.
+
+**To Paprika:**
+1. Choose **New and changed since the last export**, or **All recipes**, then **Make the file**.
+2. Import the downloaded file in Paprika.
+
+- The export takes recipes, photos, ratings and tags from Mealie. Tandoor is not exported.
+- What was exported is remembered in `data/importer` and is part of the backup.
+- When an exported recipe changes in Mealie, the next file has it again, and the page lists it. If Paprika then shows it twice, delete the older one.
+- Meal plans and grocery lists are not part of the format.
 
 ### Clean up recipes you already have
 
