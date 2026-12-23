@@ -27,6 +27,7 @@ Later:
 | Import Instagram recipes in the terminal | `sudo mealie-tandoor --import LINK [LINK...]` |
 | Redo recipes that came over wrong | `sudo mealie-tandoor --import --replace LINK [LINK...]` |
 | Split ingredients and clean up recipes you have | `sudo mealie-tandoor --clean-recipes` |
+| Exchange recipes with Paprika 3 | Importer page, section **Paprika Recipe Manager** |
 | Apply a cleaned-up recipe file | `sudo mealie-tandoor --clean-recipes`, then choose the file on the page it names |
 | Import a file with links | `sudo mealie-tandoor --import - < links.txt` |
 | Back up | `sudo mealie-tandoor --backup` |
