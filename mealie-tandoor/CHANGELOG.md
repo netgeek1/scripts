@@ -3,6 +3,20 @@
 All notable changes to mealie-tandoor-installer are documented here.
 Author: netgeek1 & Claude (Anthropic). Format follows Keep a Changelog; versions follow Semantic Versioning.
 
+## [1.8.0] - 2026-12-23
+
+### Added
+- Importer: links to any public recipe website, alone or in a list. It reads the page's recipe data, then uses the site rules of Mealie and Tandoor, then the page's text.
+- Importer: **Send to importer** button for the bookmarks bar, for sites that refuse the importer or need a sign-in. Reads only the selected text when there is any.
+- Sync between Mealie and Tandoor: on the importer page, in the menu (Y), with `--sync`, or every day with `SYNC_SCHEDULE`. Shows the list first, needs a recent backup, and never deletes by itself.
+
+### Changed
+- Importer: pasted text from websites, PDFs, books and emails is sorted better: wrapped lines are joined, and greetings and page buttons are left out.
+- The importer opens only public addresses, never ones inside your network.
+
+### Fixed
+- Importer: Tandoor showed the word "None" beside the servings when a recipe had no yield.
+
 ## [1.7.0] - 2026-12-23
 
 ### Added
