@@ -1,17 +1,17 @@
 # Mealie + Tandoor installer
 
 **Author:** netgeek1 & Claude (Anthropic)
-**Version:** 1.7.0
+**Version:** 1.8.0
 **License:** MIT (this script)
 
-One self-contained menu script that installs and manages two self-hosted recipe managers on any Docker host (Ubuntu or Debian, amd64 or arm64). Install either one or both. It includes a page that imports recipes from Instagram and exchanges them with Paprika Recipe Manager.
+One self-contained menu script that installs and manages two self-hosted recipe managers on any Docker host (Ubuntu or Debian, amd64 or arm64). Install either one or both. It includes a page that imports recipes from websites, Instagram and plain text, keeps Mealie and Tandoor in step, and exchanges recipes with Paprika Recipe Manager.
 
 | App | Good at | Needs | Upstream license |
 |---|---|---|---|
 | [Mealie](https://github.com/mealie-recipes/mealie) | Simple, quick to learn, households | About 300 MB RAM, SQLite or PostgreSQL | AGPL-3.0 |
 | [Tandoor](https://github.com/TandoorRecipes/recipes) | Many options: units, properties, automation, spaces | About 1 GB RAM, PostgreSQL (included) | AGPL-3.0 with Commons Clause |
 
-Both handle recipes, meal plans and shopping lists. You can run both to compare them: each has an importer for the other's exports.
+Both handle recipes, meal plans and shopping lists. You can run both and keep them in step with [Sync](#sync-mealie-and-tandoor).
 
 Neither app is bundled here. The script downloads the published images from their own projects.
 
@@ -85,18 +85,51 @@ Anything else the apps support through environment variables, such as single sig
 - [Mealie options](https://docs.mealie.io/documentation/getting-started/installation/backend-config/)
 - [Tandoor options](https://docs.tandoor.dev/system/configuration/)
 
-## Importing from Instagram
+## Importing recipes
 
-Instagram shows a recipe only as a caption, not as recipe data, so Mealie and Tandoor cannot split it into ingredients and steps by themselves. The **recipe importer** does that, without AI. It is a small page at `http://<host>:9927`:
+The **recipe importer** is a small page at `http://<host>:9927`. It reads recipes from websites, Instagram and plain text, without AI:
 
 1. Sign in with your Mealie or Tandoor account. If both accept the same login, both are connected; otherwise add the other one at the top of the page.
-2. Paste an Instagram link, a caption, or both, and choose **Read recipe**.
-3. Check the result. Correct anything beside the original caption, and add a photo if there is none.
+2. Paste a link, the text of a recipe, or both, and choose **Read recipe**.
+3. Check the result. Correct anything beside the original text, and add a photo if there is none.
 4. Choose Mealie, Tandoor or both, and save.
 
-**Several links at once:** paste up to 100, one per line or with spaces between, choose where to save, and press **Start**. They come up one at a time, and nothing is saved until you have checked it:
+Which way for which source:
 
-- Each recipe opens beside its original caption. Correct it if needed, then choose **Save recipe** or **Skip this one**, and the next one follows. **Stop** ends the list; **Continue** picks it up again.
+| Recipe | Do this |
+|---|---|
+| On a public website | Paste its link |
+| On a site that refuses the importer, needs a sign-in, or is on your own network | Open it in your browser and use the **Send to importer** button |
+| In an email, PDF, document or message | Copy the text and paste it |
+| On Instagram | Paste the link; if that fails, the caption |
+
+### Websites
+
+Most recipe sites carry recipe data for search engines, and the importer reads that. Where it is missing or incomplete, it uses the site rules built into Mealie and Tandoor (you must be signed in there), and after that the text between the page's own "Ingredients" and "Method" headings. It tells you when it read plain text, so compare those with the original.
+
+- The importer opens only public websites, never addresses inside your network.
+- When a page holds several recipes, the longest one is read and you are told. For another one, select its text and use the button.
+
+### The Send to importer button
+
+For computers (Chrome, Edge, Firefox, Safari). It sends the page as your browser shows it, so it also works where you are signed in or a site blocks servers.
+
+1. Open the importer, show the bookmarks bar (Ctrl+Shift+B in Chrome and Edge) and drag **Send to importer** onto it.
+2. On any recipe page, click that bookmark. The importer opens in a new tab with the recipe, ready to check.
+
+- If text on the page is selected, only that text is read.
+- Some sites do not let the button hand the page over. A small box then offers **Copy page**; paste it into the importer.
+- The button belongs to the address you dragged it from. After changing the importer's address, drag it again.
+
+### Text
+
+Paste a recipe from anywhere. It works best with a line saying Ingredients and one saying Method, Directions or Steps. Link and text together keep the link as the source.
+
+### Instagram and lists of links
+
+**Several links at once:** paste up to 100 links of any kind, one per line or with spaces between, choose where to save, and press **Start**. They come up one at a time, and nothing is saved until you have checked it:
+
+- Each recipe opens beside its original text. Correct it if needed, then choose **Save recipe** or **Skip this one**, and the next one follows. **Stop** ends the list; **Continue** picks it up again.
 - The importer leaves at least 3 seconds between two requests to Instagram.
 - Recipes you already have from the same link are skipped, or replaced if you choose **Replace** before starting. If only one app has it, it is saved to the other.
 - Links that fail are skipped and listed at the end, where you can try again or paste the caption.
@@ -119,8 +152,33 @@ More about the importer:
 - **Amounts:** "Chicken broth — 960ml / 4 cups" is saved as "960ml Chicken broth (4 cups)", because both apps only recognise an amount in front.
 - **Headings:** a line that ends with a colon, such as `Crust:`, becomes a section heading in both apps.
 - **From an Android phone:** with HTTPS your browser trusts, install the page as an app and use Share > Importer in Instagram.
-- **Other sites:** a pasted caption or recipe text from anywhere works. Links only work for Instagram.
 - **Limits:** accounts that sign in only through single sign-on, or with two-factor sign-in in Tandoor, cannot be used here. You stay signed in for up to 14 days, until the app ends the session or the importer restarts.
+
+### Sync Mealie and Tandoor
+
+On the importer page, choose **Compare** under **Sync Mealie and Tandoor**. You need to be signed in to both. It lists what differs, and changes nothing until you press **Sync**:
+
+| Found | Suggested | You can also choose |
+|---|---|---|
+| New in one app | Copy to the other | Leave |
+| Changed in one app since the last sync | Copy that version | The other direction, leave |
+| Changed in both | Mealie's version | Tandoor's version, leave |
+| Photo missing or changed | Copy it | Leave |
+| Deleted in one app | Leave as it is | Delete it in the other too, or copy it back |
+| Second copy of a recipe | Leave as it is | Copy it too |
+
+- Choose per group, or open **Show and choose one by one**.
+- Copied: name, description, ingredients, steps, notes, servings, prep and cook time, nutrition, tags, source and photo. Not copied: ratings, comments, meal plans, shopping lists and cookbooks.
+- Recipes are matched by the last sync, then by source link, then by name.
+- The page needs a backup from the last 24 hours before it changes anything.
+- 300 recipes in each app take about 40 seconds to compare.
+- What was synced is remembered in `data/importer` and is part of the backup.
+
+**In a terminal:** menu Y, or `sudo mealie-tandoor --sync`. It shows the list, asks, and makes a backup first when the last one is older than 20 hours (both apps are away for up to a minute). Deleted recipes and second copies are only handled on the page. `--sync --dry-run` only shows the list.
+
+**Every day:** `sudo mealie-tandoor --set SYNC_SCHEDULE 02:09`, then `--apply`. It signs in as `ADMIN_USER` with the password in the vault and never deletes a recipe. If you changed that password inside an app, set it again with `--password`. Results are in `/var/log/mealie-tandoor/`.
+
+**Paprika** takes part through its files, because Paprika 3 has no official way for other programs to reach its recipes: import its file, sync, then make a file for Paprika.
 
 ### Paprika Recipe Manager
 
@@ -166,7 +224,7 @@ New recipes from the importer are split in the same way. Lines that are not clea
 
 Recipes you edited in Mealie since the export are left alone, and you can include them at the end. Tandoor recipes are found by their Instagram link; edits to them are replaced. A duplicate is deleted only from an app that has the recipe to keep. Foods and units that nothing uses afterwards are removed.
 
-The importer stores no passwords and no recipes, and contacts only Instagram, Mealie and Tandoor. To turn it off: `--set IMPORTER_ENABLED no`, then `--apply`.
+The importer stores no passwords and no recipes, and contacts only Mealie, Tandoor, Instagram and the websites you give it. To turn it off: `--set IMPORTER_ENABLED no`, then `--apply`.
 
 **With AI instead:** Mealie has Create > Import with AI, after you add a provider in its group settings (not in `mealie.env`). Tandoor has Import > AI, after you add an AI provider in its settings.
 
@@ -203,7 +261,7 @@ Downloads stop below 4 GB. Menu K, or `--cleanup`, shows what uses the space and
 
 ## Commands
 
-`--install` `--apply` `--refresh` `--start` `--stop` `--restart` `--status` `--addresses` `--logs WHAT [N]` `--import [LINK...|-]` `--check-updates` `--update [APP [VER]]` `--db-upgrade IMAGE` `--show-config` `--set KEY VALUE` `--extra APP` `--password` `--smtp-password` `--backup` `--restore FILE` `--cert-refresh` `--disk` `--disk-notice` `--cleanup` `--prune-images` `--dashboard` `--rekey` `--uninstall [--purge]` `--self-test`
+`--install` `--apply` `--refresh` `--start` `--stop` `--restart` `--status` `--addresses` `--logs WHAT [N]` `--import [LINK...|-]` `--sync` `--clean-recipes` `--check-updates` `--update [APP [VER]]` `--db-upgrade IMAGE` `--show-config` `--set KEY VALUE` `--extra APP` `--password` `--smtp-password` `--backup` `--restore FILE` `--cert-refresh` `--disk` `--disk-notice` `--cleanup` `--prune-images` `--dashboard` `--rekey` `--uninstall [--purge]` `--self-test`
 
 Options: `--dry-run` `--yes` `--to APP` `--replace` `--portable` `--passphrase-file` `--confirm KEYWORD`. Full text: `--help`.
 
@@ -220,7 +278,7 @@ Options: `--dry-run` `--yes` `--to APP` `--replace` `--portable` `--passphrase-f
 | `/etc/mealie-tandoor/secrets.enc` | Encrypted vault |
 | `/var/backups/mealie-tandoor/` | Backups and pre-update copies |
 | `/var/log/mealie-tandoor/` | Script logs (newest 20) |
-| `/etc/cron.d/mealie-tandoor` | Daily backup, certificate pickup, hourly disk check |
+| `/etc/cron.d/mealie-tandoor` | Daily backup and sync, certificate pickup, hourly disk check |
 
 ## Roadmap
 
