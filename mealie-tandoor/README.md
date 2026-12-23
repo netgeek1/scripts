@@ -1,7 +1,7 @@
 # Mealie + Tandoor installer
 
 **Author:** netgeek1 & Claude (Anthropic)
-**Version:** 1.4.1
+**Version:** 1.4.3
 **License:** MIT (this script)
 
 One self-contained menu script that installs and manages two self-hosted recipe managers on any Docker host (Ubuntu or Debian, amd64 or arm64). Install either one or both. It includes a page that imports recipes from Instagram into them.
@@ -110,6 +110,8 @@ More about the importer:
 - **Recipes that came over wrong before:** import the same links again and choose **Replace** (in a terminal: `--replace`). It overwrites the name, description, ingredients, steps, servings, times and nutrition, and the photo if there is a new one, including changes you made to them. Your tags, rating and favourites stay. Nothing is overwritten until the new version is complete.
 - **Description:** it keeps a short piece of the opening text and the credits. Episode titles, ratings, verdicts and "follow me" lines are left out; the page lists them under "Not used".
 - **Messy captions:** what cannot be sorted is shown under "Not used", so you can move the lines yourself. Nothing is saved without ingredients and steps.
+- **Same post, other link:** `/p/CODE/`, `/reel/CODE/` and `/someone/p/CODE/` are the same post. The importer compares only the code, so it recognises a recipe you already have from any of them.
+- **"Tandoor allows no more imports for now":** Tandoor limits imports per person per hour. This installer sets that limit to 2000 (Tandoor's own default is 60, too few for a long list). Change it with `sudo mealie-tandoor --set TANDOOR_IMPORT_LIMIT 5000`, then `--apply`. The limit also covers web addresses that people import in Tandoor itself, so keep it lower if strangers have an account.
 - **No dish name:** some captions only open with facts, such as "330 calories. 50g protein.", and show the name in the video. The name is then left empty for you to fill in.
 - **Series names:** when a caption only names a series, such as "Hype or Hoax, Episode 296", the importer asks for the dish name.
 - **Amounts:** "Chicken broth — 960ml / 4 cups" is saved as "960ml Chicken broth (4 cups)", because both apps only recognise an amount in front.
