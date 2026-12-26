@@ -7,6 +7,22 @@ All notable changes, newest first. Two components are versioned separately:
 
 Versions follow `MAJOR.MINOR.PATCH`.
 
+## installer v1.33.0 / app v1.33.0 — 2026-12-26 — the watchlist's Move goes to any of your lists
+
+### App 1.33.0
+- **Watchlists → Move to...** (was "Move to Plex List...") now offers every list you can move to, not only this
+  person's Plex Lists: any **title set**, **another person's Plex List for later**, and **another person's
+  watchlist**, besides this person's Plex Lists (Watch later, their own lists, a new one, or a pasted link).
+- **Move or Copy** in the same dialog. Move: a backup of the watchlist first, a title comes off only once it's on
+  the other list (added or already there), and lists won't add it back. Copy: the watchlist keeps it.
+- One journal entry covers both halves; Undo puts titles back on the watchlist and takes them off the other list.
+- A title without a TMDb id can still go to a Plex List (by its Plex id), but not to a title set or another watchlist;
+  the log says so and it stays on the watchlist.
+- 12 new tests (265 in all); the dialog's four paths checked in a headless browser.
+
+### Installer 1.33.0
+- Carries app 1.33.0.
+
 ## installer v1.32.1 / app v1.32.1 — 2026-12-21 — the hover card's links can be clicked
 
 ### App 1.32.1
