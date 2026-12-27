@@ -7,6 +7,23 @@ All notable changes, newest first. Two components are versioned separately:
 
 Versions follow `MAJOR.MINOR.PATCH`.
 
+## installer v1.35.0 / app v1.35.0 — 2026-12-27 — watched on Plex online moves a title to "- Removed"
+
+### App 1.35.0
+- **Plex Lists count titles marked watched on Plex online**, not only titles watched on your server: a title that
+  isn't on your server moves to "- Removed" once you've marked it watched (plex-listsync's Mark watched, or Plex's own
+  app or website), and back when you mark it unwatched. Only your own (the owner's) watching counts, as before.
+- A show watched online counts as unwatched again once an episode airs after your last online view (TMDb's latest
+  aired episode), the same rule as shows on your server.
+- On your server, the server's watch state decides, as before.
+- Online watch state is read in batches of 20 titles per Plex List (a 400-title list: about 20 requests). If Plex
+  online can't be read, the run says so and only your server's watch state counts that run.
+- Plan shows these moves too.
+- 5 new tests (274 in all).
+
+### Installer 1.35.0
+- Carries app 1.35.0.
+
 ## installer v1.34.0 / app v1.34.0 — 2026-12-27 — choose what each "- Removed" list keeps
 
 ### App 1.34.0
