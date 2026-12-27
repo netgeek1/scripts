@@ -7,6 +7,27 @@ All notable changes, newest first. Two components are versioned separately:
 
 Versions follow `MAJOR.MINOR.PATCH`.
 
+## installer v1.39.0 / app v1.39.0 — 2026-12-27 — test cases from real reads
+
+### App 1.39.0
+- **Sessions → Debug → Download test case**: the page as the reader saw it (cleaned: no scripts, styles or picture
+  data, unused attributes removed), the reader's settings and what it found, as one file.
+- **Dashboard → Save Plex answers as a test case**: what Plex last sent for Plex List screens and online watch state
+  (online answers are now kept as Plex sent them, not just described).
+- Cases are redacted before saving: tokens, cookies, keys, every secret in Settings, e-mail addresses, the service's
+  profile name and the names in Profiles. The last 30 are kept in `cases/`.
+- **Regression tests from them**: `app/tests/cases` holds the cases sent in; every test run replays each one through
+  the current code (streaming pages through the same page reader in a headless browser; Plex answers through the
+  same parsers) and fails if the result changes. The first case is Plex's real answer for Andor.
+- The page reader's clean-up step is now its own function (`browser.finish`), and the Plex List page parser
+  (`listout.ids_of_page`), so tests can call them; reads work as before.
+- Roadmap: Phase E done; "Mark watched on every Plex server you can reach" added at the end, only if Plex's own
+  sync isn't enough.
+- 5 new tests (308 in all), including a live page saved as a case and replayed to the same titles.
+
+### Installer 1.39.0
+- Carries app 1.39.0.
+
 ## installer v1.38.0 / app v1.38.0 — 2026-12-27 — Search
 
 ### App 1.38.0
