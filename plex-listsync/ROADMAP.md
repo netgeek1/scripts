@@ -46,7 +46,7 @@ Authors: netgeek1 & Claude (Anthropic)
 9. ~~**Faster Test.**~~ Done in 1.13.0 (Test options). Skip Kometa when the collection in Plex already holds exactly the list's titles in the list's
    order and nothing else would change (no missing titles going to Radarr/Sonarr), with a **Run Kometa anyway**
    option; and **Test with the saved titles** (no streaming read), as Sync Plex Lists does.
-10. **Search.** One search box (a page of its own, and on top of every page) for any title: by name, year,
+10. ~~**Search.**~~ Done in 1.38.0 (Search tab, and the box at the top of every page). One search box (a page of its own, and on top of every page) for any title: by name, year,
    or a TMDb, IMDb, TVDB or Plex link or id. It looks in TMDb, Plex's catalogue and your server, and shows where each
    result already is (your server, every person's watchlist, title sets, Plex Lists, Plex Lists for later, your
    services, "To remove on the service"). Every result has all the actions a single title has anywhere else: add to
