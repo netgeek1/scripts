@@ -22,4 +22,8 @@
 
 7. **Optional**: switch on *watched* or *replaced* under Libraries, and the schedule under Options so they are applied.
 
+**Only want watched titles moved?** On **Dates**, use **Watched titles only**: choose movies, TV or both, preview, apply.
+
+**Updating?** Run the new script, then choose **3) Apply**. Settings, history and undo are kept.
+
 Red **Low disk space** banner? Run `sudo plex-date-fixer --cleanup`.
