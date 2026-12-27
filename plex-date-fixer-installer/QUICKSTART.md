@@ -7,7 +7,8 @@
    ```
 
    Enter Plex's IP address. Then enter the code it shows at https://plex.tv/link, signed in as the server owner. Paste a
-   free TMDB key (themoviedb.org > Settings > API). Note the web password it prints.
+   free TMDB key (themoviedb.org > Settings > API). Note the web password it prints, and check that it says
+   **Connected to Plex**. If not, run `sudo plex-date-fixer --plex`.
 
 2. **Open** `http://<docker-host>:8097/` and log in as `admin`.
 
