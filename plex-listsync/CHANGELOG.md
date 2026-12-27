@@ -7,6 +7,25 @@ All notable changes, newest first. Two components are versioned separately:
 
 Versions follow `MAJOR.MINOR.PATCH`.
 
+## installer v1.38.0 / app v1.38.0 — 2026-12-27 — Search
+
+### App 1.38.0
+- **Search** tab, and a search box at the top of every page (Enter): any title by name (and year: `Dune 2021`,
+  `Heat (1995)`), or by a TMDb, IMDb, TVDB, Trakt or Plex link or id; several on separate lines.
+- **Where it is**, per result: your server (watched by you), watched on Plex online, each person's watchlist,
+  title sets, Plex Lists and their "- Removed", Plex Lists for later, your services, "to remove on the service".
+- **Actions** on ticked results, for a chosen person: Add to watchlist, Take off watchlist (backup first), Add to a
+  title set, Add to a Plex List, Mark watched / unwatched (you; with apply now), and **Request in Seerr** (new:
+  requests as the person's Seerr user, journaled, Undo deletes the requests). Links and the hover card as
+  everywhere.
+- Task list labels for Mark watched from Full lists and Search now say "Mark watched (you)" rather than
+  "Watchlist: mark watched".
+- 3 new tests (303 in all), which also caught title sets not being looked into; the page, top box and every action
+  checked in a headless browser.
+
+### Installer 1.38.0
+- Carries app 1.38.0.
+
 ## installer v1.37.0 / app v1.37.0 — 2026-12-27 — mirror mode for watchlists
 
 ### App 1.37.0
