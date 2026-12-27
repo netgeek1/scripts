@@ -14,7 +14,8 @@
 
 3. **Libraries**: switch on the libraries you rebuilt. Leave *Rebuild finished* empty while files are still going in. **Save**.
 
-4. **Dates > Preview changes**. Compare *Recently Added now* and *after*, and look through *Show changes*.
+4. **Dates > Preview changes**. Compare *Recently Added now* and *after*, and look through *Show changes*. Tick any
+   titles that should keep their date and press **Leave alone**; the **Left alone** tab lists them.
 
 5. **Apply**. To go back: **History > Undo**.
 
