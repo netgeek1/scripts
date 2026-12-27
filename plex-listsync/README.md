@@ -307,6 +307,7 @@ The top bar has the tabs, **Unsaved changes** (when you have edits), **Save**, a
 | **Run without Kometa** | Reads and resolves every list, writes Kometa's files, and does the Seerr and watchlist steps, but doesn't run Kometa. Use it to check lists without touching Plex collections |
 | **Plan (dry run)** | Reads every enabled list and compares it with Plex, Radarr/Sonarr and the run memory. Shows what a run would change in **Plan & changes**. Changes nothing, not even the saved list results |
 | **Diagnostics report** | One text report: versions, connection tests, every list with its last result and warnings, sessions, the last 10 runs, the change journal, Kometa's config and log tail, and the last run log. Keys, tokens, PINs, token URL parameters and Plex RSS IDs are removed; cookies are never included. **Copy** or **Download**. Read it before you share it: list names, titles, Plex user names and LAN addresses stay in |
+| **Save Plex answers as a test case** | Saves what Plex last sent for Plex List screens and online watch state as one test case file, and downloads it (see below) |
 | **Sync** card | Idle, or the step that's running |
 | **Next scheduled run** | When the schedule fires next, or "schedule off" |
 | **Kometa** card | The state of the Kometa runner: not running, running, last run OK, or the last exit code |
@@ -431,7 +432,7 @@ to. Each field:
 | **Last read** | OK with time, or the last error ("sign in again", "no titles found", ...) |
 | **Save session** | Copies the service's cookies out of the browser into the app's encrypted store. Press after signing in. The site's local storage is saved (encrypted) too, because Disney+, Shudder and others keep the sign-in there: missing keys are put back before each read, and if the page shows the site signed out (or empty), the whole saved session is put back and the page read once more. After a read that finds titles, the session is saved again by itself when it is more than 12 hours old |
 | **Test** | Reads the service's first list kind and shows the number of titles and a sample |
-| **Debug** (with a kind picker) | Reads one list kind and shows the page address, the headings seen, which selector worked, the counts per selector, the labels in the section, a sample of the page code, the cleaned and raw titles, and a screenshot. **Copy** copies the text |
+| **Debug** (with a kind picker) | Reads one list kind and shows the page address, the headings seen, which selector worked, the counts per selector, the labels in the section, a sample of the page code, the cleaned and raw titles, and a screenshot. **Copy** copies the text. **Download test case** saves the page as it was read, with what was read from it, as one file to send with a report (see below) |
 | **cookies.txt** | Upload cookies exported from your own browser (Netscape format) instead of signing in in the built-in browser |
 | **Forget** | Deletes the saved session. The browser stays signed in until you sign out there |
 | **Region** | Two-letter country code (`US`) for catalogs, Top 10s and service IDs |
@@ -753,6 +754,22 @@ for later it's on, which of your services stream it, and "to remove on the servi
 Each is in the change journal and can be undone. Click a title for its TMDb page; hover it for the card with
 IMDb and Trakt links. Fix match isn't offered here: search results are TMDb's own titles, so there's no match to fix.
 
+### 5.12 Test cases (sending a page or Plex answer that reads wrong)
+
+When a list reads wrong (missing titles, wrong titles) or Plex answers something unexpected, a **test case** lets me
+fix it so it stays fixed:
+- a streaming page: **Sessions → Debug** that list kind, then **Download test case**;
+- Plex: **Dashboard → Save Plex answers as a test case** (after a run or Sync Plex Lists).
+
+A case is the page as plex-listsync read it, cleaned (no scripts, styles or picture data; attributes the reader
+doesn't use removed), plus the reader's settings and what it found; or what Plex sent, as it sent it. Before it's
+saved, tokens, cookies, keys, every secret in Settings, e-mail addresses, the service's profile name and the names
+of the people in Profiles are taken out. The titles on the page stay in, so look it over before you send it. The
+last 30 cases are kept in `<DATA_DIR>/app/cases`.
+
+Each case I'm sent goes into the tests (`app/tests/cases`); every test run replays all of them through the current
+code, so a later change that reads that page or answer differently fails before it reaches you.
+
 ## 6. List sources reference
 
 "Read by" says who fetches the list. Watchlist adds and Seerr requests by plex-listsync only work for sources it
@@ -1016,6 +1033,7 @@ When a disk the app uses (data folder, install folder, Docker's folder) has **10
 | `/etc/cron.d/plex-listsync-backup`, `/var/log/plex-listsync-backup.log` | Daily backup (`BACKUP_SCHEDULE`) and its log |
 | `<DATA_DIR>/app/backup-status.json` | Result of the last daily backup, shown under Alerts |
 | `<DATA_DIR>/app/notify-log.json` | When each alert was last sent (repeats are held for a day) |
+| `<DATA_DIR>/app/cases/` | Test cases saved by Sessions → Debug and Save Plex answers (the last 30) |
 
 **Backups:** `sudo plex-listsync --backup --portable` writes a passphrase-encrypted `.plsbak` that restores on any
 host with `--restore FILE`. It includes the app key and the saved sessions. Without the app key, the stored API
