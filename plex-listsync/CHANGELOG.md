@@ -7,6 +7,24 @@ All notable changes, newest first. Two components are versioned separately:
 
 Versions follow `MAJOR.MINOR.PATCH`.
 
+## installer v1.36.0 / app v1.36.0 — 2026-12-27 — Mark watched / unwatched in Full lists
+
+### App 1.36.0
+- **Full lists → Mark watched / Mark unwatched** for the ticked titles, for you (the owner): on Plex online and, for
+  titles in your libraries, on your server. Titles not matched to Plex yet are found in Plex's catalogue first.
+  Titles already in that state are left alone.
+- **apply now** (ticked by default): the titles come off your watchlist straight away (when Take them off this
+  watchlist is on for you) and move to or from "- Removed" on the Plex Lists they're on (Sync Plex Lists is queued
+  for just those lists). Without it, both follow on the next run.
+- One journal entry; Undo reverses the marks (Mark unwatched is undone by marking them watched again).
+- **Watched column and filter** in Full lists: yours, from your server or Plex online; "?" for titles not matched
+  to Plex yet. Read in batches and kept for 5 minutes; read again after you mark something.
+- The library read keeps each movie's TMDb id (used by the Watched column).
+- 6 new tests (280 in all); the column, filter and buttons checked in a headless browser.
+
+### Installer 1.36.0
+- Carries app 1.36.0.
+
 ## installer v1.35.0 / app v1.35.0 — 2026-12-27 — watched on Plex online moves a title to "- Removed"
 
 ### App 1.35.0
