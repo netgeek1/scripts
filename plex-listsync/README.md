@@ -726,6 +726,33 @@ there; use it only if Plex stops accepting the token for Lists. **Check Plex Lis
 
 ---
 
+### 5.11 Search
+
+Search any title from the **Search** tab, or type in the box at the top of every page and press Enter.
+
+**What you can type:** a title (add the year to narrow it: `Dune 2021`, `Heat (1995)`), or a link or id from TMDb,
+IMDb, TVDB, Trakt or Plex (`https://www.imdb.com/title/tt0111161/`, a watch.plex.tv link, `plex://show/...`).
+Several titles or ids on separate lines are looked up together. Up to 60 results.
+
+**Where it is** shows, for each result: on your server (and watched by you), watched by you on Plex online, each
+person's watchlist it's on, the title sets it's in, the Plex Lists it's on (or their "- Removed"), the Plex Lists
+for later it's on, which of your services stream it, and "to remove on the service". Watchlists are read from Plex
+(kept 2 minutes; read again after an action); the rest comes from plex-listsync's own records.
+
+**Actions** on the ticked results (Person picks whose watchlist, Plex List or Seerr user):
+
+| Button | Does |
+|---|---|
+| **Add to watchlist** | Puts them on that person's watchlist ("added in plex-listsync" under Added by) |
+| **Take off watchlist** | Takes the ones on that person's watchlist off it (backup first; more than 25 asks you to type REMOVE) |
+| **Add to a title set...** | Copies them into a title set (or a new one) |
+| **Add to a Plex List...** | Adds them to one of that person's Plex Lists |
+| **Mark watched / Mark unwatched** | For you, as in Full lists, with **apply now** |
+| **Request in Seerr** | Requests them in Overseerr / Jellyseerr as that person's Seerr user |
+
+Each is in the change journal and can be undone. Click a title for its TMDb page; hover it for the card with
+IMDb and Trakt links. Fix match isn't offered here: search results are TMDb's own titles, so there's no match to fix.
+
 ## 6. List sources reference
 
 "Read by" says who fetches the list. Watchlist adds and Seerr requests by plex-listsync only work for sources it
