@@ -7,6 +7,23 @@ All notable changes, newest first. Two components are versioned separately:
 
 Versions follow `MAJOR.MINOR.PATCH`.
 
+## installer v1.36.1 / app v1.36.1 — 2026-12-27 — titles marked watched on Plex online are seen as watched
+
+### App 1.36.1
+- **Fixed:** titles marked watched on Plex online were never seen as watched, so they didn't move to "- Removed"
+  (1.35.0) and Full lists' Watched column stayed blank (1.36.0). The marks themselves were made; reading them back
+  asked the wrong Plex service (Discover's title details, which carry no watch state), and every title came back
+  unwatched without an error. Online watch state is now read where Plex keeps it,
+  `metadata.provider.plex.tv/.../userState` (what plexapi reads). A show marked watched online (state "complete")
+  counts as watched.
+- Several titles are asked per request; if Plex doesn't answer for some, they're asked one at a time.
+- Mark watched / unwatched now reads each title back after marking it and says in the live log whether Plex online
+  confirms it.
+- The tests now stand in for that service as Plex answers (1 new test, 281 in all).
+
+### Installer 1.36.1
+- Carries app 1.36.1.
+
 ## installer v1.36.0 / app v1.36.0 — 2026-12-27 — Mark watched / unwatched in Full lists
 
 ### App 1.36.0
