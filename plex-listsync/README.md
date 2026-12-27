@@ -380,6 +380,7 @@ Both only ever contain titles you already own. The **Missing titles** option dec
 | **Plex List layout** | **one list per source** (default): the source's Movies and TV lists become one Plex List, movies and shows together in the service's order (for Netflix My List, the order of your My List row). Give both halves the same settings; the first one's name and visibility are used. **this list on its own**: one Plex List per plex-listsync list ("… - Movies", "… - TV") |
 | **Visibility** | Who can see the Plex List and its Removed companion: **Private** (default), Friends only, Friends of friends, Anyone signed in to Plex, Anyone. Changing it changes both lists on the next run |
 | **Plex List name** | Empty: the source's name (for example "Netflix My List"). The companion is always "&lt;name&gt; - Removed". Renaming renames both on the next run |
+| **"- Removed" keeps** | **every title that left** (default), **titles that left in the last N days**, or **nothing** (no Removed list). For lists that change daily (Top 10, trending). Past the limit, a title comes off the Removed list but is remembered: it comes back if it returns to the source, and a watched one isn't added again. Changing it takes older titles off on the next run (journal, Undo). A Plex List made from several lists uses the first list's setting |
 | **Missing titles** | **ignore** (default for catalog lists); **send to Radarr / Sonarr** (Kometa adds them with your Radarr/Sonarr settings); **request in Overseerr / Jellyseerr** |
 | **Seerr requests as** | The profile whose Seerr user ID makes the requests |
 
@@ -583,7 +584,10 @@ the same calls watch.plex.tv makes.
 2. New titles of the source are added, in the source's order.
 3. A title that **left the source** (taken off Netflix My List, or gone from Netflix), or that you **watched in
    Plex** (a movie watched; a show with every episode on your server watched), moves to the companion list
-   **"&lt;name&gt; - Removed"**. That list is made the first time it's needed.
+   **"&lt;name&gt; - Removed"**. That list is made the first time it's needed. **"- Removed" keeps** (per list)
+   decides how long titles stay there: every title (the default), the last N days, or nothing (no Removed list; the
+   title just comes off). One that's past that comes off the Removed list but is remembered, so step 4 still brings
+   it back and a watched one isn't added again. For a Top 10 or trending list, keep a few days or nothing.
 4. A title in Removed that is **back on the source** and not watched moves back. A **show that gets a new episode**
    (it airs anywhere, by TMDb, not only once it's on your server) counts as not watched again, so a watched show
    that's still on the source moves back when its next season starts.
