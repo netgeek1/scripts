@@ -583,7 +583,11 @@ the same calls watch.plex.tv makes.
    A 400-title list takes a few minutes on the first run; matches are remembered after that.
 2. New titles of the source are added, in the source's order.
 3. A title that **left the source** (taken off Netflix My List, or gone from Netflix), or that you **watched in
-   Plex** (a movie watched; a show with every episode on your server watched), moves to the companion list
+   Plex** (a movie watched; a show with every episode on your server watched), moves to the companion list. A title
+   that isn't on your server counts once it's **marked watched on Plex online**, by plex-listsync's Mark watched or
+   in Plex's own app or website (a show: until an episode airs after you last watched it). Only your own (the
+   owner's) watching counts; the online state is read in batches of 20 titles, and if Plex online can't be read, the
+   run says so and only your server's watch state counts that time. Plex Lists move it to
    **"&lt;name&gt; - Removed"**. That list is made the first time it's needed. **"- Removed" keeps** (per list)
    decides how long titles stay there: every title (the default), the last N days, or nothing (no Removed list; the
    title just comes off). One that's past that comes off the Removed list but is remembered, so step 4 still brings
