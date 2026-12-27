@@ -1,5 +1,12 @@
 # Changelog
 
+## installer v1.1.1 / app v1.1.0 - 2026-12-27
+
+- **Fixed: signing in with a plex.tv/link code always failed** with "That doesn't look like a token or key". The code was
+  accepted, but the installer lost the token, so the web page stayed disconnected. Affected 1.0.0 and 1.1.0.
+- After an install, `--plex` or `--tmdb`, the installer now says whether Plex and TMDB really connect, and why not.
+- `--plex` and `--tmdb` also update an older install, so one command is enough.
+
 ## installer v1.1.0 / app v1.1.0 - 2026-12-26
 
 - **Watched titles only**: a separate action that moves watched movies, TV shows or both to their release date and changes
