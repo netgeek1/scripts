@@ -7,6 +7,21 @@ All notable changes, newest first. Two components are versioned separately:
 
 Versions follow `MAJOR.MINOR.PATCH`.
 
+## installer v1.36.3 / app v1.36.3 — 2026-12-27 — a show marked watched online counts as watched
+
+### App 1.36.3
+- **Fixed:** a show marked watched on Plex online (not on your server) still read as unwatched. Plex online keeps
+  it as the number of episodes watched alone, with no view count and no total (for Andor, marked watched:
+  `<UserState type="show" viewedLeafCount="30">`, from the 1.36.2 log). A show now counts as watched online once
+  that number reaches the episodes aired so far by TMDb, Specials left out; a new episode makes it unwatched again.
+- TMDb's cached show details now include the number of aired episodes (read once more for shows cached before).
+- Mark watched's "already watched" check and its read-back use the same rule, so the log says "Plex online
+  confirms it" for shows too.
+- 5 new tests built from that answer (290 in all).
+
+### Installer 1.36.3
+- Carries app 1.36.3.
+
 ## installer v1.36.2 / app v1.36.2 — 2026-12-27 — online watch state: both Plex services, and what Plex answered
 
 ### App 1.36.2
