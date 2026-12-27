@@ -7,6 +7,26 @@ All notable changes, newest first. Two components are versioned separately:
 
 Versions follow `MAJOR.MINOR.PATCH`.
 
+## installer v1.37.0 / app v1.37.0 — 2026-12-27 — mirror mode for watchlists
+
+### App 1.37.0
+- **mirror** (Lists → Edit → Outputs, with watchlist adds): a title this list put on a person's watchlist comes off
+  once it's no longer on the list (it left Netflix My List, fell out of a Top 10). Never titles added by hand or by
+  another list, and not while another list that adds to the same watchlist still has the title (that list's titles
+  from this run, or its last read). A title that comes off is added again if it returns. Off by default.
+- Safety: a backup of the watchlist first; Plan shows what would come off; one journal entry per list and person,
+  and Undo puts titles back; nothing comes off when the list's read is empty or looks short (more than 20 titles
+  and more than half of this list's watchlist titles gone at once; the run says so); at most **Watchlist mirror**
+  titles per run (Kometa & schedule, default 25).
+- Lists in curated watchlist mode already do this for their own titles; the option is dimmed there.
+- Watchlist adds now record the list's id as well as its name, so renaming a list keeps its titles; older adds
+  are matched by the list's name.
+- Edit selected can turn mirror on or off for many lists at once.
+- 10 new tests (299 in all); the editor setting and limit checked in a headless browser.
+
+### Installer 1.37.0
+- Carries app 1.37.0.
+
 ## installer v1.36.3 / app v1.36.3 — 2026-12-27 — a show marked watched online counts as watched
 
 ### App 1.36.3
