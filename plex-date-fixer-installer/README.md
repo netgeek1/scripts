@@ -134,6 +134,7 @@ history and saved TMDB answers. Each build removes this app's older images.
 |---|---|
 | Could not reach Plex | Check the address. Try `http://` if secure connections are disabled in Plex |
 | Could not reach TMDB | Nothing was changed. Try later, and check the host can reach `api.themoviedb.org` |
+| That doesn't look like a token or key, after entering a plex.tv/link code | A bug in 1.0.0 and 1.1.0. Run the 1.1.1 script with `--plex` |
 | Plex refused the token | `sudo plex-date-fixer --plex`, signing in as the server owner |
 | Plex accepted a test change but still reports the old date | Nothing else was changed. Check the token is the owner's; otherwise this Plex version ignores the edit |
 | Recently Added looks the same after applying | Reload the Plex app: it keeps the row for a while |
