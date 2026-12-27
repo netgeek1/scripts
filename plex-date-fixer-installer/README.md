@@ -71,6 +71,16 @@ date and changes nothing else.
 This is a one-off action. To have titles move by themselves as you watch them, switch on *Use the release date once
 watched* under Libraries, and the schedule.
 
+### Leaving titles alone
+
+Under **Show changes**, tick the titles that should keep the date they have, then press **Leave ... alone**. Ticks are kept
+from page to page; the box in the header ticks the page, and *Select all* takes everything that matches the search. The
+preview updates by itself, so you can go straight on to Apply.
+
+The **Left alone** tab lists every title you've marked. Tick titles there and press **Include ... again** to undo it. Marking a
+show covers all its seasons and episodes. Titles stay marked for every later run, scheduled ones too. A title that
+already moved keeps its new date: use Undo to put that back.
+
 ### How a movie's date is chosen
 
 1. The earliest digital or disc release in your country (Options, default US).
