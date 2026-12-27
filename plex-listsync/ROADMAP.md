@@ -225,10 +225,18 @@ server, and have their own visibility. A new output, next to collections, playli
 - ~~Alerts (Apprise), daily sign-in check, daily summary, daily backups with their result in the app~~ (1.29.0).
 - ~~Alerts by syslog (UDP/TCP/TLS) and SMTP (with or without a login)~~ (1.30.0).
 - ~~Schedule; docker-dashboard entry~~ (done earlier).
-- Still to do: regression tests built from Debug reports.
+- ~~Regression tests built from Debug reports~~ (1.39.0: Download test case / Save Plex answers; tests/cases replayed on
+  every test run).
 
 ### Phase F: more streaming readers
 - Session readers for more services (Hulu, Peacock, Prime Video, Disney+, Apple TV+, ...); Younify checks.
 
 ### Phase G: publish
 - Publish to netgeek1/scripts, only with your OK.
+
+### Later, only if needed
+- **Mark watched on every Plex server you can reach.** Plex's own Sync My Watch State and Ratings (Settings →
+  Account) already keeps watch state the same on every server you have access to (Plex Media Server 1.27.2 or
+  later, libraries on the Plex Movie / Plex TV Series agents; it syncs at server start and every 30 minutes). If a
+  server doesn't pick it up (an old agent, a server that isn't yours), plex-listsync could mark titles watched there
+  itself: each server your account can reach, found by Plex id, as you.
