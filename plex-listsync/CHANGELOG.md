@@ -7,6 +7,25 @@ All notable changes, newest first. Two components are versioned separately:
 
 Versions follow `MAJOR.MINOR.PATCH`.
 
+## installer v1.36.2 / app v1.36.2 — 2026-12-27 — online watch state: both Plex services, and what Plex answered
+
+### App 1.36.2
+- Titles marked watched online still didn't move (shows, from Full lists). The read found no watch state and,
+  as in 1.36.1, treated that as "not watched" without saying so. Now:
+  - both Plex services that can hold it are asked: metadata.provider.plex.tv (userState) and, for the titles it
+    has no state for, discover.provider.plex.tv (the details with includeUserState, as the watchlist read gets it);
+  - a show counts as watched from a view count, the state "complete", or every episode watched
+    (viewedLeafCount = leafCount);
+  - **what Plex answered is shown**: Mark watched says, per title, "Plex online confirms it", or what each service
+    sent back; Sync Plex Lists logs how many titles not on your server were read and how many are watched; the
+    answers are kept in `online-state-sample.json` and included in the Debug report;
+  - when no service gives a state and one of them fails, the run says Plex online couldn't be read (it used to
+    count everything as unwatched).
+- 4 new tests (285 in all).
+
+### Installer 1.36.2
+- Carries app 1.36.2.
+
 ## installer v1.36.1 / app v1.36.1 — 2026-12-27 — titles marked watched on Plex online are seen as watched
 
 ### App 1.36.1
