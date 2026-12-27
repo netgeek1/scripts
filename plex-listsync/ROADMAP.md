@@ -46,7 +46,14 @@ Authors: netgeek1 & Claude (Anthropic)
 9. ~~**Faster Test.**~~ Done in 1.13.0 (Test options). Skip Kometa when the collection in Plex already holds exactly the list's titles in the list's
    order and nothing else would change (no missing titles going to Radarr/Sonarr), with a **Run Kometa anyway**
    option; and **Test with the saved titles** (no streaming read), as Sync Plex Lists does.
-10. **Last before publishing: scrub everything.** A final privacy pass over the code, docs, test data and the built
+10. **Search.** One search box (a page of its own, and on top of every page) for any title: by name, year,
+   or a TMDb, IMDb, TVDB or Plex link or id. It looks in TMDb, Plex's catalogue and your server, and shows where each
+   result already is (your server, every person's watchlist, title sets, Plex Lists, Plex Lists for later, your
+   services, "To remove on the service"). Every result has all the actions a single title has anywhere else: add to
+   or take off a watchlist (any person), Move / Copy between your own lists, add to a title set or Plex List, Mark
+   watched, request in Seerr, Fix match, the TMDb / IMDb / Trakt links and the hover card. Several results can be
+   ticked and acted on together.
+11. **Last before publishing: scrub everything.** A final privacy pass over the code, docs, test data and the built
    script (host names, user names, profile names, list ids, addresses, titles from your lists), as the last item.
 
 ### Open problems from the first real runs (checked against the 2026-12-12 full run)
@@ -195,7 +202,9 @@ server, and have their own visibility. A new output, next to collections, playli
      watched.
    - **Note why and when:** Plex Lists hold no per-title notes, so plex-listsync keeps a log per title ("left
      Netflix My List on 2026-12-09", "watched in Plex on 2026-12-10"). It shows on a Lists page and in Plan.
-   - Titles otherwise stay in the Removed list.
+   - Titles otherwise stay in the Removed list, unless the list keeps fewer: since 1.34.0 each list chooses what
+     "- Removed" keeps (every title, the last N days, or none). A title past that comes off the Removed list but is
+     still remembered, so it comes back if it returns and a watched one isn't added again.
 6. **Safety:** Plan shows every add, move and move-back first. Changes go in the change journal and can be undone.
    Only lists plex-listsync created are touched, never lists you made by hand.
 
