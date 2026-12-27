@@ -113,7 +113,7 @@ watchlist holds only what you want next.
    permission). Then each title plex-listsync adds becomes a request and a download. Plan and the list editor should
    read that permission from Seerr for each watchlist person and warn. A run should also refuse more than N adds to
    an auto-requesting watchlist unless you confirm.
-2. **Mirror mode.** Optional per list: remove a title from a watchlist when it drops off the source, but only titles
+2. ~~**Mirror mode.**~~ Done in 1.37.0 (Lists → Edit → Outputs → mirror). Optional per list: remove a title from a watchlist when it drops off the source, but only titles
    plex-listsync itself added (it keeps a record of them), never ones a person added by hand. Today nothing is ever
    removed, so watchlists fill up with stale titles.
 3. ~~**Cap fix.**~~ Done in 1.2.3: one total per run; 0 = no limit.
