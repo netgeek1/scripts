@@ -7,6 +7,27 @@ All notable changes, newest first. Two components are versioned separately:
 
 Versions follow `MAJOR.MINOR.PATCH`.
 
+## installer v1.34.0 / app v1.34.0 — 2026-12-27 — choose what each "- Removed" list keeps
+
+### App 1.34.0
+- **"- Removed" keeps** (Lists → Edit → Outputs → Plex List): per list, **every title that left** (as before, the
+  default), **titles that left in the last N days**, or **nothing** (no Removed list: a title that leaves the source
+  or is watched just comes off the Plex List). Meant for lists that change daily, like a Top 10 or trending, whose
+  Removed list would otherwise grow every day.
+- A title past the limit comes off the Removed list but is still remembered: it moves back to the main list if it
+  returns to the source (unwatched), and a watched one isn't added again.
+- Switching an existing list to "nothing" or a number of days takes the older titles off its Removed list on the
+  next run. It's in the journal, and Undo puts them back.
+- The Plex Lists page shows the setting and how many older titles are remembered but off the list.
+- A Plex List made from several lists (one per source) uses the first list's setting. Edit selected can set it for
+  many lists at once.
+- Roadmap: **Search** added (any title by name or id, where it already is, and every single-title action on the
+  results).
+- 4 new tests (269 in all); the editor setting checked in a headless browser.
+
+### Installer 1.34.0
+- Carries app 1.34.0.
+
 ## installer v1.33.0 / app v1.33.0 — 2026-12-26 — the watchlist's Move goes to any of your lists
 
 ### App 1.33.0
