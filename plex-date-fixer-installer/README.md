@@ -55,6 +55,22 @@ You can preview and apply as often as you like while the rebuild is still going.
 - "Seen before" works from the first preview or scheduled run on. The tool can't know about titles from before that.
 - Titles that Plex couldn't match are recognized by file path, so a renamed file counts as new.
 
+### Watched titles only
+
+A separate action on the **Dates** tab, for clearing out what you've already seen. It moves watched titles to their release
+date and changes nothing else.
+
+- Choose movies, TV shows or both. It covers every Plex library of that kind, including ones that aren't switched on under
+  Libraries, and ignores the rebuild dates.
+- For TV, each watched episode moves on its own. Tick *Only shows watched to the end* to move a show only when every
+  episode in Plex is watched (specials don't have to be). A season or show follows once all its episodes are on their release date.
+- Preview, Apply, Undo and *Leave alone* work as usual.
+- Titles moved this way stay on their release date, even if you mark them unwatched later or the library rules would
+  give them another date. Undo that run to put them back.
+
+This is a one-off action. To have titles move by themselves as you watch them, switch on *Use the release date once
+watched* under Libraries, and the schedule.
+
 ### How a movie's date is chosen
 
 1. The earliest digital or disc release in your country (Options, default US).
@@ -89,6 +105,7 @@ After install the tool is `plex-date-fixer`. With no option it opens the menu.
 | `--start`, `--stop`, `--restart`, `--status`, `--logs [N]` | Run it |
 | `--plex`, `--tmdb` | Change the Plex sign-in or the TMDB key |
 | `--preview`, `--fix` | Preview; preview and apply. `--fix --yes` doesn't ask |
+| `--preview --watched WHAT`, `--fix --watched WHAT` | Watched titles only: `all`, `movies` or `tv`. Add `--complete-shows` for shows watched to the end |
 | `--show-config`, `--set KEY VALUE` | Settings, then `--apply` |
 | `--password` | Change the web password, then `--restart` |
 | `--backup [--portable]`, `--restore FILE` | Portable backups are passphrase-encrypted and restore on any host |
