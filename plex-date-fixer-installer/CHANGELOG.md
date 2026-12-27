@@ -1,5 +1,12 @@
 # Changelog
 
+## installer v1.2.0 / app v1.2.0 - 2026-12-27
+
+- **Leave alone works on many titles at once**: tick titles across pages, a whole page, or everything matching a search.
+- **The preview stays open** and updates in place. Before, one click discarded it and asked for a new one.
+- **New Left alone tab**: every title marked, in all libraries, with search and *Include again*.
+- Leaving an episode alone now also shows right away how its season and show are dated.
+
 ## installer v1.1.1 / app v1.1.0 - 2026-12-27
 
 - **Fixed: signing in with a plex.tv/link code always failed** with "That doesn't look like a token or key". The code was
