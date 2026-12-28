@@ -7,6 +7,20 @@ All notable changes, newest first. Two components are versioned separately:
 
 Versions follow `MAJOR.MINOR.PATCH`.
 
+## v1.41.5 — 2026-12-28 — Leaving soon: Netflix's own, and Letterboxd
+
+- **JustWatch leaving soon removed.** JustWatch no longer has a leaving-soon list. Gone: the JustWatch reader, its
+  Days field and the leaving check in Check public sources.
+- **Leaving soon (Netflix)** reads Netflix's own Leaving Soon category (82968030, A-Z) with your Netflix session. The
+  List menu offers it only for Netflix.
+- **Letterboxd list: Note contains and Years** filters (Kometa's `note`/`year`, through the list's `/detail/` view),
+  and a **Leaving soon** picker with ready-made lists: *What's Leaving Streaming Services?* (US, eight services; the
+  note names the service, e.g. `(Max)`) and *Films Leaving the Criterion Channel at the End of the Month*.
+- **Existing Leaving soon lists:** Netflix keeps working (now from your session). Movie lists for Prime, HBO Max,
+  Hulu, Paramount+, Peacock and Shudder switch to the many-services Letterboxd list with that service's note. TV lists
+  and other services are turned off (Letterboxd lists are films only); the log names each one.
+- 357 tests.
+
 ## v1.41.4 — 2026-12-28 — JustWatch new arrivals and leaving soon
 
 - **JustWatch's new/leaving query is tried in three shapes**. Your Check public sources had every service refused
