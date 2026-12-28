@@ -330,11 +330,13 @@ The top bar has the tabs, **Unsaved changes** (when you have edits), **Save**, a
 | **Order** (⋮⋮ ▲ ▼) | Drag a list by its ⋮⋮ handle, or use the arrows. Runs go through the lists in this order. The same handles order Sessions, profiles and Plex Lists (the Plex Lists tab's order is also the order a run syncs them in). Press **Save** afterwards |
 | **Turn on / Turn off** | Switches the ticked lists on or off. Press **Save** afterwards |
 | **Edit selected** | The list editor for all ticked lists at once (two or more). Everything but name, type and source can be changed. A field where the lists differ shows *(mixed)* (empty box, half-ticked box, "(mixed)" choice). **Only what you change is applied**, to every ticked list; everything else stays as each list has it. For "shared with" and "watchlists" boxes, ticking or unticking one person adds or removes just that person on every list. Press **Save** afterwards |
+| **Test** / **Plan** on a Movies + TV row | Test or plan both halves |
 | **Test selected** | One queued Test per ticked list (Dashboard → Tasks), with the Test options below |
 | **Plan selected / Run selected** | Plan (dry run) or a run of just the ticked lists |
 | **On** checkbox | Enables or disables the list without deleting it. Press **Save** afterwards |
 | **Last result** | Item count and time of the last read, or "failed" (hover to see why) |
-| **Edit / Copy** | Edit the list, or duplicate it (for example to make the TV twin of a Movies list) |
+| **Edit / Copy** | Edit the list, or duplicate it (a Movies + TV list copies both halves) |
+| **Pair** | Shown on a Movies list (or TV list) when a list of the other type has the same source (an IMDb Top 250 movies list and an IMDb Top 250 TV list count). Makes the two one Movies + TV list: each keeps its own name and collection, and from then on they're edited together. Press **Save** afterwards |
 | **Test** | Runs this one saved list now, even if it's switched off: reads it, then Kometa builds **only its collection** (and its Radarr/Sonarr adds). Its Seerr and watchlist outputs run too; its playlist doesn't (use Run now). It changes Plex, and the changes are recorded for Undo. Needs a collection or Radarr/Sonarr output, and a name without `\|`. Options: **Use the saved titles** (don't read the source again: seconds instead of minutes for streaming lists) and **Run Kometa even if the collection already matches**. Without the second, Kometa is **skipped** when the collection in Plex already holds exactly the list's titles in its order, nothing Kometa is told has changed since it last built it (name, summary, visibility, sort, order...), and no missing titles would go to Radarr/Sonarr; the run log says why. Tick it after changing the collection by hand in Plex |
 | **Plan** | Plan (dry run) for this one list |
 
@@ -343,7 +345,7 @@ The top bar has the tabs, **Unsaved changes** (when you have edits), **Save**, a
 | Field | Meaning |
 |---|---|
 | **Name** | Becomes the collection and playlist name in Plex (plus the optional prefix from Kometa settings). It must be unique per type |
-| **Type** | **Movies** or **TV shows**: which Plex library the collection goes into, and which titles are kept |
+| **Type** | **Movies** or **TV shows**: which Plex library the collection goes into, and which titles are kept. **Movies + TV shows**: one list for both. It's kept as two lists (a Movies half and a TV half, edited together: name, source, limit, outputs) and shows as one row. Collections are one per library, same name (a Plex collection can't hold both). Playlists: see **one playlist for movies and TV** below. Turning a Movies + TV list back into Movies or TV deletes the other half (asked first). A TMDb chart offers the charts both have; an IMDb chart offers Top and Popular (Top 250 movies / Top 250 TV, and so on) |
 | **Enabled** | Read this list on runs |
 | **Max items** | Cap on titles taken from the source. `0` = everything the source returns. Catalog sources always need a cap |
 | **Summary** | Optional description shown on the collection/playlist in Plex |
@@ -371,7 +373,8 @@ Both only ever contain titles you already own. The **Missing titles** option dec
 | **Plex collection (owned titles)** | Kometa builds a collection of the titles you already own, in list order, labelled `plex-listsync`. It's kept in sync: titles that drop off the list leave the collection |
 | **Show on Home** | Pins the collection as a row on your Plex Home |
 | **Show on friends' Home** | Also pins it on shared users' Home screens |
-| **Playlist** | Kometa also makes a playlist from the list |
+| **Playlist** | Kometa also makes a playlist from the list. A Movies list and a TV list with the same name get `<name> - Movies` and `<name> - TV` (before 1.42.0 one overwrote the other) |
+| **one playlist for movies and TV** | Movies + TV lists only. On: one playlist holds both, taking turns from the top (a movie, a show, ...). Kometa reads its titles by IMDb ID for movies and TVDb, then IMDb, for shows (a bare TMDb ID would match a movie and a show with the same number); Kometa sources whose Movies and TV builders differ get one playlist each, and the run says so. Off: one playlist per library |
 | **Playlist shared with** | **all server users**, or chosen profiles (their **Plex user** must be set). The owner always gets it |
 | **Add titles to these people's Plex watchlists** | Adds list titles to the chosen profiles' Plex watchlists: the server owner and Plex Home users only. Only for sources plex-listsync reads itself. Never removes anything |
 | **only titles not already in the library** | With watchlist adds: skip titles you already own (recommended). In curated mode, curated mode decides instead |
