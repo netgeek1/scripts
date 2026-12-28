@@ -7,6 +7,19 @@ All notable changes, newest first. Two components are versioned separately:
 
 Versions follow `MAJOR.MINOR.PATCH`.
 
+## v1.41.1 — 2026-12-28 — watch-state sync preview: per server, full list
+
+- **Preview shows counts per server**. The Watch-state sync panel shows a table of the last preview: per server, the
+  marks watched and unwatched, how many are movies and episodes, and how many come in the next sync. The live log
+  starts with the same counts.
+- **Full list**: **Download the full list (CSV)** has every mark a sync would make, sorted by server, then type,
+  then title. Each row has the mark, movie or episode, title, year, the server(s) it was watched on, whether it's in
+  the next sync, and its Plex/IMDb/TMDb/TVDB IDs, so you can spot-check matches.
+  - The live log lists the first 40 marks per server, then "... and N more on <server>". The on-screen log keeps 400
+    lines, so all 1,670 wouldn't fit.
+- A preview still changes nothing: no marks, no snapshot. Its summary is kept to show in the panel.
+- 1 new test (343 in all).
+
 ## v1.41.0 — 2026-12-28 — Watch-state sync
 
 - **Watch-state sync**: your watched marks the same on every Plex server your account can reach, your own and
