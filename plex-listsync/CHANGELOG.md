@@ -7,6 +7,35 @@ All notable changes, newest first. Two components are versioned separately:
 
 Versions follow `MAJOR.MINOR.PATCH`.
 
+## installer v1.40.3 / app v1.40.2 — 2026-12-27 — Reelgood reads every title
+
+### App 1.40.2
+- **Reelgood reads the whole list**, from your Debug and test case. The Debug read 34 of ~800 movies, each ending in
+  "Poster".
+  - Each Reelgood list page shows 35 titles with a **Load More** link, and the grid is virtual: only the rows on screen
+    exist in the page. The reader now clicks Load More until it's gone.
+  - It takes the titles from the answers the page gets from Reelgood's own API
+    (`api.reelgood.com/v3.0/content/userlisting/...`), which give the exact title, year and movie/show. A small
+    script in the page keeps them as they arrive (`CAPTURE_JS`; only matching answers, a few fields per title), so it
+    doesn't matter that the grid drops rows.
+  - The tiles are the fallback: the caption under each poster (`Tombstone (1993)`, with its year) rather than the
+    poster's "Tombstone Poster" text, which now has " Poster" stripped.
+  - Seen list: movies on `/userlist/seen`, shows on `/userlist/tracking?tab=shows_caughtup` (caught up: every aired
+    episode seen, `unwatched_count` 0). *Also count as watched* reads both pages.
+  - Sessions → Debug kinds: `watchlist`, `tracking`, `seen`, `caughtup`.
+- **Test cases redact names as whole words.** A profile called "Dad" had turned "Bagdad Cafe" into "Bag[name] Cafe";
+  meanwhile your surname in Reelgood's page header stayed in.
+  - Names match whole words only.
+  - The page header (`<header>`, `role=banner`) is left out of saved pages.
+  - Cases also keep the page's API answers, so they replay the same way.
+- Your Reelgood test case is in `tests/cases` (cleaned: header removed, Bagdad restored). There's a headless-Chrome
+  test of a Reelgood-style page: 80 titles over Load More pages, read from the API answers, with one off the
+  watchlist left out.
+- 4 new tests (325 in all).
+
+### Installer 1.40.3
+- Carries app 1.40.2.
+
 ## installer v1.40.2 / app v1.40.1 — 2026-12-27 — Reelgood pages, recorder hides your IP
 
 ### App 1.40.1
