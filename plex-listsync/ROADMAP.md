@@ -234,7 +234,10 @@ server, and have their own visibility. A new output, next to collections, playli
   every test run).
 
 ### Phase F: more streaming readers
-- Session readers for more services (Hulu, Peacock, Prime Video, Disney+, Apple TV+, ...); Younify checks.
+- ~~History readers~~ (1.40.6): only Prime Video has a real watch history; it's a watched source (movies, with the
+  day). HBO Max, Disney+, Hulu, Peacock, Apple TV+ and Paramount+ have only Continue Watching (unfinished titles),
+  so it's shown as "in progress" on the Watchlists page and never removes anything. Younify checks: skipped.
+- To confirm with your data: a Sessions → Debug test case for Prime's `history` and each service's `progress`.
 
 ### Phase G: publish
 - Publish to netgeek1/scripts, only with your OK.
