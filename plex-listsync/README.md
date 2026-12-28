@@ -990,7 +990,7 @@ When a disk the app uses (data folder, install folder, Docker's folder) has **10
 | `DATA_DIR` | `/opt/plex-listsync/data` | `app/` (lists, connections, history, sessions), `kometa/` (Kometa config, cache, logs), `browser/` (disk profile only). Service account only |
 | `BACKUP_DIR` | `/var/backups/plex-listsync` | Where `--backup` writes |
 | `BACKUP_KEEP` | `10` | Backups to keep (oldest pruned) |
-| `BACKUP_SCHEDULE` | `03:17` | Daily automatic backup at HH:MM (host time), or `off`. Written to `/etc/cron.d/plex-listsync-backup` on `--apply`; uses `BACKUP_FORMAT` (portable needs `BACKUP_PASSPHRASE_FILE`) and `BACKUP_KEEP`. Needs cron on the host |
+| `BACKUP_SCHEDULE` | `03:17` | Daily automatic backup at HH:MM (host time), or `off`. Set up on `--apply`: a cron entry (`/etc/cron.d/plex-listsync-backup`) where cron is installed, otherwise a systemd timer (`plex-listsync-backup.timer`; a time missed while the host was off runs at the next boot). Uses `BACKUP_FORMAT` (portable needs `BACKUP_PASSPHRASE_FILE`) and `BACKUP_KEEP`. Check the timer with `systemctl list-timers plex-listsync-backup.timer` |
 | `BIND_ADDRESS` | `0.0.0.0` | Address the web UI is published on. `127.0.0.1` behind a reverse proxy |
 | `HOST_PORT` | `8087` | Web UI port (HTTP) |
 | `CONTAINER_NAME` | `plex-listsync` | App container name. Kometa and the browser get `-kometa` / `-browser` added |
@@ -1056,7 +1056,7 @@ When a disk the app uses (data folder, install folder, Docker's folder) has **10
 | `<DATA_DIR>/kometa/.plex-listsync/` | Runner state, heartbeat, last Kometa run log |
 | `<DATA_DIR>/browser/` | Browser profile, only with `BROWSER_PROFILE=disk` (never backed up) |
 | `/var/log/plex-listsync/installer-*.log` | Installer run logs (20 kept) |
-| `/etc/cron.d/plex-listsync-backup`, `/var/log/plex-listsync-backup.log` | Daily backup (`BACKUP_SCHEDULE`) and its log |
+| `/etc/cron.d/plex-listsync-backup` or `/etc/systemd/system/plex-listsync-backup.{timer,service}`, `/var/log/plex-listsync-backup.log` | Daily backup (`BACKUP_SCHEDULE`: cron where installed, otherwise the systemd timer) and its log |
 | `<DATA_DIR>/app/backup-status.json` | Result of the last daily backup, shown under Alerts |
 | `<DATA_DIR>/app/notify-log.json` | When each alert was last sent (repeats are held for a day) |
 | `<DATA_DIR>/app/cases/` | Test cases saved by Sessions → Debug, Save Plex answers and Check public sources (the last 30) |
