@@ -768,7 +768,8 @@ fix it so it stays fixed:
 A case is the page as plex-listsync read it, cleaned (no scripts, styles or picture data; attributes the reader
 doesn't use removed), plus the reader's settings and what it found; or what Plex sent, as it sent it. Before it's
 saved, tokens, cookies, keys, every secret in Settings, e-mail addresses, the service's profile name and the names
-of the people in Profiles are taken out. The titles on the page stay in, so look it over before you send it. The
+of the people in Profiles (whole words only, so a profile called "Dad" leaves "Bagdad Cafe" alone) are taken
+out, and so is the page header (where sites show the signed-in account's name). The titles on the page stay in, so look it over before you send it. The
 last 30 cases are kept in `<DATA_DIR>/app/cases`.
 
 Each case I'm sent goes into the tests (`app/tests/cases`); every test run replays all of them through the current
@@ -876,13 +877,21 @@ watchlist / seen list**.
 | **Your own list** (Share link empty) | Your **Watchlist** or **Seen list** on that site | A session: Sessions → add the site → Open browser → sign in yourself → Save session |
 | **A share link** | Any list someone shared from the site | No session; the built-in browser opens the link (both sites draw their lists in the page) |
 
-- **Reelgood keeps a watchlist per type**: movies you want to see on `reelgood.com/userlist/want-to-see`, shows you
-  track on `reelgood.com/userlist/tracking`. A Movies list reads the first, a TV list the second (Sessions → Debug
-  has both: `watchlist` and `tracking`). Both pages load more as they scroll, and the reader scrolls to the end.
-- First versions, to confirm with a **Sessions → Debug** test case: the JustWatch pages
-  (`justwatch.com/<your region>/lists/...`) and the Reelgood Seen list (`reelgood.com/userlist/seen`). If Test or a
-  list finds nothing, run Debug (the list kind, or **share link...** for a share link) and send the test case;
-  Sessions → Advanced takes JSON overrides meanwhile.
+- **Reelgood keeps a page per type**:
+
+  | List | Movies | Shows |
+  |---|---|---|
+  | **Watchlist** | `reelgood.com/userlist/want-to-see` | `reelgood.com/userlist/tracking` (shows you track) |
+  | **Seen** | `reelgood.com/userlist/seen` | `reelgood.com/userlist/tracking?tab=shows_caughtup` (every aired episode seen) |
+
+  A Movies list reads the movies page, a TV list the shows page; *Also count as watched* reads both Seen pages.
+  Sessions → Debug has `watchlist` (movies), `tracking` (shows), `seen` (movies) and `caughtup` (shows).
+- **How Reelgood is read**: each page shows 35 titles and a **Load More** link, and only the rows on screen exist
+  in the page. So the reader clicks Load More until it's gone and takes the titles from the answers the page itself
+  gets from Reelgood's API (exact title, year and movie/show). Debug shows "page's API answers: N rows, N titles". If
+  those answers don't come, the tiles under each poster ("Tombstone (1993)") are read instead.
+- JustWatch's pages are first versions too: if Test or a list finds nothing, run Debug (the list kind, or **share
+  link...** for a share link) and send the test case; Sessions → Advanced takes JSON overrides meanwhile.
 - Movie or show comes from each title's link (`/movie/` vs `/tv-show/` on JustWatch, `/show/` on Reelgood).
 - A share link must be an `https` address on the site itself; anything else is refused.
 - A share link's reads don't change the site's session status in Sessions.
