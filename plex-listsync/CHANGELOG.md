@@ -7,6 +7,32 @@ All notable changes, newest first. Two components are versioned separately:
 
 Versions follow `MAJOR.MINOR.PATCH`.
 
+## installer v1.40.7 / app v1.40.6 — 2026-12-28 — Phase F: Prime history, in progress
+
+### App 1.40.6
+- **Prime Video watch history counts as watched**: Profiles → Also count as watched → *Prime Video watch history
+  (movies)*, off by default.
+  - Read with your Prime session from `primevideo.com/settings/watch-history`.
+  - Each title's day comes from the date heading above it on the page (`DATES_JS`, `parse_date`), so the
+    "watched after it was added" rule uses the real day. Without a day it counts from the first read, as for the
+    other undated sources.
+  - Episodes don't count (one doesn't finish a show), as with Netflix.
+- **In progress**: HBO Max, Disney+, Hulu, Peacock, Apple TV+ and Paramount+ have no watch history, only a Continue
+  Watching row of unfinished titles. HBO Max's help says so, and Hulu removed its history page.
+  - Each full run reads those rows, and Prime Video's, with your Sessions (a new "in progress on the services"
+    step).
+  - The Watchlists page marks the titles "in progress: HBO Max" and so on.
+  - They never take anything off a watchlist. A service that can't be read keeps its last read.
+  - Each service has a `progress` kind in Sessions → Debug. Apple TV's is its watchlist row, which is the same
+    Continue Watching row.
+- The Watchlists page's watched-elsewhere chip names the actual source (Trakt, Netflix, Prime Video, JustWatch,
+  Reelgood). It said "Netflix" for anything not Trakt.
+- Younify checks: skipped (your choice).
+- 7 new tests (339 in all), including a Prime-style history page in headless Chrome.
+
+### Installer 1.40.7
+- Carries app 1.40.6.
+
 ## installer v1.40.6 / app v1.40.5 — 2026-12-28 — only titles watched after they were added
 
 ### App 1.40.5
