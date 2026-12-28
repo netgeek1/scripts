@@ -7,6 +7,22 @@ All notable changes, newest first. Two components are versioned separately:
 
 Versions follow `MAJOR.MINOR.PATCH`.
 
+## installer v1.40.4 / app v1.40.3 — 2026-12-27 — Check public sources fixed
+
+### App 1.40.3
+- **Check public sources crashed when it finished**: "jsonify() got multiple values for keyword argument 'ok'". Its
+  own count of passing checks was called `ok`, clashing with the endpoint's. It's `passed` now, and the endpoint puts
+  its own `ok` last, so a field can't clash again.
+- **It no longer takes minutes**: the checks ran one after another, and every slow or failing JustWatch call waited
+  for the full timeout. Now:
+  - six checks run at once;
+  - each request waits at most 20 seconds (the Netflix Top 10 file, several MB, up to 90);
+  - the whole check stops after 150 seconds, and a source that hasn't answered by then says so.
+- 2 new tests (327 in all): the endpoint answers, and one hung source doesn't hold up the rest.
+
+### Installer 1.40.4
+- Carries app 1.40.3.
+
 ## installer v1.40.3 / app v1.40.2 — 2026-12-27 — Reelgood reads every title
 
 ### App 1.40.2
