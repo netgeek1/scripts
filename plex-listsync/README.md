@@ -943,8 +943,11 @@ interval, runs no Kometa and changes no lists. Dashboard → **Watch-state sync*
 | **Servers** | all | Untick a server to leave it alone. **Find servers** asks plex.tv which ones your account reaches |
 
 **How it decides:**
-- **Same title**: two servers have the same movie or episode when they share a Plex ID, or an IMDb, TMDb or TVDB ID
-  (servers on older agents).
+- **Same title**: two servers have the same movie or episode when they share a Plex ID (plex://...). IMDb, TMDb and
+  TVDB IDs only link titles that have no Plex ID (servers on older agents), and only when the ID points at one Plex
+  title. Plex sometimes gives two episodes the same TVDB or TMDB ID, so those IDs can't be trusted alone.
+- **Two copies** of a title on one server (two files, two editions): when it's watched anywhere, every unwatched copy
+  is marked.
 - **Watched spreads**: watched on any server, it's marked watched on the others that have it.
 - **Unwatched spreads**: each sync keeps a snapshot of what each server had watched. A title watched at the last sync
   and not now was unmarked there, and is unmarked on the others. If it was newly watched on another server in the
