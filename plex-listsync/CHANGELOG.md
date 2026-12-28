@@ -7,6 +7,38 @@ All notable changes, newest first. Two components are versioned separately:
 
 Versions follow `MAJOR.MINOR.PATCH`.
 
+## installer v1.40.0 / app v1.40.0 — 2026-12-27 — Phase D: public sources, JustWatch and Reelgood watchlists
+
+### App 1.40.0
+- **JustWatch and Reelgood watchlists**: a new list source, *JustWatch or Reelgood watchlist / seen list*.
+  - Your own **Watchlist** or **Seen list**, read in the built-in browser with that site's session: both sites are
+    in Sessions → Add a service... (named, but never treated as a streaming provider).
+  - Or a list's **share link**, read without a session. It must be an `https` address on the site itself. Share-link
+    reads don't touch the site's session status.
+  - Movie or show comes from each title's link (`/movie/`, `/tv-show/`, `/show/`); the list's region goes into
+    JustWatch's addresses.
+  - First versions from the sites' public link formats: Sessions → Debug (with a new **share link...** choice for
+    share links) saves a test case to confirm or tune them.
+- **Seen lists count as watched**: Profiles → Also count as watched → *JustWatch Seen list* / *Reelgood Seen list*
+  (off by default). Movies and shows, matched by title and, where the site's link says it, by type. Plan names the
+  site.
+- **Dashboard → Check public sources**:
+  - Reads Netflix's Top 10 (global movies and TV, your region's TV) and, for each of My services, JustWatch popular,
+    new arrivals (3 days) and leaving soon (7 days).
+  - Each check shows OK or the error, the count, a few titles and the site's own page.
+  - The answers are saved as a `public` test case (the Netflix file trimmed to the latest week). `tests/test_cases.py`
+    replays every public case through the current parsers.
+- **FlixPatrol removed**: it blocks automated reads. Saved lists using it are converted on load to the service's Top
+  10 (Netflix's own; others from JustWatch popularity). The log names each converted list. A service's Top 10 no
+  longer falls back to FlixPatrol: when JustWatch fails, the error says so.
+- The JustWatch and Netflix readers now keep their parsers separate from their requests (`parse_justwatch`,
+  `streaming.parse_jw_day`, `streaming.jw_package`), so saved answers can be replayed. Reads work as before.
+- 11 new tests (319 in all). A hand-built public case in Netflix's and JustWatch's answer formats is seeded until a
+  real one arrives.
+
+### Installer 1.40.0
+- Carries app 1.40.0.
+
 ## installer v1.39.0 / app v1.39.0 — 2026-12-27 — test cases from real reads
 
 ### App 1.39.0
