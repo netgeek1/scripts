@@ -7,6 +7,24 @@ All notable changes, newest first. Two components are versioned separately:
 
 Versions follow `MAJOR.MINOR.PATCH`.
 
+## installer v1.40.8 / app v1.40.7 — 2026-12-28 — streaming history work closed
+
+### App 1.40.7
+- **"In progress" removed** (your decision: the services' watch history can't be read, so no more work on it). Runs no
+  longer read the Continue Watching rows of HBO Max, Disney+, Hulu, Peacock, Apple TV+, Paramount+ and Prime Video,
+  and the Watchlists page no longer marks titles "in progress". Their `progress` kinds are gone from Sessions → Debug.
+  A leftover `in-progress.json` from 1.40.6 is ignored.
+- **Prime Video watch history kept**, and pointed at the address you use:
+  `primevideo.com/region/<your Prime region>/settings/watch-history?ref_=atv_set_watch-history`.
+  - The page loads more as it scrolls, so the reader scrolls until nothing more loads.
+  - It waits for 8 unchanged checks before deciding it has reached the end (3 on other pages), and gets up to 400
+    rounds (Debug keeps its shorter run). These are two new reader settings, `patience` and `rounds`.
+- Netflix viewing activity and the JustWatch / Reelgood Seen lists stay as they are.
+- 337 tests: the 3 in-progress tests are gone, plus 1 for Prime's address and scrolling.
+
+### Installer 1.40.8
+- Carries app 1.40.7.
+
 ## installer v1.40.7 / app v1.40.6 — 2026-12-28 — Phase F: Prime history, in progress
 
 ### App 1.40.6
