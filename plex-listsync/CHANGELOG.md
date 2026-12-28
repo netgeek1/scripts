@@ -7,6 +7,22 @@ All notable changes, newest first. Two components are versioned separately:
 
 Versions follow `MAJOR.MINOR.PATCH`.
 
+## v1.40.9 — 2026-12-28 — one version
+
+- **The installer and the app share one version number** from now on, starting here. Before, they had separate
+  numbers (installer 1.40.8 carried app 1.40.7).
+  - The build refuses to make an installer if the two differ.
+  - The self-test checks that the app carried in the installer has the installer's version.
+  - The status and build messages show the one number. This changelog uses one heading per version from here on.
+- **Prime Video watch history removed.** Amazon sends its history page, which sits under account settings, to a
+  sign-in with `max_auth_age=0`. That means a fresh password on every visit, even with a working saved session (the
+  Prime watchlist still reads fine). plex-listsync never types passwords, so it can't be read unattended.
+  - The Profiles option, its reader and the date reading built for it (1.40.6) are gone.
+  - A profile saved with it ticked simply doesn't read it.
+  - The `rounds` and `patience` reader settings stay for any page that loads slowly.
+- Watched sources are now Plex, Trakt, Netflix viewing activity and the JustWatch / Reelgood Seen lists.
+- 333 tests: the Prime history tests are gone, plus 1 that checks it stays gone.
+
 ## installer v1.40.8 / app v1.40.7 — 2026-12-28 — streaming history work closed
 
 ### App 1.40.7
