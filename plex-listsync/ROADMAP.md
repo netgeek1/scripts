@@ -246,7 +246,8 @@ server, and have their own visibility. A new output, next to collections, playli
 - Publish to netgeek1/scripts, only with your OK.
 
 ### Later, only if needed
-- **Mark watched on every Plex server you can reach.** Plex's own Sync My Watch State and Ratings (Settings →
+- ~~**Mark watched on every Plex server you can reach.**~~ Built in 1.41.0 as **Watch-state sync** (Dashboard), since
+  Plex's own sync is off (it also emptied your watchlist). Originally: Plex's own Sync My Watch State and Ratings (Settings →
   Account) already keeps watch state the same on every server you have access to (Plex Media Server 1.27.2 or
   later, libraries on the Plex Movie / Plex TV Series agents; it syncs at server start and every 30 minutes). If a
   server doesn't pick it up (an old agent, a server that isn't yours), plex-listsync could mark titles watched there
