@@ -7,6 +7,22 @@ All notable changes, newest first. Two components are versioned separately:
 
 Versions follow `MAJOR.MINOR.PATCH`.
 
+## installer v1.40.5 / app v1.40.4 — 2026-12-28 — Netflix Top 10 accents
+
+### App 1.40.4
+- **Netflix Top 10 titles with accents were garbled** ("The Murder of JonBenÃ©t Ramsey", from your Check public
+  sources). Netflix sends its Top 10 files as UTF-8 without saying so, and they were read as Latin-1, so such titles
+  didn't match on TMDb. They're read as UTF-8 now, in lists and in the check.
+- **Check public sources keeps failed checks in its test case** (`failed`: which check, its error, how long it
+  took). Before, the case had only the answers that worked: yours had no JustWatch new-arrival or leaving-soon
+  answers and no way to see why.
+- Your Check public sources is in `tests/cases` (Netflix's file re-read as UTF-8), so every test run replays
+  Netflix's and JustWatch's real answers.
+- 1 new test (328 in all).
+
+### Installer 1.40.5
+- Carries app 1.40.4.
+
 ## installer v1.40.4 / app v1.40.3 — 2026-12-27 — Check public sources fixed
 
 ### App 1.40.3
