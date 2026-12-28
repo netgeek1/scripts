@@ -7,6 +7,27 @@ All notable changes, newest first. Two components are versioned separately:
 
 Versions follow `MAJOR.MINOR.PATCH`.
 
+## installer v1.40.2 / app v1.40.1 — 2026-12-27 — Reelgood pages, recorder hides your IP
+
+### App 1.40.1
+- **Reelgood reads its real pages**, from your network recording. The 1.40.0 addresses (`/watchlist`,
+  `/tracking/seen`) were guesses that don't exist.
+  - Reelgood keeps one watchlist page per type: movies on `/userlist/want-to-see`, shows on `/userlist/tracking`.
+    A Movies list reads the first and a TV list the second (adapter `url_by_media`).
+  - Both pages load 35 more titles as they scroll, so the reader now scrolls to the end.
+  - Sessions → Debug offers `watchlist` (movies) and `tracking` (shows).
+  - The Seen list address (`/userlist/seen`) is still a guess: the recording didn't open it.
+- **Network recorder: public IP addresses removed.** The recording kept your public IP in two places: Reelgood's
+  `checkip` answer and the base64 analytics bodies (`data=...`), which the cleaner couldn't read.
+  - Public IPv4 and IPv6 addresses are now replaced with `[ip]` everywhere, and so are values under keys such as `ip`
+    or `user_ip`. LAN, link-local and loopback addresses stay.
+  - Base64 form bodies are decoded and cleaned like JSON (tokens, IPs, emails), or dropped if they can't be decoded.
+  - Test cases use the same cleaner, so they get this too.
+- 3 new tests (322 in all).
+
+### Installer 1.40.2
+- Carries app 1.40.1.
+
 ## installer v1.40.1 / app v1.40.0 — 2026-12-27 — daily backup without cron
 
 ### Installer 1.40.1
