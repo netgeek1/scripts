@@ -7,6 +7,25 @@ All notable changes, newest first. Two components are versioned separately:
 
 Versions follow `MAJOR.MINOR.PATCH`.
 
+## installer v1.40.6 / app v1.40.5 — 2026-12-28 — only titles watched after they were added
+
+### App 1.40.5
+- **The watchlist clean-up only takes off titles watched after they were added**, for everyone. A film you saw years
+  ago and put back on your watchlist to watch with family stays.
+  - Dates come from Plex (last viewed, on your server or online) and Trakt (its watch dates).
+  - **Undated sources** (Netflix viewing activity, JustWatch and Reelgood Seen lists, and Plex when it gives no date):
+    each title gets the date of the first read that listed it as watched, kept per person in
+    `watched-first-seen.json` (in the backups). What was already watched at a source's very first read never counts,
+    so nothing you'd seen before is taken off. A title you add and then mark seen comes off at the next run.
+  - An unknown add date keeps the title (when in doubt, nothing comes off).
+  - The run log names the watched titles that stay: "N watched title(s) stay, watched before they were added".
+  - Plex Lists' "- Removed" is unchanged: a watched title still moves there.
+- Profiles help and README updated.
+- 4 new tests (332 in all); the clean-up tests now carry real add and watch dates.
+
+### Installer 1.40.6
+- Carries app 1.40.5.
+
 ## installer v1.40.5 / app v1.40.4 — 2026-12-28 — Netflix Top 10 accents
 
 ### App 1.40.4
