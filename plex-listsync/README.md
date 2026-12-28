@@ -959,6 +959,10 @@ interval, runs no Kometa and changes no lists. Dashboard → **Watch-state sync*
 - **Cost**: each sync reads every movie and each show's watched-episode count. Episodes are read only for shows whose
   count changed since the last sync or differs between servers. The first sync reads the episodes of every show
   you've watched, once.
+- **Shows that can't be fully in step**: when a show's counts differ but there's nothing to mark (usually a season
+  or special only some servers have), syncs remember that and skip it until one of its counts changes. Preview still
+  reads it, and lists it with each server's counts and why, e.g. "Andor: Plex-PC 24/24, ZINTEL-NUC 22/22.
+  ZINTEL-NUC doesn't have 2 watched episode(s): S03E09, S03E10". The panel lists them under the preview table.
 
 **Preview** shows what a sync would change, and changes nothing: use it before the first sync. The panel then shows
 a table per server (marks watched and unwatched, movies, episodes, how many come in the next sync), and **Download
