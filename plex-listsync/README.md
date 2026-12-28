@@ -960,7 +960,11 @@ interval, runs no Kometa and changes no lists. Dashboard → **Watch-state sync*
   count changed since the last sync or differs between servers. The first sync reads the episodes of every show
   you've watched, once.
 
-**Preview** shows what a sync would change, and changes nothing: use it before the first sync. Each sync's marks go
+**Preview** shows what a sync would change, and changes nothing: use it before the first sync. The panel then shows
+a table per server (marks watched and unwatched, movies, episodes, how many come in the next sync), and **Download
+the full list (CSV)** gets every mark. Each row has the server, the mark, movie or episode, the title and year, the
+server(s) it was watched on, whether it's in the next sync, and its IDs. The live log shows the counts and the first
+40 marks per server. Each sync's marks go
 in **Plan & changes**, and **Undo** reverses them. A server that can't be reached is left alone that sync. It's your
 account only: other people in Profiles aren't synced. Plex's own "Sync My Watch State and Ratings" can stay off (it
 also takes watched titles off your watchlist).
@@ -1108,7 +1112,8 @@ When a disk the app uses (data folder, install folder, Docker's folder) has **10
 | `/etc/cron.d/plex-listsync-backup` or `/etc/systemd/system/plex-listsync-backup.{timer,service}`, `/var/log/plex-listsync-backup.log` | Daily backup (`BACKUP_SCHEDULE`: cron where installed, otherwise the systemd timer) and its log |
 | `<DATA_DIR>/app/backup-status.json` | Result of the last daily backup, shown under Alerts |
 | `<DATA_DIR>/app/notify-log.json` | When each alert was last sent (repeats are held for a day) |
-| `<DATA_DIR>/app/watch-sync.json` | Watch-state sync: each server's last snapshot, held unwatches, the last sync |
+| `<DATA_DIR>/app/watch-sync.json` | Watch-state sync: each server's last snapshot, held unwatches, the last sync and preview |
+| `<DATA_DIR>/app/watch-sync-preview.csv` | The last Watch-state sync preview: every mark it would make |
 | `<DATA_DIR>/app/cases/` | Test cases saved by Sessions → Debug, Save Plex answers and Check public sources (the last 30) |
 
 **Backups:** `sudo plex-listsync --backup --portable` writes a passphrase-encrypted `.plsbak` that restores on any
