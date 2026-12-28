@@ -260,12 +260,11 @@ server, and have their own visibility. A new output, next to collections, playli
 ### Asked for 2026-12-28
 - ~~Remove JustWatch leaving soon; leaving soon from Letterboxd~~ (1.41.5: Netflix's own Leaving Soon by session;
   Letterboxd note/year filters and ready-made leaving lists; old lists converted or turned off).
-- **To confirm:** a Netflix Leaving soon list reads titles (Test on the list) — the category code comes from What's on
-  Netflix, not from a read of your account yet.
+- ~~Confirm a Netflix Leaving soon list reads titles~~ (confirmed working).
+- ~~Watch-sync Preview with the 1.41.3 matching~~ (confirmed working).
+- ~~Movies + TV lists, combinable~~ (1.42.0: linked pair, one or two playlists per list, Pair button for existing
+  pairs).
+- **To confirm:** a Movies + TV list with *one playlist for movies and TV* builds one playlist in Plex (Run now).
 
 ### Last on the list (moved here 2026-12-28)
-- **JustWatch new arrivals are refused (HTTP 422)** for every service in Check public sources (popular works;
-  leaving soon was removed in 1.41.5: JustWatch no longer has it). 1.41.4: three query shapes are tried, the one that works is remembered, and JustWatch's own reason
-  is shown when all are refused. To confirm: one more Check public sources. A 422 means JustWatch rejects the query itself, most likely a changed field in its unofficial API,
-  so the answer's error text is needed: keep it in the check, then update the query. Until then New arrivals lists
-  fall back to TMDb release dates.
+- ~~JustWatch new arrivals refused (HTTP 422)~~ (1.41.4's query shapes: confirmed working).
