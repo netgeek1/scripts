@@ -7,6 +7,23 @@ All notable changes, newest first. Two components are versioned separately:
 
 Versions follow `MAJOR.MINOR.PATCH`.
 
+## v1.42.0 — 2026-12-28 — Movies + TV lists
+
+- **Type: Movies + TV shows.** One list for both libraries, shown as one row and edited once (name, source, limit,
+  outputs). It's stored as two lists sharing a pair id, so every output works as before: a collection in each
+  library with the same name, watchlists, Seerr/Radarr/Sonarr, Plex Lists.
+- **Playlists, per list:** *one playlist for movies and TV* builds one playlist across both libraries, the two
+  taking turns from the top (IMDb IDs for movies, TVDb then IMDb for shows, so a TMDb number can't match the wrong
+  kind). Off: `<name> - Movies` and `<name> - TV`.
+- **Pair** button: a Movies list and a TV list with the same source (IMDb Top 250 movies and TV count) become one
+  Movies + TV list. Each keeps its name and collection.
+- Sources: a TMDb chart offers the charts both kinds have; an IMDb chart offers Top and Popular, each half getting
+  its own chart.
+- Copy, delete, Test, Plan and the order arrows act on both halves. Export/import keeps pairs together. A broken pair
+  (one half deleted, a half-import) is unpaired; each list keeps working.
+- Fix: a Movies list and a TV list with the same name and a playlist each no longer overwrite one playlist.
+- 363 tests.
+
 ## v1.41.5 — 2026-12-28 — Leaving soon: Netflix's own, and Letterboxd
 
 - **JustWatch leaving soon removed.** JustWatch no longer has a leaving-soon list. Gone: the JustWatch reader, its
