@@ -259,6 +259,7 @@ server, and have their own visibility. A new output, next to collections, playli
 
 ### Last on the list (moved here 2026-12-28)
 - **JustWatch new arrivals and leaving soon are refused (HTTP 422)** for every service in Check public sources
-  (popular works). A 422 means JustWatch rejects the query itself, most likely a changed field in its unofficial API,
+  (popular works). 1.41.4: three query shapes are tried, the one that works is remembered, and JustWatch's own reason
+  is shown when all are refused. To confirm: one more Check public sources. A 422 means JustWatch rejects the query itself, most likely a changed field in its unofficial API,
   so the answer's error text is needed: keep it in the check, then update the query. Until then New arrivals lists
   fall back to TMDb release dates and Leaving soon lists find nothing.
