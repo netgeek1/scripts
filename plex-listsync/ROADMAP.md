@@ -219,7 +219,12 @@ server, and have their own visibility. A new output, next to collections, playli
   each tried with Plan → Test → Undo on one list.
 
 ### Phase D: public lists and JustWatch
-- Check JustWatch new/leaving and popularity against real data; FlixPatrol fallback; Netflix Top 10.
+- ~~Check JustWatch new/leaving and popularity against real data; Netflix Top 10~~ (1.40.0: Dashboard → Check public
+  sources, saved as `public` test cases and replayed by the tests). ~~FlixPatrol fallback~~ dropped in 1.40.0 (it
+  blocks automated reads); its lists become the service's Top 10.
+- ~~JustWatch and Reelgood watchlists (session and share links), Seen lists as a watched source~~ (1.40.0).
+- To confirm with your data: one **Check public sources** download, and a Sessions → Debug test case for the JustWatch
+  and Reelgood Watchlist and Seen list pages (their addresses are first versions).
 
 ### Phase E: running unattended
 - ~~Alerts (Apprise), daily sign-in check, daily summary, daily backups with their result in the app~~ (1.29.0).
