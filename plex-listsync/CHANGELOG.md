@@ -7,6 +7,19 @@ All notable changes, newest first. Two components are versioned separately:
 
 Versions follow `MAJOR.MINOR.PATCH`.
 
+## installer v1.40.1 / app v1.40.0 — 2026-12-27 — daily backup without cron
+
+### Installer 1.40.1
+- **Daily backup on hosts without cron**: `BACKUP_SCHEDULE` now sets up a systemd timer
+  (`plex-listsync-backup.timer` + `.service`) when the host has no cron. Before, it wrote a cron entry that never
+  ran. The timer runs the same `--scheduled-backup`, so the app still shows the last backup and alerts on a failed
+  one. `Persistent=true` means a backup missed while the host was off runs at the next boot.
+- **Better cron detection**: cron, crond, cronie or busybox crond on the PATH, in an sbin folder, or as a systemd unit.
+  If cron is installed but not running, the warning says so.
+- Only one scheduler at a time: if cron is installed later, the next `--apply` switches back to the cron entry and
+  removes the timer. `BACKUP_SCHEDULE=off` and uninstall remove whichever is in place.
+- 2 new self-tests (52 in all).
+
 ## installer v1.40.0 / app v1.40.0 — 2026-12-27 — Phase D: public sources, JustWatch and Reelgood watchlists
 
 ### App 1.40.0
