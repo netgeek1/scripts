@@ -48,6 +48,9 @@ libraries: put the exact movie and TV library names in *Movie library* / *TV lib
 
 Optional: press **Show service IDs** to check that each service resolves for your region.
 
+JustWatch and Reelgood watchlists work the same way: **Add a service...** → JustWatch or Reelgood, sign in, Save
+session. A list shared from either site needs no session: paste its share link into the list (step 6).
+
 ## 6. Lists tab: a few good starters
 
 | Name | Source | Outputs |
@@ -62,6 +65,9 @@ Optional: press **Show service IDs** to check that each service resolves for you
 | Sci-fi on Netflix since 2020 | Streaming service → Netflix → Filtered: `science fiction`, from 2020, rating 7 | Collection |
 | My Netflix list | Streaming service → Netflix → My List | Collection; watchlist push → Server owner; missing → Seerr |
 | Movies Anywhere library | Streaming service → Movies Anywhere → My purchased library | Collection |
+| My JustWatch watchlist | JustWatch or Reelgood watchlist → `justwatch`, `watchlist` (or a share link) | Watchlist push → Server owner |
+
+To check that Netflix's Top 10 and JustWatch answer, press **Check public sources** on the Dashboard.
 
 Press **Preview** in the list dialog before saving. It shows the matched titles and which ones you already own.
 Then press **OK** and **Save**. In *Kometa & schedule* you can tick built-in collections such as `oscars` or
