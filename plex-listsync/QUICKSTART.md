@@ -53,9 +53,11 @@ session. A list shared from either site needs no session: paste its share link i
 
 ## 6. Lists tab: a few good starters
 
+Type **Movies + TV shows** makes one list for both libraries (a collection in each, and one playlist or two). Already have a Movies list and a TV list with the same source? The **Pair** button on its row joins them.
+
 | Name | Source | Outputs |
 |---|---|---|
-| Netflix Top 10 | Netflix official Top 10, region `US` | Collection, Show on Home; missing → Seerr |
+| Netflix Top 10 | Type **Movies + TV shows**; Netflix official Top 10, region `US` | Collection, Show on Home; missing → Seerr |
 | Trending on Trakt | Trakt chart `trending`, max 30 | Collection |
 | My Trakt watchlist | Trakt watchlist, profile *Server owner* | Watchlist push → Server owner; missing → Radarr |
 | IMDb Top 250 | IMDb chart `top_movies` | Collection |
