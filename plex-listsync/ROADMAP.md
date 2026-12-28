@@ -235,9 +235,11 @@ server, and have their own visibility. A new output, next to collections, playli
 
 ### Phase F: more streaming readers
 - ~~History readers~~ (1.40.6): only Prime Video has a real watch history; it's a watched source (movies, with the
-  day). HBO Max, Disney+, Hulu, Peacock, Apple TV+ and Paramount+ have only Continue Watching (unfinished titles),
-  so it's shown as "in progress" on the Watchlists page and never removes anything. Younify checks: skipped.
-- To confirm with your data: a Sessions → Debug test case for Prime's `history` and each service's `progress`.
+  day). HBO Max, Disney+, Hulu, Peacock, Apple TV+ and Paramount+ have only Continue Watching (unfinished titles).
+- Closed 2026-12-28 (your decision): no more streaming watch-history work. The "in progress" reads of Continue
+  Watching rows were removed in 1.40.7; Prime's history, Netflix viewing activity and the Seen lists stay.
+  Younify checks: skipped.
+- To confirm with your data: a Sessions → Debug test case for Prime's `history`.
 
 ### Phase G: publish
 - Publish to netgeek1/scripts, only with your OK.
