@@ -7,6 +7,28 @@ All notable changes, newest first. Two components are versioned separately:
 
 Versions follow `MAJOR.MINOR.PATCH`.
 
+## v1.41.0 — 2026-12-28 — Watch-state sync
+
+- **Watch-state sync**: your watched marks the same on every Plex server your account can reach, your own and
+  servers shared with you. It's its own feature: a switch, an interval and a **Sync watch state** button on the
+  Dashboard, separate from runs. It's off until you turn it on.
+  - **Watched spreads** every way: watched on any server, marked watched on the others that have it, and on Plex
+    online (an option). Online receives marks but can't be read: Plex can't list what's watched online.
+  - **Unwatched spreads too**, from a snapshot of each server's watched titles at the last sync. If a title is newly
+    watched elsewhere in the same window, the watch wins.
+  - **Safety stop**: more than 25 unwatches in one sync (changeable; 0 = all) are held, not spread. The Dashboard
+    shows them with **Approve** and **Discard**, and an alert goes out (new alert event). Discard means the next sync
+    marks them watched again where they were lost.
+  - **Limits**: at most 25 marks a sync (changeable); **Preview** shows what a sync would do and changes nothing.
+  - **Matching**: by Plex ID, or IMDb, TMDb or TVDB ID for servers on older agents.
+  - **Reads**: episodes are read only for shows whose watched count changed or differs between servers.
+  - **Servers**: you can untick any to leave it alone. One that can't be reached is skipped that sync.
+  - **Undo**: every sync's marks are in Plan & changes, and Undo reverses them.
+  - **Who**: your account only.
+- README 7.1 and QUICKSTART describe it. Its state is kept in `watch-sync.json` (in the backups).
+- 9 new tests (342 in all) against three fake Plex servers, covering: old agents, the per-sync limit, unwatch,
+  watch-wins, hold then discard or approve, episodes, Undo and the schedule.
+
 ## v1.40.9 — 2026-12-28 — one version
 
 - **The installer and the app share one version number** from now on, starting here. Before, they had separate
