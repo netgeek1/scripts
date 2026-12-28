@@ -257,9 +257,15 @@ server, and have their own visibility. A new output, next to collections, playli
 - ~~Watchlist clean-up only takes off titles watched after they were added~~ (1.40.5; undated sources count from the
   first read that lists them).
 
+### Asked for 2026-12-28
+- ~~Remove JustWatch leaving soon; leaving soon from Letterboxd~~ (1.41.5: Netflix's own Leaving Soon by session;
+  Letterboxd note/year filters and ready-made leaving lists; old lists converted or turned off).
+- **To confirm:** a Netflix Leaving soon list reads titles (Test on the list) — the category code comes from What's on
+  Netflix, not from a read of your account yet.
+
 ### Last on the list (moved here 2026-12-28)
-- **JustWatch new arrivals and leaving soon are refused (HTTP 422)** for every service in Check public sources
-  (popular works). 1.41.4: three query shapes are tried, the one that works is remembered, and JustWatch's own reason
+- **JustWatch new arrivals are refused (HTTP 422)** for every service in Check public sources (popular works;
+  leaving soon was removed in 1.41.5: JustWatch no longer has it). 1.41.4: three query shapes are tried, the one that works is remembered, and JustWatch's own reason
   is shown when all are refused. To confirm: one more Check public sources. A 422 means JustWatch rejects the query itself, most likely a changed field in its unofficial API,
   so the answer's error text is needed: keep it in the check, then update the query. Until then New arrivals lists
-  fall back to TMDb release dates and Leaving soon lists find nothing.
+  fall back to TMDb release dates.
