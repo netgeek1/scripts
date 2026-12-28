@@ -124,3 +124,9 @@ something goes wrong while you're not watching (a failed run, a streaming sign-i
 backup) and a daily summary, go to **Kometa & schedule → Alerts** and set any of: an Apprise URL (for example
 `ntfys://ntfy.sh/your-topic`), your syslog server, or mail (SMTP, with or without a login). Press **Send a test
 message**, then Save.
+
+## Keep watched marks the same on all your Plex servers (optional)
+
+Dashboard → **Watch-state sync**: press **Find servers**, untick any you want left alone, press **Preview**, then
+tick **On**. Watched marks spread to every server you can reach. Unwatched marks spread too, but more than 25 at
+once wait for you to **Approve** or **Discard** them. README 7.1 has the details.
