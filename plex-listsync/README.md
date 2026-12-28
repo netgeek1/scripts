@@ -307,6 +307,7 @@ The top bar has the tabs, **Unsaved changes** (when you have edits), **Save**, a
 | **Run without Kometa** | Reads and resolves every list, writes Kometa's files, and does the Seerr and watchlist steps, but doesn't run Kometa. Use it to check lists without touching Plex collections |
 | **Plan (dry run)** | Reads every enabled list and compares it with Plex, Radarr/Sonarr and the run memory. Shows what a run would change in **Plan & changes**. Changes nothing, not even the saved list results |
 | **Diagnostics report** | One text report: versions, connection tests, every list with its last result and warnings, sessions, the last 10 runs, the change journal, Kometa's config and log tail, and the last run log. Keys, tokens, PINs, token URL parameters and Plex RSS IDs are removed; cookies are never included. **Copy** or **Download**. Read it before you share it: list names, titles, Plex user names and LAN addresses stay in |
+| **Check public sources** | Reads every public source once: Netflix's Top 10 (global movies and TV, your region's TV) and, for each of My services (Full lists), JustWatch popular, new arrivals (last 3 days) and leaving soon (next 7 days). Each line: OK or the error, how many titles, the first few, and the site's own page to compare with. The answers are saved as a test case (type `public`); **Download** gets it |
 | **Save Plex answers as a test case** | Saves what Plex last sent for Plex List screens and online watch state as one test case file, and downloads it (see below) |
 | **Sync** card | Idle, or the step that's running |
 | **Next scheduled run** | When the schedule fires next, or "schedule off" |
@@ -409,6 +410,7 @@ to. Each field:
 | **Plex Home user (watchlist)** | Their Plex Home user name, for watchlist adds. Leave it blank to use the Plex user above |
 | **Watched titles: take them off this watchlist on each run** | Off by default. On each full run, any title on this person's watchlist that they've watched is taken off, not only ones a list added: each person's own watch state on your server (Plex Home users are read as themselves; a show once every episode outside Specials is watched). A title that isn't on your server counts once it's marked watched on Plex (Mark as Watched, here or in Plex). If a person's server watch state can't be read, their watchlist is left alone that run. **at most N per run** (25 by default; 0 = no limit). Plan shows what would come off; a backup is made first; it's recorded and can be undone; a list won't add a title back once it's been taken off. **Shows still getting new seasons**: a show taken off for being watched goes **back on** when a new episode airs anywhere (by TMDb), shown as added by "new season" (recorded, undoable); until they watch it again it doesn't count as watched. Shows taken off before 1.21.0 aren't put back |
 | **Also count as watched: Trakt history** | On once this person's Trakt is authorized (above). A movie Trakt has as watched; a show once every episode aired so far is watched on Trakt (Specials not counted), so a new episode makes it unwatched again. With Younify, Trakt covers Prime Video, Hulu, Disney+, Apple TV+ and the other services it connects |
+| **Also count as watched: JustWatch Seen list / Reelgood Seen list** | Off by default. Movies and shows on the Seen list of the account that site's session (Sessions) is signed in to, matched by title, and by type where the site's link says it (a title the page doesn't type counts for either). Read once per run like Netflix; Plan shows "(JustWatch)" or "(Reelgood)". A show on a Seen list counts as watched however many episodes it has now |
 | **Also count as watched: Netflix viewing activity (movies)** | Off by default. Movies in the viewing activity of the Netflix profile your Netflix session is signed in to (Sessions), matched by title (editions ignored). Shows don't count: the page doesn't say how many episodes a show has. It lists anything played, even for a minute, so a film you sampled counts too. Read once per run; Plan uses a read younger than 6 hours; if it can't be read, the last good read is used and the run log says so. Plan shows where each title was watched: "Heat (Trakt)", "The Irishman (Netflix)" |
 | **Home user PIN** | Their Plex Home PIN, if they have one. Stored encrypted |
 | **Seerr user ID** | Requests for this person are made as this Seerr user ([4.4](#44-overseerr--jellyseerr--seerr-api-key)) |
@@ -759,7 +761,9 @@ IMDb and Trakt links. Fix match isn't offered here: search results are TMDb's ow
 When a list reads wrong (missing titles, wrong titles) or Plex answers something unexpected, a **test case** lets me
 fix it so it stays fixed:
 - a streaming page: **Sessions → Debug** that list kind, then **Download test case**;
-- Plex: **Dashboard → Save Plex answers as a test case** (after a run or Sync Plex Lists).
+- Plex: **Dashboard → Save Plex answers as a test case** (after a run or Sync Plex Lists);
+- Netflix Top 10 and JustWatch: **Dashboard → Check public sources**, then **Download**;
+- a JustWatch or Reelgood share link: **Sessions → Debug** with **share link...**, paste the link.
 
 A case is the page as plex-listsync read it, cleaned (no scripts, styles or picture data; attributes the reader
 doesn't use removed), plus the reader's settings and what it found; or what Plex sent, as it sent it. Before it's
@@ -788,7 +792,7 @@ on with the rest.
 | **TMDb list** | plex-listsync | **List ID or URL** (public TMDb list) |
 | **Netflix official Top 10** | plex-listsync | **Region**: `global` or a 2-letter country code. **Language**: `all`, `english`, `non-english` (the global data only) |
 | **JustWatch** | plex-listsync | **Service** code (`nfx`, `amp`, `dnp`, `mxx`, `atp`, `pmp`, `hlu`, `pct`, ...), **Country**, **Sort** (`popular` / `trending`). Unofficial API |
-| **FlixPatrol Top 10** | plex-listsync | **Service**, **Country slug** (`world`, `united-states`, ...). Experimental page scrape |
+| **JustWatch or Reelgood watchlist / seen list** | plex-listsync | **Site** (`justwatch`, `reelgood`), **List** (`watchlist`, `seen`), **Share link** (optional). Without a share link: your own list, read in the built-in browser with that site's session (Sessions). With one: any list shared from the site (JustWatch: Lists → a list → Share List), read without a session; List is then ignored. Both mix movies and shows: a Movies list takes the movies, a TV list the shows. See [6.2](#62-justwatch-and-reelgood-watchlists) |
 | **A Plex List for later** | plex-listsync | **Plex List**: one of the lists titles were moved to from a watchlist (Watchlists → Move to...), anyone's. Read from Plex on each run, in its order; a Movies list takes its movies and a TV list its shows. Titles added to it in Plex count too |
 | **Hand-picked titles** | plex-listsync | **Title set**: titles you pick with a TMDb search and keep in a named set ([Title sets](#title-sets)). One set can feed a Movies list and a TV list: each takes its own type, and one edit changes both |
 | **Fixed list of titles or IDs** | plex-listsync | **Titles or IDs**, one title per line with an optional `(year)` and `[movie]` / `[tv]` (`Violent Night 2`, `The Matrix (1999)`, `Dune [movie]`), or lines of IDs: `tt0133093`, `603`, `movie:603`, `tv:1399`, `tvdb:81189` (commas or spaces between them). The same text works for a Movies list and a TV list; each keeps its own type, and a name without `[movie]`/`[tv]` goes to the better-known title. A bare number is a TMDb ID of the list's type (write a film called 2012 as `2012 (2009)`); `#` starts a comment |
@@ -815,7 +819,7 @@ For each kind, the methods are tried in the order shown, and the first one that 
 | **Leaving soon** | **Days** | public | JustWatch only; not every service has it |
 | **Top rated on the service** | **Minimum votes** (default 500) | public | TMDb, best score first |
 | **Filtered slice** | **Genres** (comma separated, TMDb names such as `science fiction`; TV uses `sci-fi & fantasy`), **From year**, **To year**, **Minimum rating** (0-10), **Minimum votes**, **Sort** (`popular`, `rating`, `newest`) | public | TMDb |
-| **Top 10** | none | public | Netflix: Netflix's own weekly Top 10. Others: JustWatch popularity (labelled), then FlixPatrol |
+| **Top 10** | none | public | Netflix: Netflix's own weekly Top 10. Others: JustWatch popularity (labelled as such) |
 | **Trending** | none | public | JustWatch trending |
 | **My List / watchlist** | none | session, then Younify | Session reader: Netflix, HBO Max, Paramount+; first versions (1.8.0) for Prime Video (the full watchlist page, `primevideo.com/region/na/mystuff/watchlist`; `eu` or `fe` by Sessions → Region), Disney+, Hulu, Peacock, Apple TV (the "Continue Watching on Apple TV" row: titles you added and ones you've started), Tubi, Pluto TV, Shudder. Otherwise your Trakt watchlist |
 | **Continue watching / history** | none | session, then Younify | Netflix viewing activity; otherwise your Trakt history (covers every connected service) |
@@ -861,6 +865,27 @@ For each kind, the methods are tried in the order shown, and the first one that 
 
 It also checks TMDb's alternative titles (US vs UK names), and ignores a leading "The".
 
+### 6.2 JustWatch and Reelgood watchlists
+
+JustWatch and Reelgood aren't streaming services: they keep a watchlist and a "seen" list across all of them. Both
+show up in **Sessions** (Add a service... → JustWatch / Reelgood) and as the list source **JustWatch or Reelgood
+watchlist / seen list**.
+
+| How | What it reads | Needs |
+|---|---|---|
+| **Your own list** (Share link empty) | Your **Watchlist** or **Seen list** on that site | A session: Sessions → add the site → Open browser → sign in yourself → Save session |
+| **A share link** | Any list someone shared from the site | No session; the built-in browser opens the link (both sites draw their lists in the page) |
+
+- The addresses are first versions built from the sites' public link formats (JustWatch
+  `justwatch.com/<your region>/lists/...`, Reelgood `reelgood.com/watchlist` and `.../tracking/seen`). If Test or a
+  list finds nothing, run **Sessions → Debug** (the list kind, or **share link...** for a share link) and send the
+  test case; Sessions → Advanced takes JSON overrides meanwhile.
+- Movie or show comes from each title's link (`/movie/` vs `/tv-show/` on JustWatch, `/show/` on Reelgood).
+- A share link must be an `https` address on the site itself; anything else is refused.
+- A share link's reads don't change the site's session status in Sessions.
+- To use a Seen list for watchlist clean-up rather than as a list, tick it under **Profiles → Also count as
+  watched**.
+
 ---
 
 ## 7. How a run works
@@ -894,6 +919,7 @@ Kometa files now**, then **View generated files**.
 ---
 
 ## 8. Installer reference: menu, CLI, settings
+
 
 ### 8.1 Menu (`sudo plex-listsync`)
 
@@ -1033,7 +1059,7 @@ When a disk the app uses (data folder, install folder, Docker's folder) has **10
 | `/etc/cron.d/plex-listsync-backup`, `/var/log/plex-listsync-backup.log` | Daily backup (`BACKUP_SCHEDULE`) and its log |
 | `<DATA_DIR>/app/backup-status.json` | Result of the last daily backup, shown under Alerts |
 | `<DATA_DIR>/app/notify-log.json` | When each alert was last sent (repeats are held for a day) |
-| `<DATA_DIR>/app/cases/` | Test cases saved by Sessions → Debug and Save Plex answers (the last 30) |
+| `<DATA_DIR>/app/cases/` | Test cases saved by Sessions → Debug, Save Plex answers and Check public sources (the last 30) |
 
 **Backups:** `sudo plex-listsync --backup --portable` writes a passphrase-encrypted `.plsbak` that restores on any
 host with `--restore FILE`. It includes the app key and the saved sessions. Without the app key, the stored API
@@ -1048,7 +1074,9 @@ shows under Kometa & schedule → Alerts and sends an alert.
 
 - **Trakt** has been restricting third-party API use, and Kometa 2.5 dropped Trakt because of it. plex-listsync
   uses your own Trakt API app. If Trakt blocks it, Trakt lists fail on their own and keep their last items.
-- **JustWatch** (unofficial API) and **FlixPatrol** (page scrape) can break without warning.
+- **JustWatch** (unofficial API) can break without warning: **Dashboard → Check public sources** shows whether it
+  answers. FlixPatrol was removed in 1.40.0 (it blocks automated reads); lists that used it read the service's Top
+  10 instead.
 - **The 1.8.0 readers are first versions.** They were built from each service's help pages and the form of its
   title links, not from your signed-in pages. For each service you use: sign in once in Sessions → Browser, Save
   session, then **Debug** and check the titles against the service. Debug lists what every reading method found,
