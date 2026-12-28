@@ -239,7 +239,8 @@ server, and have their own visibility. A new output, next to collections, playli
 - Closed 2026-12-28 (your decision): no more streaming watch-history work. The "in progress" reads of Continue
   Watching rows were removed in 1.40.7; Prime's history, Netflix viewing activity and the Seen lists stay.
   Younify checks: skipped.
-- To confirm with your data: a Sessions → Debug test case for Prime's `history`.
+- Prime Video's watch history: removed in 1.40.9. Amazon wants a fresh password on every visit to it
+  (`max_auth_age=0`, account settings), which a saved session can't give and plex-listsync never types.
 
 ### Phase G: publish
 - Publish to netgeek1/scripts, only with your OK.
