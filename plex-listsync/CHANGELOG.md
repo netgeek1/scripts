@@ -7,6 +7,21 @@ All notable changes, newest first. Two components are versioned separately:
 
 Versions follow `MAJOR.MINOR.PATCH`.
 
+## v1.41.4 — 2026-12-28 — JustWatch new arrivals and leaving soon
+
+- **JustWatch's new/leaving query is tried in three shapes**. Your Check public sources had every service refused
+  with HTTP 422, which in GraphQL means "the query doesn't fit our schema". JustWatch's popular query still works.
+  - **current:** filter required, a `priceDrops` argument, results that are movies or seasons. The new-titles results
+    no longer offer a "Show" type, so `... on Show` made the whole query invalid.
+  - **no priceDrops:** the same, without that argument.
+  - **1.x:** the old shape.
+  - The first shape that answers is remembered until the app restarts. The other read (new or leaving) and every
+    service then ask it first.
+- **JustWatch's own reason is shown**: a refusal now carries JustWatch's error message, for example "refused every
+  form of the new-titles query: current: HTTP 422 (...)". Before, only "HTTP 422" was kept. Check public sources
+  saves it in its test case.
+- 3 new tests (352 in all).
+
 ## v1.41.3 — 2026-12-28 — watch-state sync: safer matching
 
 - **Plex IDs decide matches**. Your Preview showed Plex-PC and ZINTEL-NUC, which have the same files, with different
