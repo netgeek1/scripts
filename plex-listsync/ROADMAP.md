@@ -245,3 +245,13 @@ server, and have their own visibility. A new output, next to collections, playli
   later, libraries on the Plex Movie / Plex TV Series agents; it syncs at server start and every 30 minutes). If a
   server doesn't pick it up (an old agent, a server that isn't yours), plex-listsync could mark titles watched there
   itself: each server your account can reach, found by Plex id, as you.
+
+### Asked for 2026-12-27
+- ~~Watchlist clean-up only takes off titles watched after they were added~~ (1.40.5; undated sources count from the
+  first read that lists them).
+
+### Last on the list (moved here 2026-12-28)
+- **JustWatch new arrivals and leaving soon are refused (HTTP 422)** for every service in Check public sources
+  (popular works). A 422 means JustWatch rejects the query itself, most likely a changed field in its unofficial API,
+  so the answer's error text is needed: keep it in the check, then update the query. Until then New arrivals lists
+  fall back to TMDb release dates and Leaving soon lists find nothing.
