@@ -441,7 +441,7 @@ to. Each field:
 | **Younify via Trakt** | Use the owner's Trakt (Younify) as the last step for My List and history |
 | **Show service IDs** | Shows each service's TMDb provider IDs and JustWatch code for your region. A service often has several TMDb providers, and all of them count: YouTube is **YouTube Free** (with ads) and **YouTube Premium** (TMDb's plain "YouTube" is rent or buy only, so it never counts as streaming); Netflix includes "Netflix Standard with Ads"; Peacock, Paramount+ and HBO Max include their other tiers and channels. **Override TMDb** takes one ID or several separated by commas (`235, 188`); **Override JW** fixes a wrong JustWatch code |
 | **Advanced: adapter overrides (JSON)** | Change or add how a service page is read, without a new release. **Show built-in adapters** shows the format |
-| **Network recorder** | Records the requests a site's web page makes in the built-in browser (every tab, only the **Hosts** you enter, default `plex.tv`), to work out an undocumented API. **Start recording**, use the site, **Stop**, **Download capture** (JSON). Kept: method, URL, the request body, status, and API replies (JSON/XML). Removed before anything is kept: tokens and keys (in URLs, headers and JSON), cookies, sign-in headers, email addresses, and any other copy of those values; page and script bodies aren't kept. Up to 2,000 requests. Nothing leaves plex-listsync until you download it |
+| **Network recorder** | Records the requests a site's web page makes in the built-in browser (every tab, only the **Hosts** you enter, default `plex.tv`), to work out an undocumented API. **Start recording**, use the site, **Stop**, **Download capture** (JSON). Kept: method, URL, the request body, status, and API replies (JSON/XML). Removed before anything is kept: tokens and keys (in URLs, headers and JSON), cookies, sign-in headers, email addresses, public IP addresses (LAN addresses stay), and any other copy of those values; analytics bodies sent as base64 (`data=...`) are decoded and cleaned the same way, or dropped if they can't be read; page and script bodies aren't kept. Up to 2,000 requests. Nothing leaves plex-listsync until you download it |
 
 **Adapter fields** (for the overrides): `url` is the page to open. `items` lists selectors as `{css, attr}`; the
 first that yields real titles wins. Optional fields:
@@ -876,10 +876,13 @@ watchlist / seen list**.
 | **Your own list** (Share link empty) | Your **Watchlist** or **Seen list** on that site | A session: Sessions → add the site → Open browser → sign in yourself → Save session |
 | **A share link** | Any list someone shared from the site | No session; the built-in browser opens the link (both sites draw their lists in the page) |
 
-- The addresses are first versions built from the sites' public link formats (JustWatch
-  `justwatch.com/<your region>/lists/...`, Reelgood `reelgood.com/watchlist` and `.../tracking/seen`). If Test or a
-  list finds nothing, run **Sessions → Debug** (the list kind, or **share link...** for a share link) and send the
-  test case; Sessions → Advanced takes JSON overrides meanwhile.
+- **Reelgood keeps a watchlist per type**: movies you want to see on `reelgood.com/userlist/want-to-see`, shows you
+  track on `reelgood.com/userlist/tracking`. A Movies list reads the first, a TV list the second (Sessions → Debug
+  has both: `watchlist` and `tracking`). Both pages load more as they scroll, and the reader scrolls to the end.
+- First versions, to confirm with a **Sessions → Debug** test case: the JustWatch pages
+  (`justwatch.com/<your region>/lists/...`) and the Reelgood Seen list (`reelgood.com/userlist/seen`). If Test or a
+  list finds nothing, run Debug (the list kind, or **share link...** for a share link) and send the test case;
+  Sessions → Advanced takes JSON overrides meanwhile.
 - Movie or show comes from each title's link (`/movie/` vs `/tv-show/` on JustWatch, `/show/` on Reelgood).
 - A share link must be an `https` address on the site itself; anything else is refused.
 - A share link's reads don't change the site's session status in Sessions.
