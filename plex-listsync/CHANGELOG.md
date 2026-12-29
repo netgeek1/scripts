@@ -7,6 +7,24 @@ All notable changes, newest first. Two components are versioned separately:
 
 Versions follow `MAJOR.MINOR.PATCH`.
 
+## v1.43.0 — 2026-12-28 — Combined lists, Sort, Fold, Pair any two, several accounts per site
+
+- **Combined** source: one list from several of your lists, taking turns from the top (or one after another), each
+  title once. Members give their titles of the list's type (a Movies + TV member its matching half), from this run's
+  read or their last one; combined lists are read after the others.
+- **Sort** for every list: source order (default), title, year, release/first-air date, TMDb rating / votes /
+  popularity, Plex audience / critic rating, added to Plex, unwatched first, your Plex rating, last watched,
+  runtime, random. Max items first, then sorted; unknowns last. TMDb details cached 3 days. Kometa-built lists use
+  Kometa's Plex sort where there is one.
+- **Pair** (bulk bar): any Movies list and TV list become one Movies + TV list; halves with different sources keep
+  their own, edited with *Editing: Movies half / TV half*.
+- **Fold into a title set...**: the ticked lists' titles in a new title set; optionally one Movies + TV list from it,
+  the folded lists turned off.
+- **Several accounts per site** (Sessions → Add session → *Another account on*): `justwatch~sarah` and so on, signed in
+  with **Sign in fresh**, then Save session. Lists pick the account (**Account**). The browser keeps one account per
+  site and switches before a read, saving the one it leaves. Share links unchanged.
+- 380 tests.
+
 ## v1.42.0 — 2026-12-28 — Movies + TV lists
 
 - **Type: Movies + TV shows.** One list for both libraries, shown as one row and edited once (name, source, limit,
