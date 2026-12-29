@@ -264,7 +264,12 @@ server, and have their own visibility. A new output, next to collections, playli
 - ~~Watch-sync Preview with the 1.41.3 matching~~ (confirmed working).
 - ~~Movies + TV lists, combinable~~ (1.42.0: linked pair, one or two playlists per list, Pair button for existing
   pairs).
-- **To confirm:** a Movies + TV list with *one playlist for movies and TV* builds one playlist in Plex (Run now).
+- ~~A Movies + TV list with one playlist builds one playlist in Plex~~ (confirmed working).
+- ~~Merging lists: combined source, sort options, pair any two lists, fold into a title set, several accounts per
+  site~~ (1.43.0).
+- **To confirm:** a second account on one site (Sessions: Another account on → Sign in fresh → Save session; a list
+  with that Account reads it, then the main one still reads).
+- **To confirm:** Sort by a Plex field (e.g. Unwatched first) and by a TMDb field (e.g. TMDb rating) on a real list.
 
 ### Last on the list (moved here 2026-12-28)
 - ~~JustWatch new arrivals refused (HTTP 422)~~ (1.41.4's query shapes: confirmed working).
