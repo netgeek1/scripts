@@ -53,7 +53,7 @@ session. A list shared from either site needs no session: paste its share link i
 
 ## 6. Lists tab: a few good starters
 
-Type **Movies + TV shows** makes one list for both libraries (a collection in each, and one playlist or two). Already have a Movies list and a TV list with the same source? The **Pair** button on its row joins them.
+Type **Movies + TV shows** makes one list for both libraries (a collection in each, and one playlist or two). Already have a Movies list and a TV list with the same source? The **Pair** button on its row joins them (or tick any Movies list and TV list and press **Pair** in the bar). **Combined** (Source) makes one list from several of yours; **Sort** orders any list by title, year, rating, Plex data, runtime or at random; **Fold into a title set...** turns several hand-made lists into one title set. A second JustWatch/Reelgood/Netflix account: Sessions → Add session → *Another account on*.
 
 | Name | Source | Outputs |
 |---|---|---|
