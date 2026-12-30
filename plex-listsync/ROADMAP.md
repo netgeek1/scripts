@@ -267,9 +267,10 @@ server, and have their own visibility. A new output, next to collections, playli
 - ~~A Movies + TV list with one playlist builds one playlist in Plex~~ (confirmed working).
 - ~~Merging lists: combined source, sort options, pair any two lists, fold into a title set, several accounts per
   site~~ (1.43.0).
-- **To confirm:** a second account on one site (Sessions: Another account on → Sign in fresh → Save session; a list
-  with that Account reads it, then the main one still reads).
-- **To confirm:** Sort by a Plex field (e.g. Unwatched first) and by a TMDb field (e.g. TMDb rating) on a real list.
+- ~~A second account on one site~~ (confirmed working).
+- ~~Sort not applied~~ (1.43.1: the merged titles are sorted) and ~~sortable columns on every table~~ (1.43.1).
+- **To confirm:** Sort shows on the titles page and the Plex List order (Run now: the log says "order: N move(s)"),
+  for a Plex sort (Unwatched first), a TMDb sort (TMDb rating) and Title.
 
 ### Last on the list (moved here 2026-12-28)
 - ~~JustWatch new arrivals refused (HTTP 422)~~ (1.41.4's query shapes: confirmed working).
