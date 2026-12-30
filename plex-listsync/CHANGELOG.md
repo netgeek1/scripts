@@ -7,6 +7,16 @@ All notable changes, newest first. Two components are versioned separately:
 
 Versions follow `MAJOR.MINOR.PATCH`.
 
+## v1.43.1 — 2026-12-30 — Sort fixed; every table sorts by any column
+
+- **Fix: Sort had no effect on the titles page or the Plex List.** The run sorted each list, but putting a list's
+  titles together (both halves of a Movies + TV list, or one list) re-ordered them by their place on the service's
+  page. Now the merged titles are sorted by the list's Sort, so the page, the Plex List order and Plan follow it.
+- **Column headings sort** on every table: click for A to Z, again for Z to A, again for the original order. Numbers
+  and dates sort as such, empty cells last; detail rows stay with their row; a refreshed table keeps its sort. Display
+  only: the run order (⋮⋮ ▲ ▼) is unchanged.
+- 381 tests.
+
 ## v1.43.0 — 2026-12-28 — Combined lists, Sort, Fold, Pair any two, several accounts per site
 
 - **Combined** source: one list from several of your lists, taking turns from the top (or one after another), each
