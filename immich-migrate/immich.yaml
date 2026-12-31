@@ -1,0 +1,109 @@
+# Immich v3.4.3 for TrueNAS SCALE - "Install via YAML" (custom app)
+# Author: netgeek1 & Claude (Anthropic)
+# Images: the exact digests TrueNAS's own catalog app 1.14.81 used for Immich v3.4.3.
+# Before installing: replace the two CHANGE_ME passwords (letters and digits only;
+# Replace <datastore> with your datastore name
+# TrueNAS YAML apps do not expand variables, and a "$" would need to be written "$$").
+# Datasets (host paths) - create/empty them first, see the instructions:
+#   /mnt/<datastore>/immich/data     library      owner 568:568 (apps)
+#   /mnt/<datastore>/immich/pgData   database     owner 999:999, must be EMPTY for a fresh v3.4.3
+#   /mnt/<datastore>/immich/mlcache  ML models    owner 568:568 (apps)
+#
+# ls -la /mnt/<datastore>/immich/pgData /mnt/<datastore>/immich/data
+# Snapshot first (Datasets -> <datastore>/immich/pgData -> Create Snapshot), then:
+# sudo rm -rf /mnt/<datastore>/immich/pgData/*          # removes the old "18" folder
+# sudo mkdir -p /mnt/<datastore>/immich/mlcache
+# sudo chown 999:999 /mnt/<datastore>/immich/pgData
+# sudo chown -R 568:568 /mnt/<datastore>/immich/data /mnt/<datastore>/immich/mlcache
+#
+services:
+  server:
+    image: ghcr.io/immich-app/immich-server:v3.4.3@sha256:28d427a66d98fd2812211fb596639eab213d3450472b458601cf8de8d2e81440
+    user: "568:568"
+    restart: unless-stopped
+    ports:
+      - "30041:30041"
+    environment:
+      TZ: America/New_York
+      IMMICH_PORT: "30041"
+      IMMICH_LOG_LEVEL: log
+      IMMICH_MACHINE_LEARNING_URL: http://machine-learning:32002
+      DB_HOSTNAME: database
+      DB_PORT: "5432"
+      DB_USERNAME: immich
+      DB_PASSWORD: CHANGE_ME_DB_PASSWORD
+      DB_DATABASE_NAME: immich
+      REDIS_HOSTNAME: redis
+      REDIS_PORT: "6379"
+      REDIS_PASSWORD: CHANGE_ME_REDIS_PASSWORD
+    volumes:
+      - /mnt/<datastore>/immich/data:/data
+      - /etc/localtime:/etc/localtime:ro
+    depends_on:
+      database:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "immich-healthcheck"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 60s
+
+  machine-learning:
+    image: ghcr.io/immich-app/immich-machine-learning:v3.4.3@sha256:a8a8c972335745250e80b45d4bbaa5f011c3d66f17729f4ecb0ce9147d07525d
+    user: "568:568"
+    restart: unless-stopped
+    environment:
+      TZ: America/New_York
+      IMMICH_HOST: 0.0.0.0          # listen on IPv4 (the default "::" fails without IPv6)
+      IMMICH_PORT: "32002"
+      MACHINE_LEARNING_CACHE_FOLDER: /cache
+      HF_HOME: /cache
+      TRANSFORMERS_CACHE: /cache
+      MPLCONFIGDIR: /cache/matplotlib
+    volumes:
+      - /mnt/<datastore>/immich/mlcache:/cache
+    healthcheck:
+      test: ["CMD", "python3", "healthcheck.py"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 60s
+
+  redis:
+    image: ghcr.io/valkey-io/valkey:9.2.2@sha256:1789cb9924bde095461d6d1f4543deefa5929aaff7808a86f4b8f0f275a60b91
+    restart: unless-stopped
+    command: ["valkey-server", "--port", "6379", "--requirepass", "CHANGE_ME_REDIS_PASSWORD"]
+    environment:
+      REDISCLI_AUTH: CHANGE_ME_REDIS_PASSWORD
+    healthcheck:
+      test: ["CMD", "valkey-cli", "-h", "127.0.0.1", "-p", "6379", "ping"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+  database:
+    image: ghcr.io/immich-app/postgres:18-vectorchord1.5.0@sha256:4df0a91b3f7a220f214434a9578ef69c8c9ebb7ec6f596400a6e93447d805b15
+    user: "999:999"
+    restart: unless-stopped
+    shm_size: 256mb
+    stop_grace_period: 60s
+    environment:
+      TZ: America/New_York
+      PGDATA: /var/lib/postgresql/18/docker
+      POSTGRES_USER: immich
+      POSTGRES_PASSWORD: CHANGE_ME_DB_PASSWORD
+      POSTGRES_DB: immich
+      POSTGRES_INITDB_ARGS: "--data-checksums"
+      DB_STORAGE_TYPE: SSD
+    volumes:
+      - /mnt/<datastore>/immich/pgData:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "immich", "-d", "immich"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
