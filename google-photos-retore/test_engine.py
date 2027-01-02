@@ -1,5 +1,5 @@
 """Builds a made-up Takeout export plus own folders and checks the results."""
-import csv, hashlib, io, json, os, shutil, subprocess, sys, tempfile, unittest, zipfile
+import base64, csv, hashlib, io, json, os, shutil, subprocess, sys, tempfile, unittest, zipfile, zlib
 from pathlib import Path
 from PIL import Image, ImageDraw
 import google_photos_engine as g
@@ -7,6 +7,28 @@ import google_photos_engine as g
 TS = "1561939200"   # 2019-07-01 00:00:00 UTC = 2019-06-30 20:00 in New York
 ET = g.find_exiftool(os.environ.get("EXIFTOOL"))
 TRICKY = 'Tom &amp; Jerry & co. <b> Say "hi" $5 @home \\n not a break\nsecond line — café 日本'
+
+MP4 = zlib.decompress(base64.b64decode("""
+eNqNUglQU1cU/T//k3wikIBivhhC4hBBhRpQwQVJWJTFBdC4lGkxgYQGSUyaxDSASGIoixaLslocJVZBUBywI7VFbYJQlFqLCzSiY+OCAnVq0M
+EKCukP2AGt7fTOe+/ed9959953zwMAgJqsTJOlKKQSAMABNo1Nf4lsoR8AQFMkUqkKAACxRCUSAG8J1IstlwAQsI0JAd9GvbvnAP8pOGzEK+X8
+VMz+SJk6lhN6T7RL/7j5f/LS30wA8BQKlApMU4VihXLSjUsTd8HrEkEK33ZDInj37d7YRIANLWMbX5FALP/7RJUiEE5GbsT20kj+NoFYaMOAmZ
+KUbcmYMU0lGQs6uUxPwfgZVSAXJk8qymG7XEwft8HlCmWiGLNvKZQKwSTMZYww1b+0wvZoOhCJ6ci/EcTVfFUSXSITfrLw/USgViu2xggVAsUY
+2RqNJhgLDGOaRXceczliPf223A7z0LCI9bbqzuRPHU8P0oGWgjzAF4ThaWF4DAJizAJkGV8he1OgbU5LVMrHu/8mmC2xQjnGDDCBQ2w2FXtw0t
+v+iTjYWfr4EVw24UuSTuChQEwv3y5Q2hhdJBGOaZswJrOHMS7ny2TiyZ1AUsa/CJIsF2LUwoclAj62B78ByARMNTprA5y1ZjYbj8ziLEhAVtyV
+rIuN7dcPnwklP9pSX5NQf13vqeoS9Wh/vR1Z1l6zwf30vqVHux0aMuinZ0AAj1XoUBhlKTLnEDlOUKXINRSvvYbuYIzU3omZURf3u0MeDtF0Sl
+Gfwe+IeyERStL5k41FOsPOdhL46ntZTnehjGb3gY7lOfeX6ppcIzKToIcZlIUHjvZ35hpfZg54ZvRsulyBJDX4nD+2Guf7XBtLAqHjQV6v6ANk
+R92jrC5HnsXjjG6e3RxZL8pxBwd8Ij3mxkXgQtIbzI/vE1dG+IwEjlj/WPdCQbwZk+D9NLXXHcaZ19nzLOSwvPtTk1646gxZ09l46GsL/zctxV
+yFKFE1gwLTxdxb8itc45TuhJKALHZ9OrPsRFNIqYEonsExyNB0h+Kwa16haMAuJKQGXI3XakxhHnkvDbuIatODi40bHk0vTYuZ1XPo+EhuKUEz
+AtNwCCsH1B0xbyW7UvLpV+wdtXqHdFpm4eKDEaRzwXjqXi9t68Wu9ZnHws7+OPvZx7zomPjog0qSzhplUSPuIffYtwh5GrHHgtH6FRreAhBBI/
+AW1l6HQiiemsfJYc522f/88oV2/VWnFrBPNqeTye0oZc4rcGrJtnJNc3JTiphX1t3QVGOlnJwJcvb50L7UmL9YGl2xr6pF/4zfGSdraj2cH9QV
+aJZvyFjw7Lj16WPfarN3CBwFGDuC4KmJrIIXLhQIR+Tw4sog0sPI8hCgS1vush7hHT3WJ9XcbSTsHwmi7VB0TSVF1FSiMaeyAKA5wA0syWaYqF
+jWYho0+OweM9Zto4m1n43stPTkDC+F/XpzQL19fMkWKX1WXuiH8rjWI1OgfSD7q02PullE8jsPL8d+TGQQ7Gpu7W+ryRVTdhEeZK2tOxZ7Lmv3
+KL4q/qavix/X2rbkkO+mAuUyqUm5TKe2td0R/7LktXN2IaeyikxY2h335OqJCnmokXG+wkt3ZzRDcbaB1RtEeEq3kIN1pBIdb/G0pA416V5bM0
+dXtPsCmH/bolsUeKR2y+cDJ62Dgf7inzLSvDfHBtgzABo0FGDUhgfbIfsNLI6z0Uz/rEMo8XIpetw8M2mQ1xylcjLxE864qEM7wx7+XM1dUqeb
+PlQVbudWc5Zfr4QMnH6S/eiloHCIN3R4cBcZVZLbONlk7R7DQsYJOARxsk9AEqPjLvpo9R3F5RHz52+kz36+9TZ1bqqVOjelMavVMUPVBleqkd
+khZnYWjCeseFApBNzaG9HULlZhU3/qp01TQPMPfRWC3Y193If35piTIX8SOJzH6nVDhl5sBq75ZteG2yXGDvkJqSsDe8IaevsOtJ9KU5Xduevq
+fYOBstwJmlEfdBVk1mtQYqwa8WjjXXwS87qAUqZJP9pUt3rN8CkKX7Fm7+JC6a09puqzahEN+nMAcaoV0XAEv15/TnYxGoVwDEdE6KpN4X6zEP
+vsYs3ltjp7tK4pgt4Mc5cNRtYGLLnGPLfWYy2FqVf8Bcd2YEg="""))
 
 def pic(seed, fmt="JPEG", size=(320, 240), q=92):
     import random
@@ -85,8 +107,8 @@ class T(unittest.TestCase):
         for i,m in enumerate(cases):
             self.assertEqual(int((out/"Google Photos/Photos from 2019"/m).stat().st_mtime),1561939200+i*86400*40,m)
             self.assertIn("DateTimeOriginal",tags(out/"Google Photos/Photos from 2019"/m,"-DateTimeOriginal"),m)
-        self.assertEqual(tags(out/"Google Photos/Photos from 2019/IMG_2-edited.jpg","-DateTimeOriginal"),
-            {**tags(out/"Google Photos/Photos from 2019/IMG_2.jpg","-DateTimeOriginal"),"SourceFile":str(out/"Google Photos/Photos from 2019/IMG_2-edited.jpg")})
+        date=lambda n: tags(out/"Google Photos/Photos from 2019"/n,"-DateTimeOriginal")["DateTimeOriginal"]
+        self.assertEqual(date("IMG_2-edited.jpg"),date("IMG_2.jpg"))
         self.assertEqual([r["file"].split("/")[-1] for r in rows(out,"no_takeout_details")],["orphan.jpg"])
 
     def test_never_overwrites(self):
@@ -105,9 +127,7 @@ class T(unittest.TestCase):
             f[P+f"a.{ext}"]=pic(ext,fmt); f[P+f"a.{ext}.json"]=js(f"a.{ext}",description="hello")
         f[P+"liar.png"]=pic(9); f[P+"liar.png.json"]=js("liar.png",description="hello")
         f[P+"broken.jpg"]=b"not a picture at all"; f[P+"broken.jpg.json"]=js("broken.jpg",description="hello")
-        v=self.t/"v.mp4"
-        r=subprocess.run(["ffmpeg","-v","error","-f","lavfi","-i","testsrc=d=1:s=64x64",str(v)])
-        vid=v.read_bytes(); f[P+"IMG_9.jpg"]=pic(10); f[P+"IMG_9.jpg.json"]=js("IMG_9.jpg",description="hello"); f[P+"IMG_9.MP4"]=vid
+        vid=MP4; f[P+"IMG_9.jpg"]=pic(10); f[P+"IMG_9.jpg.json"]=js("IMG_9.jpg",description="hello"); f[P+"IMG_9.MP4"]=vid
         self.zip(f); out,s=self.go(); d=out/"Google Photos/Photos from 2019"
         for n in ("a.png","a.webp","a.tif","a.gif"):
             t=tags(d/n,"-DateTimeOriginal","-GPSLatitude","-GPSLongitude","-Description"); self.assertTrue(t["DateTimeOriginal"].startswith("2019:06:30 20:00"),n)
@@ -119,6 +139,19 @@ class T(unittest.TestCase):
         self.assertEqual(t["CreationDate"],"2019:06:30 20:00:00-04:00"); self.assertAlmostEqual(float(t["GPSLongitude"]),-74.25,3); self.assertEqual(t["Description"],"hello")
         raw=subprocess.run(ET+["-s3","-QuickTime:CreateDate",str(d/"IMG_9.MP4")],capture_output=True,text=True).stdout.strip()
         self.assertEqual(raw,"2019:07:01 00:00:00")   # stored as UTC, as the format requires
+
+    def test_heic(self):
+        try:
+            import pillow_heif
+            pillow_heif.register_heif_opener()
+        except Exception as e: self.skipTest(f"HEIC support is not available: {e}")
+        a=pic(80,"HEIF"); before=Image.open(io.BytesIO(a)).convert("RGB").tobytes(); P="Photos from 2019/"
+        self.zip({P+"IMG_7.HEIC":a,P+"IMG_7.HEIC.supplemental-metadata.json":js("IMG_7.HEIC",description="hello",people=["Al"]),P+"IMG_7.MP4":MP4})
+        self.own({"Pets/caf\u00e9 dog.heic":a}); out,s=self.go(); p=out/"Pets/caf\u00e9 dog.heic"
+        t=tags(p,"-DateTimeOriginal","-GPSLongitude","-ImageDescription","-TagsList")
+        self.assertEqual((t["DateTimeOriginal"],t["ImageDescription"]),("2019:06:30 20:00:00","hello")); self.assertAlmostEqual(t["GPSLongitude"],-74.25,3)
+        with Image.open(p) as im: self.assertEqual(im.convert("RGB").tobytes(),before)
+        self.assertTrue(tags(out/"Google Photos/Photos from 2019/IMG_7.MP4","-CreationDate")["CreationDate"].startswith("2019:06:30"))
 
     def test_lookalike_dupes_collisions_trash(self):
         a=pic(50,size=(1600,1200)); im=Image.open(io.BytesIO(a)).resize((800,600)); b=io.BytesIO(); im.save(b,"JPEG",quality=60)
@@ -163,11 +196,16 @@ class T(unittest.TestCase):
 
     def test_bad_zips(self):
         self.zip({"Photos from 2019/a.jpg":pic(1)},1); self.zip({"Photos from 2019/b.jpg":pic(2)},3)
-        out,s=self.go(); self.assertTrue(any("002 missing" in r["warning"] for r in rows(out,"warnings")))
+        with self.assertRaisesRegex(g.RestoreError,"002 are missing"): self.go()
+        self.assertEqual(list((self.t/"out").rglob("*.jpg")),[])
+        out,s=self.go(allow_missing=True); self.assertTrue(any("002 missing" in r["warning"] for r in rows(out,"warnings")))
         (self.t/"in/takeout-20261231T000000Z-002.zip").write_bytes(b"PK junk")
         with self.assertRaisesRegex(g.RestoreError,"damaged"): self.go(out="o2")
         os.remove(self.t/"in/takeout-20261231T000000Z-002.zip")
+        shutil.copy(self.t/"in/takeout-20261231T000000Z-001.zip",self.t/"in/takeout-20261231T000000Z-001 (1).zip"); self.logs.clear()
+        self.go(out="o3",allow_missing=True)
+        self.assertIn("Not a numbered part: takeout-20261231T000000Z-001 (1).zip: 1 photos and videos, 1 of them also in another zip",self.logs)
         with zipfile.ZipFile(self.t/"in/evil.zip","w") as z: z.writestr("Takeout/Google Photos/../../../../evil/x.jpg",pic(3))
-        out,s=self.go(out="o4"); self.assertTrue((out/"Google Photos/evil/x.jpg").exists())
+        out,s=self.go(out="o4",allow_missing=True); self.assertTrue((out/"Google Photos/evil/x.jpg").exists())
 
-if __name__=="__main__": unittest.main(verbosity=1)
+if __name__=="__main__": unittest.main(testRunner=unittest.TextTestRunner(stream=sys.stdout, verbosity=2))
