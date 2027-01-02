@@ -1,4 +1,4 @@
-# Google Photos Restore: shared engine 2.0.0
+# Google Photos Restore: shared engine 2.1.1
 
 Author: netgeek1 & Claude (Anthropic) | License: MIT
 
@@ -19,9 +19,30 @@ If you have the same photo in two of your folders, both are kept.
 - A date, location or description already inside a file is never replaced. Differences are listed in `kept_yours.csv`.
 - Every write is read back. If the details did not stick, they go in an `.xmp` file next to the photo, which Immich reads.
 - File types that cannot hold the details (BMP, AVI, MKV, camera RAW and others) also get an `.xmp` file.
+- A real run will not start if numbered Takeout parts are missing. Google can put a photo and its details in different parts. A missing LAST part cannot be detected, so compare with Google's download list.
 - Photos in Google's trash are left out unless you use `--include-trashed`.
 
-## Requirements
+## Portable edition (Windows)
+For a 64-bit Windows 10, 11 or Server 2016+ PC where nothing should be installed. Python, Pillow, HEIC support and ExifTool are in the `runtime` folder.
+
+1. Right-click the downloaded zip, choose Properties, tick **Unblock** if it is there, then extract the whole zip. A USB drive or network folder is fine.
+2. Double-click `Start.cmd`.
+
+It writes only to its own `_test` folder (logs and saved folder choices) and to the output folder you choose. To remove it, delete the folder. To test a new version, replace the `.py` files and `build.ps1`.
+
+## Windows test bench: `build.ps1`
+Keep `build.ps1`, `google_photos_engine.py` and `test_engine.py` in the same folder, then run:
+
+    powershell -ExecutionPolicy Bypass -File .\build.ps1
+
+- Works with Windows PowerShell 5.1 and later, on 64-bit Windows. No administrator rights needed.
+- Uses Python 3.10 to 3.14 if you have it. Otherwise it installs Python 3.13 for your user, after checking the installer's signature.
+- Installs Pillow, pillow-heif, tzdata and the current ExifTool (checksum verified) in a `_test` folder beside it.
+- Runs the self-tests the first time, then shows a menu: choose folders, dry run, real run, reports, collect logs, clean up.
+- It runs the `.py` files directly. To test a new version, replace them and run it again. It does not make an EXE yet.
+- Without the menu: `-Action Setup|Test|DryRun|Run|Results|Clean`, with `-Takeout`, `-Own`, `-Out`, `-TimeZone`, `-AllowMissing`, and `-Yes` to skip the question before a real run. Separate several `-Own` folders with commas.
+
+## Requirements (without build.ps1)
 - Python 3.9 or newer
 - ExifTool (tested with 12.76 and 13.42)
 - Optional: `pip install pillow pillow-heif` for the look-alike report
@@ -39,6 +60,7 @@ If you have the same photo in two of your folders, both are kept.
 | `--no-people`, `--no-albums` | Leave out people or album tags |
 | `--no-similar` | Skip the look-alike report (faster) |
 | `--include-trashed` | Include photos from Google's trash |
+| `--allow-missing` | Run even if Takeout parts are missing |
 | `--exiftool PATH`, `--workers N` | ExifTool location, number of parallel jobs |
 | `--cleanup OUTPUT` | Remove unfinished copies |
 
