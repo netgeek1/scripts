@@ -202,10 +202,48 @@ class T(unittest.TestCase):
         (self.t/"in/takeout-20261231T000000Z-002.zip").write_bytes(b"PK junk")
         with self.assertRaisesRegex(g.RestoreError,"damaged"): self.go(out="o2")
         os.remove(self.t/"in/takeout-20261231T000000Z-002.zip")
-        shutil.copy(self.t/"in/takeout-20261231T000000Z-001.zip",self.t/"in/takeout-20261231T000000Z-001 (1).zip"); self.logs.clear()
+        shutil.copy(self.t/"in/takeout-20261231T000000Z-001.zip",self.t/"in/old photos.zip"); self.logs.clear()
         self.go(out="o3",allow_missing=True)
-        self.assertIn("Not a numbered part: takeout-20261231T000000Z-001 (1).zip: 1 photos and videos, 1 of them also in another zip",self.logs)
+        self.assertIn("Not a numbered part: old photos.zip: 1 photos and videos, 1 of them also in another zip",self.logs)
         with zipfile.ZipFile(self.t/"in/evil.zip","w") as z: z.writestr("Takeout/Google Photos/../../../../evil/x.jpg",pic(3))
         out,s=self.go(out="o4",allow_missing=True); self.assertTrue((out/"Google Photos/evil/x.jpg").exists())
+
+    def test_messy_pile(self):
+        P="Takeout/Google Photos/Photos from 2019/"; a,b,c,d,e=(pic(400+i) for i in range(5))
+        def z(path, files):
+            p=self.t/"own"/path; p.parent.mkdir(parents=True,exist_ok=True)
+            with zipfile.ZipFile(p,"w") as f:
+                for k,v in files.items(): f.writestr(k,v)
+        self.own({"Birds/hawk.jpg":a,"Dump/broken.zip":b"PK nope","Dump/x.rar":b"Rar!","Dump/notes.txt":b"hi","Dump/app.json":b'{"a":1}',
+            "Loose/beach.jpg":c,"Loose/beach.jpg.supplemental-metadata.json":js("beach.jpg",description="beside"),
+            "Old/Takeout/Google Photos/Trip/t.jpg":d,"Old/Takeout/Google Photos/Trip/t.jpg.json":js("t.jpg",description="unpacked"),
+            "Old/Takeout/Google Photos/Trip/metadata.json":b'{"title":"Trip"}', "Google Photos/mine.jpg":pic(450)})
+        z("Dump/takeout-20190101T000000Z-002.zip",{P+"IMG_1.jpg":a,P+"IMG_1.jpg.json":js("IMG_1.jpg",description="from pile"),"Takeout/Drive/scan.jpg":pic(451)})
+        z("Dump/wedding.zip",{"wedding/cake.jpg":b,"wedding/cake.jpg.xmp":b"","../../evil.jpg":pic(452),"more.zip":b"PK","__MACOSX/._cake.jpg":b"x"})
+        locked=self.t/"own/Dump/locked.zip"; z("Dump/locked.zip",{"secret.jpg":e}); raw=bytearray(locked.read_bytes())
+        raw[6]|=1; raw[raw.index(b"PK\x01\x02")+8]|=1; locked.write_bytes(raw)
+        before={p:hashlib.sha256(p.read_bytes()).hexdigest() for p in (self.t/"own").rglob("*") if p.is_file()}
+        k=g.Engine([],self.t/"out",[self.t/"own"],exiftool=os.environ.get("EXIFTOOL"),tz="America/New_York",log=self.logs.append)
+        k.plan(); k.run(); k.close(); out=self.t/"out"; self.assertEqual(rows(out,"failed"),[])
+        got=sorted(p.relative_to(out).as_posix() for p in out.rglob("*.jpg"))
+        self.assertEqual(got,sorted(["Birds/hawk.jpg","Dump/takeout-20190101T000000Z-002/Takeout/Drive/scan.jpg","Dump/wedding/cake.jpg","Dump/wedding/evil.jpg",
+            "Google Photos/Trip/t.jpg","Google Photos/mine.jpg","Loose/beach.jpg"]))
+        desc=lambda n: tags(out/n,"-Description").get("Description")
+        self.assertEqual([desc(n) for n in ("Birds/hawk.jpg","Loose/beach.jpg","Google Photos/Trip/t.jpg","Dump/wedding/cake.jpg")],["from pile","beside","unpacked",None])
+        why={r["file"].replace("\\","/").split("/")[-1]:r["reason"] for r in rows(out,"not_copied")}
+        self.assertIn("password",why["locked.zip!secret.jpg"]); self.assertEqual(why["broken.zip"],"damaged zip"); self.assertIn("only .zip",why["x.rar"])
+        self.assertEqual(why["wedding.zip!more.zip"],"zip inside a zip"); self.assertIn("app.json",why); self.assertNotIn("beach.jpg.supplemental-metadata.json",why)
+        self.assertEqual(k.gaps,[]); self.assertTrue(any("001 missing" in w for w in self.logs))
+        self.assertEqual(before,{p:hashlib.sha256(p.read_bytes()).hexdigest() for p in before})
+
+    def test_exports_stay_apart(self):
+        P="Takeout/Google Photos/Photos from 2019/"
+        for n,ts,seed in (("mine","1561939200",1),("hers","1551939200",2)):
+            with zipfile.ZipFile(self.t/"in"/f"{n}.zip","w") as z: z.writestr(P+"IMG_1.jpg",pic(seed)); z.writestr(P+"IMG_1.jpg.json",js("IMG_1.jpg",ts,description=n))
+        with zipfile.ZipFile(self.t/"in"/"third.zip","w") as z: z.writestr(P+"IMG_1.jpg",pic(3)); z.writestr(P+"IMG_2.jpg",pic(4))
+        with zipfile.ZipFile(self.t/"in"/"fourth.zip","w") as z: z.writestr(P+"IMG_2.jpg.json",js("IMG_2.jpg",description="lent"))
+        out,s=self.go(); got={hashlib.sha256(Image.open(p).tobytes()).hexdigest():tags(p,"-Description").get("Description") for p in out.rglob("*.jpg")}
+        self.assertEqual([got[hashlib.sha256(Image.open(io.BytesIO(pic(i))).tobytes()).hexdigest()] for i in (1,2,3,4)],["mine","hers",None,"lent"])
+        self.assertEqual(len(rows(out,"borrowed_details")),1)
 
 if __name__=="__main__": unittest.main(testRunner=unittest.TextTestRunner(stream=sys.stdout, verbosity=2))
