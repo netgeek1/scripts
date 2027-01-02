@@ -1,5 +1,25 @@
 # Quick start
 
+Takeout mixed in with years of other folders and zips? Type `-` when asked for the Takeout folder, and choose the top folder of the pile as your own folder. Run Krokiet on the output folder afterward, not on the pile.
+
+## Windows, portable edition
+1. Extract the whole zip and double-click `Start.cmd`.
+2. Wait for "All self-tests passed", then continue from step 3 of the next section.
+
+
+## Windows
+1. Put all the files in one folder, for example `C:\GooglePhotosRestore`.
+   Keep all parts of the Takeout export together in their own folder.
+2. Open PowerShell in that folder and run:
+
+       powershell -ExecutionPolicy Bypass -File .\build.ps1
+
+3. Wait for "All self-tests passed", then choose **2** to pick your folders and **3** for a dry run.
+4. Choose **5** to open the reports and check `plan.csv`. If it looks right, choose **4** for the real run.
+5. If something goes wrong, choose **6** and send the zip it makes.
+
+## Linux or macOS
+
 1. Put all your Takeout zips in one folder. Keep every part of the export together.
 2. Install ExifTool. Optional: `pip install pillow pillow-heif`
 3. Do a dry run. It copies nothing:
