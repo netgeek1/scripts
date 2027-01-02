@@ -1,4 +1,4 @@
-# Google Photos Restore: shared engine 2.1.1
+# Google Photos Restore: shared engine 2.2.0
 
 Author: netgeek1 & Claude (Anthropic) | License: MIT
 
@@ -12,14 +12,22 @@ Merges a Google Takeout export with your own photo folders into one clean folder
 | Only your folders | Copied as it is |
 | Only Takeout | `Google Photos/<album or year folder>/`, with Google's details written in |
 
-If you have the same photo in two of your folders, both are kept.
+If you have the same photo in two of your folders, both are kept. Identical copies stay identical in the output, so a duplicate finder such as Krokiet can clean them up there afterward.
+
+## Messy folders are fine
+Point `--own` at the top folder of a pile. `--takeout` is optional if your Takeout is in there too.
+- **Zips are opened.** `Trips/rome.zip` becomes the folder `Trips/rome/`.
+- **Takeout material is recognized**, zipped or unpacked, and treated as Takeout.
+- **Google's JSON files next to your own photos are used**, even outside a Takeout folder.
+- **Different exports are kept apart**, so two photos that are both called `IMG_0001.jpg` do not get each other's details. Details are taken from another export only if there is one clear answer; those are listed in `borrowed_details.csv`.
+- **Not opened:** other archives (RAR, 7z, tar), zips inside zips, and password-protected or damaged zips. They are listed in `not_copied.csv`.
 
 ## Rules
 - Your folders and the Takeout zips are only read, never changed.
 - A date, location or description already inside a file is never replaced. Differences are listed in `kept_yours.csv`.
 - Every write is read back. If the details did not stick, they go in an `.xmp` file next to the photo, which Immich reads.
 - File types that cannot hold the details (BMP, AVI, MKV, camera RAW and others) also get an `.xmp` file.
-- A real run will not start if numbered Takeout parts are missing. Google can put a photo and its details in different parts. A missing LAST part cannot be detected, so compare with Google's download list.
+- A real run will not start if numbered parts are missing from the export in your Takeout folder. For old exports found in your own folders it only warns. Google can put a photo and its details in different parts. A missing LAST part cannot be detected, so compare with Google's download list.
 - Photos in Google's trash are left out unless you use `--include-trashed`.
 
 ## Portable edition (Windows)
@@ -76,7 +84,9 @@ A report only appears if it has something in it.
 | `kept_yours.csv` | Where your file and Google disagreed |
 | `own_duplicates.csv` | Photos that are in your folders more than once |
 | `no_takeout_details.csv` | Takeout photos that came without details |
-| `sidecars.csv`, `not_copied.csv`, `warnings.csv`, `failed.csv` | As named |
+| `borrowed_details.csv` | Takeout files whose details came from a different export |
+| `not_copied.csv` | Everything in your folders that was left out, and why |
+| `sidecars.csv`, `warnings.csv`, `failed.csv` | As named |
 
 ## Disk space
 A warning appears when the output drive has 10% or less free, or will have after the run. The run will not start if the photos do not fit.
