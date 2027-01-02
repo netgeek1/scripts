@@ -12,6 +12,7 @@ photo folders, and builds one clean output folder:
     name and folder, with Google's date, location, description, people, albums
   * photos that are only in Takeout go under "Google Photos/<album or year>/"
   * photos that are only in your folders are copied as they are
+  * zips in your folders are opened, and Takeout material in them is recognized
   * existing dates, locations and descriptions inside a file are never replaced
 
 Sources are only ever read. Python standard library plus ExifTool; Pillow
@@ -37,7 +38,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path, PurePosixPath
 
-__version__ = "2.1.1"
+__version__ = "2.2.0"
 
 # How each type gets its metadata. Anything else that is media gets an .xmp
 # sidecar, because ExifTool cannot (or should not) write inside it.
@@ -55,6 +56,9 @@ EDITED_SUFFIXES = ("-edited", "-bearbeitet", "-modifié", "-editado", "-modifica
                    "-redigerad", "-edytowane", "-編集済み")
 YEAR_FOLDER = re.compile(r"^(Photos from|Fotos von|Photos de|Fotos de|Foto del|Foto's uit) \d{4}$", re.I)
 PHOTOS_ROOT = re.compile(r"google.*(photo|foto)", re.I)
+PHOTOS_EXACT = re.compile(r"^google[ _]?(photos|fotos|foto|foto's|photo)$", re.I)
+NUMBERED = re.compile(r"^(takeout-.+)-(\d{3})(?: ?\(\d+\))?\.zip$", re.I)
+OTHER_ARCHIVES = (".rar", ".7z", ".tar", ".tgz", ".gz", ".bz2", ".xz", ".iso")
 COUNTER = re.compile(r"^(.*)\((\d+)\)$", re.S)
 REPORT_DIR = "_report"
 LOW_SPACE = 0.10
@@ -217,6 +221,8 @@ class Entry:
     mtime: float = 0.0
     sha: str = ""
     owner: int = 0          # which of the person's folders it came from
+    rel: str = ""           # where it belongs under that folder (differs from path inside a zip)
+    export: str = ""        # which Takeout export it belongs to
 
     @property
     def name(self):
@@ -284,14 +290,26 @@ class Meta:
         self.archived = self.archived or o.archived
 
 
+def google_root(parts):
+    """Position of the Google Photos folder in a path, and whether a Takeout folder holds it."""
+    for n, x in enumerate(parts):
+        if n and parts[n - 1].lower().startswith("takeout") and PHOTOS_ROOT.search(x):
+            return n, True
+        if PHOTOS_EXACT.match(x):
+            return n, False
+    return None, False
+
+
+def is_details(d):
+    return isinstance(d, dict) and "photoTakenTime" in d
+
+
 def parse_json(d):
     m = Meta()
-    for key in ("photoTakenTime", "creationTime"):
-        try:
-            m.ts = float(d[key]["timestamp"])
-            break
-        except (KeyError, TypeError, ValueError):
-            continue
+    try:        # creationTime is only the upload date, so it is not used
+        m.ts = float(d["photoTakenTime"]["timestamp"])
+    except (KeyError, TypeError, ValueError):
+        pass
     for key in ("geoData", "geoDataExif"):
         g = d.get(key) or {}
         try:
@@ -413,7 +431,7 @@ class Item:
     entry: Entry
     origin: str             # both | own | takeout
     meta: Meta = None
-    sidecar: str = ""       # an existing .xmp next to the person's own file
+    sidecar: Entry = None   # an existing .xmp next to the person's own file
     twin: str = ""          # where the same photo is in Takeout
 
 
@@ -471,8 +489,8 @@ class Engine:
 
     # ---- scanning ----
     def check_paths(self):
-        if not self.takeout:
-            raise RestoreError("Choose the folder that holds your Takeout zips.")
+        if not self.takeout and not self.own:
+            raise RestoreError("Choose the folder that holds your Takeout zips, or your own photo folders.")
         for p in self.takeout + self.own:
             if not p.exists():
                 raise RestoreError(f"Not found: {p}")
@@ -488,18 +506,20 @@ class Engine:
                     raise RestoreError(f"These folders overlap: {a} and {b}")
         for a in self.own:
             for b in self.takeout:
-                if a == b or a in b.parents or (b in a.parents and b.is_dir()):
-                    raise RestoreError(f"Keep your own photos and Takeout apart: {a} and {b} overlap.")
+                if a == b or (b in a.parents and b.is_dir()):
+                    raise RestoreError(f"{a} is also your Takeout folder. Give it only as one of your own folders; "
+                                       "Takeout zips in there are found automatically.")
 
-    def walk(self, root, owner=0):
+    def walk(self, root, owner=0, skip=()):
         def fail(e):
             raise RestoreError(f"Cannot read a folder: {e}")
         for d, dirs, files in os.walk(root, onerror=fail):
             self.check()
-            dirs[:] = sorted(x for x in dirs if x not in ("@eaDir", ".Trash", "$RECYCLE.BIN", ".git"))
+            dirs[:] = sorted(x for x in dirs if x not in ("@eaDir", ".Trash", "$RECYCLE.BIN", ".git", "__MACOSX")
+                             and not (skip and (Path(d) / x) in skip))
             for f in sorted(files):
                 p = Path(d) / f
-                if f.startswith("._") or not p.is_file():
+                if f.startswith("._") or p in skip or not p.is_file():
                     continue
                 st = p.stat()
                 yield Entry(str(root), p.relative_to(root).as_posix(), st.st_size, False,
@@ -519,36 +539,148 @@ class Engine:
                     raise RestoreError(f"{e.name}: .tgz exports are not supported. Extract it first, "
                                        "or export again as .zip.")
                 else:
+                    e.export = str(t)
                     entries.append(e)
-        self.missing_parts(zips)
         for z in zips:
             self.check()
             try:
-                with zipfile.ZipFile(z) as f:
-                    for i in f.infolist():
-                        if not i.is_dir():
-                            entries.append(Entry(str(z), i.filename, i.file_size, True, crc=i.CRC))
+                entries += self.list_zip(z, self.export_of(z))
             except (zipfile.BadZipFile, OSError) as err:
                 raise RestoreError(f"{z.name} is damaged or incomplete ({err}). Download it again.")
         inside = [e for e in entries if any(PHOTOS_ROOT.search(x) for x in PurePosixPath(e.path).parts[:-1])]
         entries = inside or entries
         self.log(f"Takeout: {len(zips)} zip(s), {len(entries)} files")
-        return entries
+        return zips, entries
 
-    def missing_parts(self, zips):
+    @staticmethod
+    def export_of(z):
+        """Numbered parts belong together; any other zip stands on its own."""
+        m = NUMBERED.match(z.name)
+        return m.group(1).lower() if m else str(z)
+
+    def list_zip(self, z, export="", owner=0):
+        found = []
+        with zipfile.ZipFile(z) as f:
+            for i in f.infolist():
+                parts = PurePosixPath(i.filename).parts
+                if i.is_dir() or not parts or "__MACOSX" in parts or parts[-1].startswith("._"):
+                    continue
+                e = Entry(str(z), i.filename, i.file_size, True, crc=i.CRC, owner=owner, export=export)
+                try:
+                    e.mtime = time.mktime(i.date_time + (0, 0, -1))
+                except (ValueError, OverflowError):
+                    pass
+                if i.flag_bits & 1:
+                    self.left_out(e, "password-protected zip", media_only=True)
+                elif i.compress_type not in (0, 8, 12, 14):
+                    self.left_out(e, "zip uses a compression this tool cannot read; extract it by hand", media_only=True)
+                else:
+                    found.append(e)
+        return found
+
+    def left_out(self, e, reason, media_only=False):
+        if media_only and e.ext not in MEDIA_EXTS:
+            return
+        self.stats["photos_not_read" if e.ext in MEDIA_EXTS else "own_not_photos"] += 1
+        self.rows["not_copied"].append({"file": e.where, "reason": reason})
+
+    def scan_own(self):
+        """Read the person's folders, open the zips in them, and pick out any Takeout material."""
+        own, details, xmps, found, zips = [], [], {}, [], []
+        opened = archives = 0
+        for i, root in enumerate(self.own):
+            loose = []
+            for e in self.walk(root, i, set(self.takeout)):
+                e.rel = e.path
+                low = e.name.lower()
+                if low.endswith(".zip"):
+                    z = root / e.path
+                    try:
+                        inside = self.list_zip(z, self.export_of(z), i)
+                    except (zipfile.BadZipFile, OSError) as err:
+                        self.warn(f"{e.where} is damaged or not really a zip, so it was not read: {err}")
+                        self.left_out(e, "damaged zip")
+                        continue
+                    opened += 1
+                    if any(google_root(PurePosixPath(x.path).parts[:-1])[0] is not None for x in inside) or \
+                            NUMBERED.match(z.name):
+                        # A Takeout zip can also hold other Google products; those count as the person's own files.
+                        zips.append(z)
+                    base = PurePosixPath(e.path).with_suffix("")
+                    for x in inside:
+                        p = PurePosixPath(x.path)
+                        if google_root(p.parts[:-1])[0] is not None:
+                            found.append(x)
+                            continue
+                        parts = p.parts[1:] if len(p.parts) > 1 and p.parts[0].casefold() == base.name.casefold() else p.parts
+                        x.rel = str(base.joinpath(*[y for y in parts if y not in ("/", "..")]))
+                        loose.append(x)
+                else:
+                    loose.append(e)
+            # An unpacked Takeout: "Takeout/Google Photos", or "Google Photos" that holds Google's JSON files.
+            def root_of(x):
+                parts = PurePosixPath(x.path).parts
+                n, sure = google_root(parts[:-1])
+                return (None, False) if n is None or x.zipped else ("/".join(parts[:n + 1]), sure)
+            sure = set()
+            for x in loose:
+                g, known = root_of(x)
+                if g is not None and g not in sure and (known or (x.ext == ".json" and self.peek(x))):
+                    sure.add(g)
+            for x in loose:
+                g, _ = root_of(x)
+                if g in sure:
+                    x.export = f"{x.container}/{g}"
+                    found.append(x)
+                elif x.ext in MEDIA_EXTS:
+                    own.append(x)
+                elif x.ext == ".json":
+                    details.append(x)
+                elif x.ext == ".xmp":
+                    xmps[(i, x.rel.casefold())] = x
+                elif x.ext == ".zip":
+                    self.warn(f"A zip inside a zip was not read: {x.where}")
+                    self.left_out(x, "zip inside a zip")
+                elif x.name.lower().endswith(OTHER_ARCHIVES):
+                    archives += 1
+                    self.left_out(x, "archive was not opened (only .zip is supported)")
+                else:
+                    self.left_out(x, "not a photo or video")
+        if archives:
+            self.warn(f"{archives} archive(s) that are not .zip were not opened. They are listed in not_copied.csv.")
+        if self.stats["photos_not_read"]:
+            self.warn(f"{self.stats['photos_not_read']} photos or videos inside zips could not be read. "
+                      "They are listed in not_copied.csv.")
+        if self.own:
+            self.log(f"Your folders: {opened} zip(s) opened, {len(own)} photos and videos")
+        if found:
+            self.log(f"Takeout material found in your folders: {len(zips)} zip(s), {len(found)} files")
+        return own, details, xmps, zips, found
+
+    def peek(self, e):
+        try:
+            with self.reader.open(e) as f:
+                return is_details(json.loads(f.read().decode("utf-8-sig")))
+        except Exception:
+            return False
+
+    def missing_parts(self, zips, must):
+        """Gaps stop a real run only for exports in the Takeout folder, not for old strays in a pile."""
         groups = defaultdict(set)
         for z in zips:
-            m = re.match(r"^(takeout-.+)-(\d{3})\.zip$", z.name, re.I)
+            m = NUMBERED.match(z.name)
             if m:
                 groups[m.group(1)].add(int(m.group(2)))
             else:
                 self.unnumbered.append(str(z))
+        required = {m.group(1) for m in (NUMBERED.match(z.name) for z in must) if m}
         for g, nums in groups.items():
             gap = sorted(set(range(1, max(nums) + 1)) - nums)
             self.log(f"{g}: found part(s) {', '.join(f'{x:03d}' for x in sorted(nums))}. "
                      "Check that the last one is also the last in Google's download list.")
             if gap:
-                self.gaps += [f"{x:03d}" for x in gap]
+                if g in required:
+                    self.gaps += [f"{x:03d}" for x in gap]
                 self.warn(f"{g}: part(s) {', '.join(f'{x:03d}' for x in gap)} missing. "
                           "Photos or their details in those parts will be left out.")
 
@@ -557,30 +689,51 @@ class Engine:
         self.rows["warnings"].append({"warning": msg})
         self.log("WARNING: " + msg)
 
-    def read_takeout(self, entries):
-        """Pair every Takeout photo with its details. JSON may sit in another zip part."""
+    def load_details(self, jsons, stage, key):
+        """Index JSON files by folder. Returns photo details and album titles."""
         folders, album = defaultdict(FolderIndex), {}
-        jsons = [e for e in entries if e.ext == ".json"]
 
         def load(e):
             try:
                 with self.reader.open(e) as f:
                     return e, json.loads(f.read().decode("utf-8-sig"))
-            except (ValueError, OSError, zipfile.BadZipFile) as err:
+            except Exception as err:
                 return e, err
-        for e, d in self.pool("Reading Takeout details", load, jsons):
+        for e, d in self.pool(stage, load, jsons):
             if isinstance(d, Exception):
-                self.warn(f"Cannot read {e.where}: {d}")
-            elif isinstance(d, dict):
-                if "photoTakenTime" in d or "creationTime" in d:
-                    folders[e.folder].add(e.name, d)
-                elif d.get("title"):
-                    album[e.folder] = str(d["title"]).strip()
+                if e.export:
+                    self.warn(f"Cannot read {e.where}: {d}")
+                else:
+                    self.left_out(e, "not a photo or video")
+            elif isinstance(d, dict) and ("photoTakenTime" in d or (e.export and "creationTime" in d)):
+                folders[key(e)].add(e.name, d)
+            elif e.export:
+                if isinstance(d, dict) and d.get("title"):
+                    album[key(e)] = str(d["title"]).strip()
+            else:
+                self.left_out(e, "not a photo or video")
+        return folders, album
+
+    def read_takeout(self, entries):
+        """Pair every Takeout photo with its details. JSON may sit in another part of the same export."""
+        def key(e):
+            return e.export, e.folder
+        folders, album = self.load_details([e for e in entries if e.ext == ".json"], "Reading Takeout details", key)
+        others = defaultdict(list)
+        for (export, folder), index in folders.items():
+            others[folder].append((export, index))
         photos = []
         for e in entries:
             if e.ext not in MEDIA_EXTS:
                 continue
-            d = folders[e.folder].find(e.name) if e.folder in folders else None
+            d = folders[key(e)].find(e.name) if key(e) in folders else None
+            if d is None:
+                # Another export may have them, but only trust a single clear answer.
+                hits = [(x, h) for x, h in ((x, n.find(e.name)) for x, n in others.get(e.folder, ()) if x != e.export) if h]
+                if hits and len({str((h.get("photoTakenTime") or {}).get("timestamp")) for _, h in hits}) == 1:
+                    d = hits[0][1]
+                    self.stats["borrowed_details"] += 1
+                    self.rows["borrowed_details"].append({"file": e.where, "details_from": hits[0][0]})
             m = parse_json(d) if d else Meta()
             if d is None:
                 self.stats["takeout_without_details"] += 1
@@ -588,7 +741,7 @@ class Engine:
             if m.trashed and not self.include_trashed:
                 self.stats["skipped_trashed"] += 1
                 continue
-            title = album.get(e.folder)
+            title = album.get(key(e))
             if title and not YEAR_FOLDER.match(e.folder) and not YEAR_FOLDER.match(title):
                 m.albums.append(title)
             photos.append((e, m))
@@ -607,7 +760,9 @@ class Engine:
                     for block in iter(lambda: f.read(1 << 20), b""):
                         self.check()
                         h.update(block)
-            except (OSError, zipfile.BadZipFile, EOFError) as err:
+            except Cancelled:
+                raise
+            except Exception as err:
                 return e, None, err
             return e, h.hexdigest(), None
         for e, sha, err in self.pool("Comparing files", digest, work):
@@ -620,17 +775,14 @@ class Engine:
     def plan(self):
         self.check_paths()
         self.prepare_output()
-        takeout = self.read_takeout(self.scan_takeout())
-        own, sidecars = [], {}
-        for i, root in enumerate(self.own):
-            for e in self.walk(root, i):
-                if e.ext in MEDIA_EXTS:
-                    own.append(e)
-                elif e.ext == ".xmp":
-                    sidecars[(i, e.path.casefold())] = e
-                else:
-                    self.stats["own_not_photos"] += 1
-                    self.rows["not_copied"].append({"file": e.where, "reason": "not a photo or video"})
+        zips, entries = self.scan_takeout()
+        own, details, xmps, more_zips, found = self.scan_own()
+        self.missing_parts(zips + more_zips, zips)
+        takeout = self.read_takeout(entries + found)
+
+        def beside(e):
+            return e.owner, PurePosixPath(e.rel).parent.as_posix().casefold()
+        local, _ = self.load_details(details, "Reading details in your folders", beside)
         self.stats["own_files"] = len(own)
         if not takeout and not own:
             raise RestoreError("No photos or videos were found.")
@@ -655,20 +807,31 @@ class Engine:
                 again = sum(len(where[key(e)]) > 1 for e in inside)
                 self.log(f"Not a numbered part: {Path(z).name}: {len(inside)} photos and videos, "
                          f"{again} of them also in another zip")
-        if not own:
+        if not self.own:
             self.log("NOTE: none of your own folders were included, so only Google's file names are used.")
 
         names, mine = Names(), defaultdict(list)
         for e in own:
-            parts = list(PurePosixPath(e.path).parts)
+            parts = list(PurePosixPath(e.rel).parts)
             if len(self.own) > 1:
                 parts.insert(0, self.root_label(e.owner))
             hit = groups.get(e.sha) if e.sha else None
             dest = names.take(parts)
-            side = sidecars.get((e.owner, (e.path + ".xmp").casefold())) or \
-                sidecars.get((e.owner, str(PurePosixPath(e.path).with_suffix(".xmp")).casefold()))
-            self.items.append(Item(dest, e, "both" if hit else "own", hit[1] if hit else None,
-                                   side.where if side else "", hit[0].where if hit else ""))
+            side = xmps.get((e.owner, (e.rel + ".xmp").casefold())) or \
+                xmps.get((e.owner, str(PurePosixPath(e.rel).with_suffix(".xmp")).casefold()))
+            meta = None
+            if hit:
+                meta = Meta()
+                meta.merge(hit[1])
+            d = local[beside(e)].find(e.name) if beside(e) in local else None
+            if d:               # Google's JSON was lying next to the person's own file
+                near = parse_json(d)
+                self.stats["own_with_details"] += not hit
+                if meta:
+                    meta.merge(near)
+                else:
+                    meta = near
+            self.items.append(Item(dest, e, "both" if hit else "own", meta, side, hit[0].where if hit else ""))
             self.stats["matched" if hit else "own_only"] += 1
             if e.sha:
                 mine[e.sha].append(dest)
@@ -791,7 +954,7 @@ class Engine:
         h = hashlib.sha256(repr((__version__, self.people, self.albums, str(self.tz))).encode())
         for i in sorted(self.items, key=lambda x: x.dest):
             m = i.meta
-            h.update(repr((i.dest, i.entry.where, i.entry.size, i.entry.crc, i.entry.mtime, i.sidecar,
+            h.update(repr((i.dest, i.entry.where, i.entry.size, i.entry.crc, i.entry.mtime, i.sidecar and i.sidecar.where,
                            m and (m.ts, m.lat, m.lon, m.description, m.people, m.albums))).encode())
         return h.hexdigest()
 
@@ -807,7 +970,7 @@ class Engine:
 
     def write_plan(self):
         self.write_csv("plan", [{
-            "output": i.dest, "from": {"both": "your folder + Google details", "own": "your folder",
+            "output": i.dest, "from": {"both": "your folder + Google details", "own": "your folder" + (" + Google details beside it" if i.meta else ""),
                                        "takeout": "Takeout"}[i.origin],
             "source": i.entry.where, "same_photo_in_takeout": i.twin,
             "google_date_utc": self.utc(i.meta.ts) if i.meta else "",
@@ -818,7 +981,7 @@ class Engine:
 
     def write_reports(self):
         for n in ("warnings", "no_takeout_details", "not_copied", "own_duplicates", "look_alikes",
-                  "kept_yours", "sidecars", "failed"):
+                  "kept_yours", "sidecars", "borrowed_details", "failed"):
             self.write_csv(n, self.rows[n])
 
     # ---- doing it ----
@@ -910,7 +1073,8 @@ class Engine:
             part.unlink(missing_ok=True)
         side.unlink(missing_ok=True)
         if i.sidecar:
-            shutil.copyfile(i.sidecar, side)
+            with self.reader.open(i.sidecar) as src, open(side, "wb") as dst:
+                shutil.copyfileobj(src, dst)
         how = "copied"
         if i.meta:
             how = self.apply(i, dest, side, et)
@@ -1088,10 +1252,12 @@ SUMMARY = [
     ("takeout_files", "Photos and videos in Takeout"), ("takeout_duplicates", "  extra copies in Takeout, merged"),
     ("skipped_trashed", "  in Google's trash, left out"), ("own_files", "Photos and videos in your folders"),
     ("matched", "Yours that are also in Takeout (your name + Google's details)"),
-    ("own_only", "Only in your folders"), ("takeout_only", "Only in Takeout"),
+    ("own_only", "Only in your folders"), ("own_with_details", "  with Google's details lying next to them"), ("takeout_only", "Only in Takeout"),
     ("look_alikes", "Yours that look like a different Takeout file (look_alikes.csv)"),
     ("own_duplicate_sets", "Photos you have more than once (own_duplicates.csv)"),
     ("takeout_without_details", "Takeout files with no details (no_takeout_details.csv)"),
+    ("borrowed_details", "Takeout files whose details came from another export (borrowed_details.csv)"),
+    ("photos_not_read", "PHOTOS IN ZIPS THAT COULD NOT BE READ (not_copied.csv)"),
     ("favorites", "Google favorites (listed in plan.csv only)"), ("archived", "Google archived (listed in plan.csv only)"),
     ("output_files", "Files to save"), ("already_done", "Already saved by an earlier run"),
     ("written_inside", "Details written inside the file"), ("written_sidecar", "Details written to an .xmp next to it"),
@@ -1144,8 +1310,8 @@ def main(argv=None):
             n, freed = cleanup(a.cleanup)
             print(f"Removed {n} unfinished file(s), {human(freed)} freed.")
             return 0
-        if not a.takeout or not a.out:
-            ap.error("--takeout and --out are required")
+        if not (a.takeout or a.own) or not a.out:
+            ap.error("--out is required, and at least one --takeout or --own")
         disk_banner(a.out)
         last = [0.0]
 
