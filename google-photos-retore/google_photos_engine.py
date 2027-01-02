@@ -37,7 +37,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path, PurePosixPath
 
-__version__ = "2.0.0"
+__version__ = "2.1.1"
 
 # How each type gets its metadata. Anything else that is media gets an .xmp
 # sidecar, because ExifTool cannot (or should not) write inside it.
@@ -111,13 +111,24 @@ def cleanup(out):
 def find_exiftool(override=None):
     """Return the command that starts ExifTool, as a list."""
     base = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
+
+    def windows(folder):
+        # Start the bundled Perl directly: exiftool.exe only launches it, and would
+        # leave it running if a run is stopped.
+        files = Path(folder) / "exiftool_files"
+        if (files / "perl.exe").is_file() and (files / "exiftool.pl").is_file():
+            return [str(files / "perl.exe"), "-I", str(files / "lib"), str(files / "exiftool.pl")]
+        return None
     if override:
-        if Path(override).is_file() or shutil.which(override):
+        p = Path(override)
+        bundled = windows(p) or (windows(p.parent) if p.suffix.lower() == ".exe" else None)
+        if bundled:
+            return bundled
+        if p.is_file() or shutil.which(override):
             return [str(override)]
         raise RestoreError(f"ExifTool not found at: {override}")
-    files = base / "exiftool_files"
-    if (files / "perl.exe").is_file() and (files / "exiftool.pl").is_file():
-        return [str(files / "perl.exe"), "-I", str(files / "lib"), str(files / "exiftool.pl")]
+    if windows(base):
+        return windows(base)
     for c in (base / "exiftool.exe", base / "exiftool"):
         if c.is_file():
             return [str(c)]
@@ -413,7 +424,7 @@ class Engine:
     """plan() works out what to do; run() does it. progress(stage, done, total)."""
 
     def __init__(self, takeout, out, own=(), exiftool=None, tz=None, people=True, albums=True,
-                 similar=True, include_trashed=False, workers=None, log=print, progress=None, cancel=None):
+                 similar=True, include_trashed=False, workers=None, allow_missing=False, log=print, progress=None, cancel=None):
         self.takeout = [Path(t).resolve() for t in takeout]
         self.own = [Path(o).resolve() for o in own]
         self.out = Path(out).resolve()
@@ -421,6 +432,7 @@ class Engine:
         self.command = find_exiftool(exiftool)
         self.people, self.albums = people, albums
         self.similar, self.include_trashed = similar, include_trashed
+        self.allow_missing, self.gaps, self.unnumbered = allow_missing, [], []
         self.workers = workers or min(8, os.cpu_count() or 2)
         self.log, self.progress = log, progress or (lambda *a: None)
         self.cancel = cancel or threading.Event()
@@ -529,9 +541,14 @@ class Engine:
             m = re.match(r"^(takeout-.+)-(\d{3})\.zip$", z.name, re.I)
             if m:
                 groups[m.group(1)].add(int(m.group(2)))
+            else:
+                self.unnumbered.append(str(z))
         for g, nums in groups.items():
             gap = sorted(set(range(1, max(nums) + 1)) - nums)
+            self.log(f"{g}: found part(s) {', '.join(f'{x:03d}' for x in sorted(nums))}. "
+                     "Check that the last one is also the last in Google's download list.")
             if gap:
+                self.gaps += [f"{x:03d}" for x in gap]
                 self.warn(f"{g}: part(s) {', '.join(f'{x:03d}' for x in gap)} missing. "
                           "Photos or their details in those parts will be left out.")
 
@@ -629,6 +646,18 @@ class Engine:
             else:
                 groups[key(e)] = (e, m)
 
+        if self.unnumbered:
+            where = defaultdict(set)
+            for e, _ in takeout:
+                where[key(e)].add(e.container)
+            for z in self.unnumbered:
+                inside = [e for e, _ in takeout if e.container == z]
+                again = sum(len(where[key(e)]) > 1 for e in inside)
+                self.log(f"Not a numbered part: {Path(z).name}: {len(inside)} photos and videos, "
+                         f"{again} of them also in another zip")
+        if not own:
+            self.log("NOTE: none of your own folders were included, so only Google's file names are used.")
+
         names, mine = Names(), defaultdict(list)
         for e in own:
             parts = list(PurePosixPath(e.path).parts)
@@ -680,7 +709,7 @@ class Engine:
             import pillow_heif
             pillow_heif.register_heif_opener()
             heif = True
-        except ImportError:
+        except Exception:           # missing, or installed but unable to load
             heif = False
         import warnings
         warnings.simplefilter("ignore")
@@ -794,6 +823,10 @@ class Engine:
 
     # ---- doing it ----
     def run(self):
+        if self.gaps and not self.allow_missing:
+            raise RestoreError(f"Takeout part(s) {', '.join(self.gaps)} are missing, so nothing was copied. Add them "
+                               "to the Takeout folder first. To go ahead without them, use --allow-missing "
+                               "(build.ps1: -AllowMissing).")
         fp = self.fingerprint()
         saved = json.loads((self.report / "run.json").read_text(encoding="utf-8"))
         manifest, done = self.report / "done.jsonl", {}
@@ -1086,6 +1119,9 @@ def disk_banner(path):
 
 
 def main(argv=None):
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(errors="replace")    # odd file names must not stop a run
     ap = argparse.ArgumentParser(description="Merge Google Takeout with your own photo folders.")
     ap.add_argument("--takeout", action="append", default=[], help="folder of Takeout zips, one zip, or an extracted Takeout (repeatable)")
     ap.add_argument("--own", action="append", default=[], help="one of your own photo folders (repeatable)")
@@ -1096,6 +1132,7 @@ def main(argv=None):
     ap.add_argument("--no-albums", action="store_true", help="do not add album tags")
     ap.add_argument("--no-similar", action="store_true", help="skip the look-alike report (faster)")
     ap.add_argument("--include-trashed", action="store_true", help="include photos from Google's trash")
+    ap.add_argument("--allow-missing", action="store_true", help="run even if Takeout parts are missing")
     ap.add_argument("--exiftool", help="path to ExifTool")
     ap.add_argument("--workers", type=int, help="parallel jobs (default: up to 8)")
     ap.add_argument("--cleanup", metavar="OUTPUT_FOLDER", help="remove unfinished copies from an output folder")
@@ -1114,11 +1151,11 @@ def main(argv=None):
 
         def progress(stage, done, total):
             now = time.monotonic()
-            if done == total or now - last[0] > 2:
+            if done == total or now - last[0] > 5:
                 last[0] = now
                 print(f"  {stage}: {done}/{total}", flush=True)
         engine = Engine(a.takeout, a.out, a.own, a.exiftool, a.timezone, not a.no_people, not a.no_albums,
-                        not a.no_similar, a.include_trashed, a.workers, progress=progress)
+                        not a.no_similar, a.include_trashed, a.workers, a.allow_missing, progress=progress)
         engine.plan()
         if not a.dry_run:
             engine.run()
