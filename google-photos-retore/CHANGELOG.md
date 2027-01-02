@@ -1,5 +1,44 @@
 # Changelog
 
+## 2.1.1 - 2026-12-31
+### Added
+- Names every zip that is not a numbered Takeout part, and says how many of its photos are also in another zip
+- Notes in the log when none of your own folders were included
+### Fixed
+- Extra blank lines in the self-test log
+
+## 2.1.0 - 2026-12-31
+### Added
+- Portable edition for 64-bit Windows: Python, Pillow, HEIC support and ExifTool included, nothing to install
+- `Start.cmd` to start it with a double-click
+
+The engine works the same as in 2.0.3.
+
+## 2.0.3 - 2026-12-31
+### Added
+- A real run stops before copying if Takeout parts are missing (`--allow-missing` overrides it)
+- Lists the Takeout parts it found, and says when none of your own folders are chosen
+### Fixed
+- `build.ps1` logs showed "System.Management.Automation.RemoteException" in place of empty lines
+
+## 2.0.2 - 2026-12-31
+Only `build.ps1` changed; the engine is still 2.0.1.
+### Fixed
+- Setup stopped with "The directory is not empty" when Windows still held a file in a temporary folder. It now retries, and a leftover temporary folder no longer stops setup
+
+## 2.0.1 - 2026-12-31
+### Added
+- `build.ps1`: Windows test bench (PowerShell 5.1+) that installs the requirements and runs the scripts beside it
+- HEIC self-test
+
+### Fixed
+- The bundled Windows ExifTool is started directly, so stopping a run does not leave it running
+- File names the console cannot show no longer risk stopping a run
+- A HEIC add-on that is installed but cannot load no longer stops the look-alike check
+
+### Changed
+- The self-tests run on Windows and no longer need ffmpeg
+
 ## 2.0.0 - 2026-12-31
 New shared engine, replacing the processing code of google_photos_restore_gui.py 1.1.11.
 
