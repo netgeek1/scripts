@@ -32,7 +32,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'     # the progress bar makes 5.1 downloads very slow
-$BuildVersion = '2.1.1'
+$BuildVersion = '2.2.0'
 
 $PythonVersion = '3.13.17'
 $PythonUrl = "https://www.python.org/ftp/python/$PythonVersion/python-$PythonVersion-amd64.exe"
@@ -338,12 +338,13 @@ function Read-Folder([string]$Prompt, [string]$Current) {
         return $Current
     }
     if (-not $answer.Trim()) { return $Current }
+    if ($answer.Trim() -eq '-') { return '' }
     return Get-CleanPath $answer
 }
 
 function Set-Folders {
     $s = Get-Settings
-    $s.Takeout = Read-Folder 'Folder with your Google Takeout zips' $s.Takeout
+    $s.Takeout = Read-Folder 'Folder with your Google Takeout zips (type - if they are mixed in with your own photos)' $s.Takeout
     if ($s.Own.Count) {
         Write-Host ''
         Write-Host 'Your own photo folders:' -ForegroundColor Cyan
@@ -389,16 +390,16 @@ function Invoke-SelfTest {
 
 function Invoke-Engine([bool]$DryRun) {
     $s = Get-Settings
-    if (-not $s.Takeout -or -not $s.Out) {
-        if ($Action -ne 'Menu') { throw 'Give -Takeout and -Out (and -Own for your own folders).' }
+    if (-not ($s.Takeout -or $s.Own.Count) -or -not $s.Out) {
+        if ($Action -ne 'Menu') { throw 'Give -Out, and -Takeout or -Own (or both).' }
         Set-Folders
         $s = Get-Settings
-        if (-not $s.Takeout -or -not $s.Out) { Write-Note 'A Takeout folder and an output folder are needed.'; return 2 }
+        if (-not ($s.Takeout -or $s.Own.Count) -or -not $s.Out) { Write-Note 'An output folder is needed, and a Takeout folder or one of your own.'; return 2 }
     }
     Save-Settings $s
     Show-DiskBanner @($s.Out)
     Write-Host ''
-    Write-Host "  Takeout: $($s.Takeout)"
+    if ($s.Takeout) { Write-Host "  Takeout: $($s.Takeout)" }
     foreach ($o in $s.Own) { Write-Host "  Yours:   $o" }
     if (-not $s.Own.Count) { Write-Note 'None of your own photo folders are chosen, so only Takeout will be used.' }
     Write-Host "  Output:  $($s.Out)"
@@ -407,7 +408,8 @@ function Invoke-Engine([bool]$DryRun) {
         Write-Host 'This copies every photo to the output folder. Your originals are only read.'
         if ((Read-Host 'Start? (y/N)') -notmatch '^\s*y') { return 0 }
     }
-    $list = @('-u', $Engine, '--takeout', $s.Takeout, '--out', $s.Out, '--exiftool', $ExifDir)
+    $list = @('-u', $Engine, '--out', $s.Out, '--exiftool', $ExifDir)
+    if ($s.Takeout) { $list += @('--takeout', $s.Takeout) }
     foreach ($o in $s.Own) { $list += @('--own', $o) }
     if ($s.TimeZone) { $list += @('--timezone', $s.TimeZone) }
     if ($AllowMissing) { $list += '--allow-missing' }
@@ -431,7 +433,7 @@ function Export-Results {
             ForEach-Object { Copy-Item -LiteralPath $_.FullName -Destination $temp }
     }
     if ($s.Out) {
-        foreach ($f in 'summary.json', 'warnings.csv', 'no_takeout_details.csv', 'failed.csv', 'sidecars.csv') {
+        foreach ($f in 'summary.json', 'warnings.csv', 'no_takeout_details.csv', 'failed.csv', 'sidecars.csv', 'borrowed_details.csv', 'not_copied.csv') {
             $p = Join-Path (Join-Path $s.Out '_report') $f
             if (Test-Path -LiteralPath $p) { Copy-Item -LiteralPath $p -Destination $temp }
         }
