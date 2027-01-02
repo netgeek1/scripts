@@ -1,5 +1,17 @@
 # Changelog
 
+## 2.2.0 - 2027-01-02
+### Added
+- Opens zips in your own folders, and recognizes Takeout exports there, zipped or unpacked
+- Uses Google's JSON files that lie next to your own photos
+- The Takeout folder is optional; your own folders are enough
+- `borrowed_details.csv`, and reasons in `not_copied.csv` for zips and archives that could not be read
+### Fixed
+- Combining several exports could give a photo the details of another photo with the same name and folder
+- The upload date was used when Google had no date taken; now no date is added
+### Changed
+- Missing parts stop a real run only for the export in the Takeout folder
+
 ## 2.1.1 - 2026-12-31
 ### Added
 - Names every zip that is not a numbered Takeout part, and says how many of its photos are also in another zip
